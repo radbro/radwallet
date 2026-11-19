@@ -61,6 +61,66 @@ export function isContractRefusal(error: unknown): boolean {
   return false;
 }
 
+/** the node refused the call for its size, not for its rate or its health */
+export function isGasCapRefusal(error: unknown): boolean {
+  let cur: unknown = error;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 8; depth++) {
+    const { details, shortMessage, cause } = cur as { details?: unknown; shortMessage?: unknown; cause?: unknown };
+    if (/out of gas|gas required exceeds/i.test(`${details ?? ''} ${shortMessage ?? ''}`)) return true;
+    cur = cause;
+  }
+  return false;
+}
+
+export type MulticallAnswer = { status: 'success' | 'failure'; result?: unknown; error?: unknown };
+
+/**
+ * Quoter reads through multicall3, where the NODE's limits cannot pass for
+ * the market's answer.
+ *
+ * Under allowFailure a refused call comes back as the same failure copied onto
+ * every entry, which looks exactly like a quoter that found no pool. Two
+ * refusals do that, both measured 2026-10-26 on publicnode and drpc. One is
+ * the gas cap: one empty 1bp pool walks its whole tick range for 36–40M gas,
+ * so a route search holding one is refused whole at 50M ("out of gas: gas
+ * required exceeds: 50000000"). Those entries are asked again, half as many
+ * per call, and an entry that does not fit alone stays a failure — a route
+ * that costs more than a node's cap to quote is no route to sign anyway. The
+ * other is a rate limit or an outage, which throws: the caller's endpoint
+ * pool is the retry, and "no pool" is not something a throttled node said.
+ *
+ * Measured over 51 answered mainnet pairs, a call the node accepts loses no
+ * entries to gas, so the common case stays one round trip.
+ */
+export async function multicallUnderGasCap(
+  c: PublicClient,
+  contracts: readonly unknown[],
+): Promise<MulticallAnswer[]> {
+  if (!contracts.length) return [];
+  const answered = (await c.multicall({
+    allowFailure: true,
+    // the whole list in one eth_call unless the node refuses it; viem's own
+    // 1KB chunking would split it before the node had a say
+    batchSize: 16_384,
+    contracts: contracts as never,
+  })) as MulticallAnswer[];
+  // A missing pool makes the quoter revert; anything else is the node.
+  const nodeFailure = answered.find((r) => (
+    r.status === 'failure' && !isContractRefusal(r.error) && !isGasCapRefusal(r.error)
+  ));
+  if (nodeFailure) throw nodeFailure.error;
+  const tooBig = answered.flatMap((r, i) => (r.status === 'failure' && isGasCapRefusal(r.error) ? [i] : []));
+  if (!tooBig.length || contracts.length === 1) return answered;
+  const again = tooBig.map((i) => contracts[i]);
+  const half = Math.ceil(again.length / 2);
+  const [first, second] = await Promise.all([
+    multicallUnderGasCap(c, again.slice(0, half)),
+    multicallUnderGasCap(c, again.slice(half)),
+  ]);
+  [...first, ...second].forEach((r, n) => { answered[tooBig[n]] = r; });
+  return answered;
+}
+
 /**
  * The NODE failed, positively identified — the other half of the question
  * above, for callers where an unrecognised failure must stay the contract's

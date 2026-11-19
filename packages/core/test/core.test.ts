@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import {
   decodeFunctionData, encodeAbiParameters, encodeErrorResult, encodeEventTopics,
-  encodeFunctionResult, erc20Abi, multicall3Abi, offchainLookupAbiItem, toHex,
+  encodeFunctionResult, erc20Abi, multicall3Abi, offchainLookupAbiItem, toFunctionSelector, toHex,
 } from 'viem';
 import {
   sealVault, openVault, openVaultKeyed, resealVault, isVaultBlob, VAULT_VERSION,
@@ -2193,6 +2193,56 @@ test('price: a quote call that outgrows the gas cap is split, not read as "no po
   }
 });
 
+test('price: each chunk of four tokens goes out as one eth_call', async () => {
+  // Without batchSize, viem's 1 KB default split each 16-probe chunk over 3
+  // eth_calls: 12 tokens cost 9 calls instead of 3. Prices stayed right.
+  const { spotPricesInEth } = await import('../src/price.js');
+  const sizes: number[] = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const answer = (request: { id?: unknown; method: string; params?: unknown[] }) => {
+        const id = request.id ?? null;
+        if (request.method !== 'eth_call') return { jsonrpc: '2.0', id, result: '0x' };
+        const data = (request.params?.[0] as { data: `0x${string}` }).data;
+        const calls = decodeFunctionData({ abi: multicall3Abi, data }).args[0] as readonly unknown[];
+        sizes.push(calls.length);
+        const quote = encodeAbiParameters(
+          [{ type: 'uint256' }, { type: 'uint160' }, { type: 'uint32' }, { type: 'uint256' }],
+          [1_000_000_000_000_000n, 0n, 0, 0n],
+        );
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: encodeFunctionResult({
+            abi: multicall3Abi,
+            functionName: 'aggregate3',
+            result: calls.map(() => ({ success: true, returnData: quote })),
+          }),
+        };
+      };
+      const request = JSON.parse(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(Array.isArray(request) ? request.map(answer) : answer(request)));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const tokens = Array.from({ length: 12 }, (_, i) => ({
+      address: `0x${(0xc0 + i).toString(16).padStart(40, '0')}` as `0x${string}`,
+      decimals: 18,
+    }));
+    const prices = await spotPricesInEth(`http://127.0.0.1:${address.port}`, 1, tokens, { throwOnRpcError: true });
+    assert.equal(prices.size, 12, 'every token priced');
+    assert.deepEqual(sizes, [16, 16, 16], `three calls of four tokens each (got ${JSON.stringify(sizes)})`);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((e) => e ? reject(e) : resolve()));
+  }
+});
+
 /**
  * A node for the balance sweep. `refuseCalls` answers eth_getBalance and
  * refuses eth_call with -32601, which is what rpc.flashbots.net does;
@@ -2268,6 +2318,200 @@ test('sweep: a node that refuses eth_call hands the chain on instead of hiding t
   } finally {
     await relay.close();
     await full.close();
+  }
+});
+
+// ---- the swap route search and the v4 quote batch, against a fake node ----
+// Same two defects as the price grid above. Measured 2026-10-26: publicnode
+// and drpc refuse the whole v3 route search for WETH→DAI on mainnet and
+// cbBTC→DAI on Base, because one empty 1bp pool walking its tick range burns
+// 36–40M of the 50M cap; and a 429 with a JSON-RPC body is no transport error.
+
+type FakeCall = { target: `0x${string}`; callData: `0x${string}` };
+type FakeRequest = { id?: unknown; method: string; params?: unknown[] };
+
+/** a JSON-RPC node whose multicall3 answers come from `answer`, one per call */
+async function withFakeQuoter(
+  answer: (calls: readonly FakeCall[], request: FakeRequest) => unknown,
+  run: (url: string) => Promise<void>,
+): Promise<void> {
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const one = (request: FakeRequest) => {
+        const id = request.id ?? null;
+        let calls: readonly FakeCall[] = [];
+        if (request.method === 'eth_call') {
+          const data = (request.params?.[0] as { data: `0x${string}` }).data;
+          try {
+            calls = decodeFunctionData({ abi: multicall3Abi, data }).args[0] as readonly FakeCall[];
+          } catch { /* not a multicall */ }
+        }
+        const out = answer(calls, request);
+        return out && typeof out === 'object' && 'error' in out
+          ? { jsonrpc: '2.0', id, ...out }
+          : { jsonrpc: '2.0', id, result: out };
+      };
+      const request = JSON.parse(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(Array.isArray(request) ? request.map(one) : one(request)));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    await run(`http://127.0.0.1:${address.port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((e) => e ? reject(e) : resolve()));
+  }
+}
+
+const OUT_OF_GAS = { error: { code: -32000, message: 'out of gas: gas required exceeds: 50000000' } };
+const aggregate3 = (returns: readonly `0x${string}`[]) => encodeFunctionResult({
+  abi: multicall3Abi,
+  functionName: 'aggregate3',
+  result: returns.map((returnData) => ({ success: returnData !== '0x', returnData })),
+});
+const SIDE_A = { address: '0x00000000000000000000000000000000000000a1' as `0x${string}`, symbol: 'A', decimals: 18 };
+const SIDE_B = { address: '0x00000000000000000000000000000000000000b2' as `0x${string}`, symbol: 'B', decimals: 18 };
+
+test('swapany: a route search that outgrows the gas cap is split, not read as "no route"', async () => {
+  const { quoteSwap } = await import('../src/swapany.js');
+  const viaHop = toFunctionSelector('quoteExactInput(bytes,uint256)');
+  let largestAnswered = 0;
+  let refused = 0;
+  await withFakeQuoter((calls, request) => {
+    if (request.method !== 'eth_call') return '0x';
+    // this node fits eight candidates under its cap, no more
+    if (calls.length > 8) { refused += 1; return OUT_OF_GAS; }
+    largestAnswered = Math.max(largestAnswered, calls.length);
+    // two-hop routes pay double, so the best route is one of them
+    return aggregate3(calls.map((c) => (c.callData.startsWith(viaHop)
+      ? encodeAbiParameters(
+        [{ type: 'uint256' }, { type: 'uint160[]' }, { type: 'uint32[]' }, { type: 'uint256' }],
+        [2n * 10n ** 18n, [0n, 0n], [0, 0], 0n],
+      )
+      : encodeAbiParameters(
+        [{ type: 'uint256' }, { type: 'uint160' }, { type: 'uint32' }, { type: 'uint256' }],
+        [10n ** 18n, 0n, 0, 0n],
+      ))));
+  }, async (url) => {
+    // Base: thirty-one candidates for a token→token pair, and no v4 to fall back on
+    const quote = await quoteSwap(url, 8453, SIDE_A, SIDE_B, 10n ** 18n);
+    assert.ok(quote, 'a route once the refused call is asked again smaller');
+    assert.equal(quote.amountOut, 2n * 10n ** 18n, 'and the best candidate still wins');
+    assert.equal(quote.hops.length, 3);
+    assert.ok(refused > 0, 'the whole search was asked first, and refused');
+    assert.ok(largestAnswered <= 8, `no answered call carries more than the node allows (${largestAnswered})`);
+  });
+});
+
+test('swapany: a rate limit with a JSON-RPC body is the node, not "no route"', async () => {
+  const { quoteSwap } = await import('../src/swapany.js');
+  const server = createServer((_req, res) => {
+    res.writeHead(429, { 'content-type': 'application/json' });
+    res.end('{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"rate limited"}}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    // a throw sends the swap screen to the next node; null used to end the
+    // search on this one with "no Uniswap pool"
+    await assert.rejects(() => quoteSwap(`http://127.0.0.1:${address.port}`, 8453, SIDE_A, SIDE_B, 10n ** 18n));
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((e) => e ? reject(e) : resolve()));
+  }
+});
+
+test('swapany: a quoter that reverts on every route is still "no route", not a node failure', async () => {
+  const { quoteSwap } = await import('../src/swapany.js');
+  await withFakeQuoter((calls, request) => (
+    request.method === 'eth_call' ? aggregate3(calls.map(() => '0x')) : '0x'
+  ), async (url) => {
+    assert.equal(await quoteSwap(url, 8453, SIDE_A, SIDE_B, 10n ** 18n), null);
+  });
+});
+
+const V4_INITIALIZE = {
+  type: 'event',
+  name: 'Initialize',
+  inputs: [
+    { name: 'id', type: 'bytes32', indexed: true },
+    { name: 'currency0', type: 'address', indexed: true },
+    { name: 'currency1', type: 'address', indexed: true },
+    { name: 'fee', type: 'uint24', indexed: false },
+    { name: 'tickSpacing', type: 'int24', indexed: false },
+    { name: 'hooks', type: 'address', indexed: false },
+    { name: 'sqrtPriceX96', type: 'uint160', indexed: false },
+    { name: 'tick', type: 'int24', indexed: false },
+  ],
+} as const;
+
+test('v4: a quote batch that outgrows the gas cap is split, not read as "no pool"', async () => {
+  // a node that lists every pool for a pair (Robinhood's used to; a node of
+  // your own does) can hand the quoter more pools than one call can carry
+  const { quoteV4Pair, UNISWAP_V4 } = await import('../src/swapv4.js');
+  const pools = 20;
+  let largestAnswered = 0;
+  let refused = 0;
+  await withFakeQuoter((calls, request) => {
+    if (request.method === 'eth_getLogs') {
+      return Array.from({ length: pools }, (_, i) => ({
+        address: UNISWAP_V4[4663].poolManager,
+        topics: encodeEventTopics({
+          abi: [V4_INITIALIZE],
+          eventName: 'Initialize',
+          args: { id: toHex(i + 1, { size: 32 }), currency0: SIDE_A.address, currency1: SIDE_B.address },
+        }),
+        data: encodeAbiParameters(
+          [{ type: 'uint24' }, { type: 'int24' }, { type: 'address' }, { type: 'uint160' }, { type: 'int24' }],
+          [3000 + i, 60, '0x0000000000000000000000000000000000000000', 2n ** 96n, 0],
+        ),
+        blockNumber: '0x1',
+        blockHash: `0x${'22'.repeat(32)}`,
+        transactionHash: `0x${'11'.repeat(32)}`,
+        transactionIndex: '0x0',
+        logIndex: toHex(i),
+        removed: false,
+      }));
+    }
+    if (request.method !== 'eth_call') return '0x';
+    if (calls.length > 8) { refused += 1; return OUT_OF_GAS; }
+    largestAnswered = Math.max(largestAnswered, calls.length);
+    return aggregate3(calls.map(() => encodeAbiParameters(
+      [{ type: 'uint256' }, { type: 'uint256' }], [5n * 10n ** 17n, 0n],
+    )));
+  }, async (url) => {
+    const quote = await quoteV4Pair(url, 4663, SIDE_A.address, SIDE_B.address, 10n ** 18n, 1, { throwOnRpcError: true });
+    assert.ok(quote, 'a quote once the refused batch is asked again smaller');
+    assert.equal(quote.amountOut, 5n * 10n ** 17n);
+    assert.ok(refused > 0, 'all twenty pools were asked in one call first, and refused');
+    assert.ok(largestAnswered <= 8, `no answered call carries more than the node allows (${largestAnswered})`);
+  });
+});
+
+test('v4: a rate limit with a JSON-RPC body is the node, not a missing pool', async () => {
+  const { quoteV4Pair } = await import('../src/swapv4.js');
+  const server = createServer((_req, res) => {
+    res.writeHead(429, { 'content-type': 'application/json' });
+    res.end('{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"rate limited"}}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const url = `http://127.0.0.1:${address.port}`;
+    // the price path owns failover and must hear about it
+    await assert.rejects(() => quoteV4Pair(
+      url, 1, SIDE_A.address, SIDE_B.address, 10n ** 18n, 1, { throwOnRpcError: true },
+    ));
+    // a caller that did not ask still gets the quiet answer
+    assert.equal(await quoteV4Pair(url, 1, SIDE_A.address, SIDE_B.address, 10n ** 18n), null);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((e) => e ? reject(e) : resolve()));
   }
 });
 

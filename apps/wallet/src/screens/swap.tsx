@@ -372,10 +372,11 @@ export function Swap() {
           if (!current()) return;
           if (await useAggregator(found?.quote.amountOut ?? 0n) || !current()) return;
           if (!found) {
-            // quoteSwap can still fold a throttled multicall into null, so an
-            // answered "no route" keeps its hedge until it throws instead
+            // quoteSwap throws when a node throttles or refuses a quote call
+            // (multicallUnderGasCap, v4 with throwOnRpcError), and the
+            // failover asks the next node. So "answered" means a node said no.
             setErr(refusal ?? (answered
-              ? `no route for ${from.symbol} → ${to.symbol} on ${chainInfo(chain).name}, or its nodes did not answer.`
+              ? `no route for ${from.symbol} → ${to.symbol} on ${chainInfo(chain).name}.`
               : `no quote: no node on ${chainInfo(chain).name} answered. try again.`));
           } else if (acct) {
             // one place decides what a swap costs in signatures — v3's single

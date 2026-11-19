@@ -14,7 +14,7 @@
  * opt-in feed in pricefeed.ts, and this file stays RPC-only.
  */
 import { encodeFunctionData, decodeFunctionResult, parseUnits, formatEther } from 'viem';
-import { chainClient, isContractRefusal } from './tokens.js';
+import { chainClient, isContractRefusal, isGasCapRefusal } from './tokens.js';
 import { quoteV4Best } from './swapv4.js';
 import { CHAINS, UNISWAP_V3 } from './chains.js';
 
@@ -46,17 +46,6 @@ const FEE_TIERS = [500, 3000, 10_000, 100] as const;
  * per call never failed across 200 tokens; four leaves room for heavy pools.
  */
 const QUOTE_TOKENS_PER_CALL = 4;
-
-/** the node refused the call for its size, not for its rate or its health */
-function isGasCapRefusal(error: unknown): boolean {
-  let cur: unknown = error;
-  for (let depth = 0; cur && typeof cur === 'object' && depth < 8; depth++) {
-    const { details, shortMessage, cause } = cur as { details?: unknown; shortMessage?: unknown; cause?: unknown };
-    if (/out of gas|gas required exceeds/i.test(`${details ?? ''} ${shortMessage ?? ''}`)) return true;
-    cur = cause;
-  }
-  return false;
-}
 
 const quoterAbi = [{
   type: 'function',
@@ -158,6 +147,9 @@ export async function spotPricesInEth(
       try {
         answered = (await chainClient(endpoint, chainId).multicall({
           allowFailure: true,
+          // viem's default batch is 1 KB, which would split one chunk's 16
+          // probes over 3 eth_calls. The chunk is the unit we size for the cap.
+          batchSize: 16_384,
           contracts: mine.map(({ t, fee }) => ({
             address: quoter,
             abi: quoterAbi,

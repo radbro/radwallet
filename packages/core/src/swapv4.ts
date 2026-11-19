@@ -19,7 +19,7 @@ import { mainnet } from 'viem/chains';
 import { erc20Abi } from 'viem';
 import type { SignerAccount } from './keyring.js';
 import { client, RAD_TOKEN } from './chain.js';
-import { chainClient, isRpcTransportError } from './tokens.js';
+import { chainClient, isRpcTransportError, multicallUnderGasCap, type MulticallAnswer } from './tokens.js';
 import { applySlippage } from './swap.js';
 
 // canonical mainnet deployments (docs.uniswap.org/contracts/v4/deployments)
@@ -355,7 +355,7 @@ export async function discoverV4Pools(
       // someone is already asking this endpoint whether it answers at all;
       // wait for the verdict rather than piling on
       await pending;
-      return discoverV4Pools(endpoint, chainId, tokenA, tokenB);
+      return discoverV4Pools(endpoint, chainId, tokenA, tokenB, opts);
     }
   }
   const isProbe = !logDiscoveryVerdict.has(endpoint);
@@ -442,6 +442,10 @@ export async function quoteV4Pair(
     came back empty while the next two quoted fine. A throttled request is not
     a missing market. multicall3 makes it a single call, and allowFailure marks
     the genuinely dry pools per entry rather than by losing the whole batch.
+    A node that refuses the call for its gas — a node that lists every pool
+    for a pair can hand the quoter more than one call carries — is asked again
+    in halves. A 429 with a JSON-RPC body is no transport error to viem, so it
+    used to read as "no pool" here even for a caller that owns failover.
   */
   const probes = opts.needsDepth
     ? pools.flatMap((poolKey) => [
@@ -450,21 +454,17 @@ export async function quoteV4Pair(
     ])
     : pools.map((poolKey) => ({ poolKey, amount: amountIn }));
 
-  const res = (await chainClient(endpoint, chainId).multicall({
-    allowFailure: true,
-    batchSize: 16_384,
-    contracts: probes.map((p) => ({
+  let res: MulticallAnswer[];
+  try {
+    res = await multicallUnderGasCap(chainClient(endpoint, chainId), probes.map((p) => ({
       address: dep.quoter,
       abi: QUOTER_ABI,
       functionName: 'quoteExactInputSingle',
       args: [{ poolKey: p.poolKey, zeroForOne, exactAmount: p.amount, hookData: '0x' }],
-    })) as never,
-  })) as { status: 'success' | 'failure'; result?: unknown; error?: unknown }[];
-  if (opts.throwOnRpcError) {
-    const transportFailure = res.find((result) => (
-      result.status === 'failure' && isRpcTransportError(result.error)
-    ));
-    if (transportFailure?.error) throw transportFailure.error;
+    })));
+  } catch (error) {
+    if (opts.throwOnRpcError) throw error;
+    return null;
   }
 
   const amountOf = (i: number): bigint | null => {

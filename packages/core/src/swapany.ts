@@ -14,7 +14,9 @@
  * short list of tokens that actually have depth (the chain's WETH first, then
  * its major stables). Every candidate is quoted in ONE multicall — the whole
  * search is a single round trip, where the old direct-only version took four —
- * and the best output wins.
+ * and the best output wins. A node that refuses that call for its gas is asked
+ * again in smaller calls (`multicallUnderGasCap`); one that is throttled throws,
+ * so the swap screen asks the next node instead of reporting "no route".
  *
  * Deliberate limits, stated rather than hidden behind a spinner:
  *
@@ -36,7 +38,7 @@
  */
 import { encodeFunctionData, encodePacked, erc20Abi, getAddress } from 'viem';
 import type { DappTxRequest } from './chain.js';
-import { chainClient } from './tokens.js';
+import { chainClient, multicallUnderGasCap } from './tokens.js';
 import { UNISWAP_V3, TOKENS } from './chains.js';
 import {
   quoteV4Best, v4Deployment, buildV4SwapTx, buildWrapTx, buildUnwrapTx, v4ApprovalsNeeded,
@@ -300,23 +302,22 @@ export async function quoteSwap(
   // ONE round trip for the whole search. QuoterV2's methods are nonpayable —
   // they work by reverting inside the pool callback and catching it — which is
   // fine through multicall3 under eth_call: nothing is committed either way.
-  // batchSize matters: viem chunks multicall calldata at 1KB by default, which
-  // would split this back into the many requests it exists to avoid.
-  const res = (await client.multicall({
-    allowFailure: true,
-    batchSize: 16_384,
-    contracts: cands.map((c) => (c.fees.length === 1
-      ? {
-        address: quoter, abi: quoterAbi, functionName: 'quoteExactInputSingle',
-        args: [{
-          tokenIn: c.hops[0], tokenOut: c.hops[1], amountIn, fee: c.fees[0], sqrtPriceLimitX96: 0n,
-        }],
-      }
-      : {
-        address: quoter, abi: quoterAbi, functionName: 'quoteExactInput',
-        args: [encodePath(c.hops, c.fees), amountIn],
-      })) as never,
-  })) as { status: 'success' | 'failure'; result?: unknown }[];
+  // Unless the node refuses it for gas: measured 2026-10-26 at one token in,
+  // publicnode and drpc refused the whole search for 7 of the 90 pairs among
+  // mainnet's ten biggest tokens (WETH→DAI, WETH→UNI, WBTC→LINK…) and 9 of 90
+  // on Base, and every candidate read as "no pool". Those calls are asked
+  // again in halves; a throttled node throws instead of saying "no route".
+  const res = await multicallUnderGasCap(client, cands.map((c) => (c.fees.length === 1
+    ? {
+      address: quoter, abi: quoterAbi, functionName: 'quoteExactInputSingle',
+      args: [{
+        tokenIn: c.hops[0], tokenOut: c.hops[1], amountIn, fee: c.fees[0], sqrtPriceLimitX96: 0n,
+      }],
+    }
+    : {
+      address: quoter, abi: quoterAbi, functionName: 'quoteExactInput',
+      args: [encodePath(c.hops, c.fees), amountIn],
+    })));
 
   let best: AnyQuote | null = null;
   for (let i = 0; i < res.length; i++) {
@@ -347,13 +348,15 @@ export async function quoteSwap(
     pool at all and seven v4 pools. It used to be consulted only when v3 came
     back empty, which was right while v4 could not be signed — but it can be
     now, so "v3 found something" is no longer a reason to stop looking. A thin
-    v3 pool would otherwise quietly beat a deep v4 one.
+    v3 pool would otherwise quietly beat a deep v4 one — which is also why a
+    throttled v4 batch throws here rather than counting as "no v4 pool".
   */
   const v3Best = best;
   const v4 = v4Deployment(chainId)
     ? await quoteV4Best(
       endpoint, chainId, from.address, to.address, WETH_FOR[chainId], amountIn, slippagePct,
-    ).catch(() => null)
+      { throwOnRpcError: true },
+    )
     : null;
   // ties go to v3: one signature instead of up to four, and no Permit2
   const poolBest: AnyQuote | null = (!v4 || (v3Best && v4.amountOut <= v3Best.amountOut))

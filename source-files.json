@@ -413,7 +413,7 @@
   },
   {
     "path": "apps/wallet/src/screens/swap.tsx",
-    "sha256": "ae107127fdaa7d091f99b8ec4512b8eed81a36175b818037d4686ef5f723c3ba"
+    "sha256": "291f963c4656532c16f994cd59a70c47402809314e0fb786667c49185433aabf"
   },
   {
     "path": "apps/wallet/src/screens/tokenlist.tsx",
@@ -841,7 +841,7 @@
   },
   {
     "path": "packages/core/src/price.ts",
-    "sha256": "c42c89034822121e410770f8dece41651c3bc51d1de3c106db9d152cda113dcf"
+    "sha256": "58b22411784e239a164e5a84a9447d3355dc71312cd2d4c421fd03bda366a982"
   },
   {
     "path": "packages/core/src/pricefeed.ts",
@@ -873,11 +873,11 @@
   },
   {
     "path": "packages/core/src/swapany.ts",
-    "sha256": "6d7f21fdbf722dbd4bab5071611eeca6d436c8f4b7a4d7ac57d9213bfafcec62"
+    "sha256": "5beff9acbafc27008dd5ed22e15db6f024a5b71f238cc9e789474e8aa8f0d5dc"
   },
   {
     "path": "packages/core/src/swapv4.ts",
-    "sha256": "a999a59dd846677f2a85b95ccd2d8fe712025fe7869a49d777ea98f3ec6f6262"
+    "sha256": "18a9dd4e79d52171412df56c89b334ff11d772bf6d5d0dd87769b66983b88448"
   },
   {
     "path": "packages/core/src/tokenlist.ts",
@@ -885,7 +885,7 @@
   },
   {
     "path": "packages/core/src/tokens.ts",
-    "sha256": "060e6364e37bfe6745494fecb2eb2ccc50d76e3b6568ecec5af33ebbc560dff1"
+    "sha256": "fab8fa511fe84db3c0c046f8f4313e70bf73ffc85dd0b6deb932fae6bb8adb19"
   },
   {
     "path": "packages/core/src/transfers.ts",
@@ -905,7 +905,7 @@
   },
   {
     "path": "packages/core/test/core.test.ts",
-    "sha256": "dec5882baad57c85d7197b0896483b553bf9935f5e1da1e1071888861c84e121"
+    "sha256": "5698ad98af6f682a9ffe220c7de5a3a6b170e197c2202ffa145310582455669b"
   },
   {
     "path": "packages/core/test/nfts.test.ts",

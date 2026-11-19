@@ -65,6 +65,18 @@ function firefoxManifest(chromeManifest) {
   return m;
 }
 
+// The licenses travel with the code. LICENSE is RADWALLET's own (GPL-3.0).
+// THIRD-PARTY-NOTICES.txt carries the license of every bundled npm package;
+// `npm run notices` writes it and CI checks it is current. Both are copied
+// byte for byte from the repo root, so the zips stay reproducible.
+const LEGAL = ['LICENSE', 'THIRD-PARTY-NOTICES.txt'];
+for (const f of LEGAL) {
+  if (!existsSync(join(here, '../..', f))) {
+    console.error(`missing ${f} at the repo root (run \`npm run notices\` for the notices)`);
+    process.exit(1);
+  }
+}
+
 function assemble({ out, manifest: mf, label, uiDist, bgDist }) {
   if (!existsSync(uiDist)) {
     console.error(`build the wallet UI first (missing ${uiDist})`);
@@ -79,6 +91,7 @@ function assemble({ out, manifest: mf, label, uiDist, bgDist }) {
   cpSync(uiDist, out, { recursive: true });
   cpSync(join(here, 'static'), out, { recursive: true });
   cpSync(join(bgDist, 'background.js'), join(out, 'background.js'));
+  for (const f of LEGAL) cpSync(join(here, '../..', f), join(out, f));
   writeFileSync(join(out, 'manifest.json'), JSON.stringify(mf, null, 2) + '\n');
   console.log(`${label} extension assembled at`, out);
 }

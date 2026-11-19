@@ -21,6 +21,10 @@ jobs:
         run: npx tsc -p apps/wallet/tsconfig.json
       - name: build all targets
         run: npm run build
+      - name: third-party notices match the installed packages
+        # the extension zips ship THIRD-PARTY-NOTICES.txt; a dependency change
+        # without `npm run notices` would ship a stale license list
+        run: npm run check:notices
       - name: cross-browser lint (chrome + firefox artifacts)
         run: npm run lint:firefox
       - name: android shell lint (manifest promises, permissions, no telemetry)

@@ -89,6 +89,13 @@ Keep unit, fixture, local-fork, live-read, funded-transaction, emulator, and
 physical-device evidence separate. Keep build output and source aligned.
 Reproducible hashes prove package correspondence, not a security audit.
 
+Each extension zip carries `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
+`assemble.mjs` copies both byte for byte and stops if either is missing.
+`npm run notices` lists the production dependency closure of `apps/wallet`
+and `packages/core`. The closure can name a package the bundle left out,
+such as `ws`. Entries sort by code point, so the bytes do not depend on ICU.
+`ASSET-LICENSES.md` does not ship. The notices header points to it.
+
 The source inventory checks tracked and unignored paths and SHA-256 hashes.
 It catches added files and changed content without an inventory update.
 The inventory file cannot hash itself. Review it directly. Review content

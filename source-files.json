@@ -1,11 +1,11 @@
 [
   {
     "path": ".claude/mastery.md",
-    "sha256": "cede8c8a587ae9ab8f8405f9a86bce8e85c4579000229c545739bf39b9249a51"
+    "sha256": "36c9e0a7a85c7ec46953301acd78480662ef689f3e2c26ded4d9346f05d421eb"
   },
   {
     "path": ".github/workflows/ci.yml",
-    "sha256": "ee68b25871c15d25c4b251afd4554e5a81e1a85dc06fc803ef9ff13f05e7230a"
+    "sha256": "03ee5053b37c0ac340e7a64c1b83b8a7d9e0933500698e0e8e3728a428f1e8aa"
   },
   {
     "path": ".gitignore",
@@ -21,7 +21,7 @@
   },
   {
     "path": "CLAUDE.md",
-    "sha256": "751874efb5be994dce3b15f2513e46ef13011122a65cfc640cc4646eb03a401e"
+    "sha256": "6f1815214352687590f0e356d9f7837553dec95e9ab9abf371dda717535d0931"
   },
   {
     "path": "LICENSE",
@@ -44,8 +44,12 @@
     "sha256": "d1a1cf79964b01805cb46301bff2cd076c2ba84fed41757893b67dfc332d74b2"
   },
   {
+    "path": "THIRD-PARTY-NOTICES.txt",
+    "sha256": "14d5c2b5ea55860eb8d9077caa040d3971aeb5df0890f5ec789722c25a8d4c9c"
+  },
+  {
     "path": "apps/extension/assemble.mjs",
-    "sha256": "fec07c10a02fe82ed0123e113481fdade300773c6cfe374b7723e7c13bafb84e"
+    "sha256": "25f37f5a45da0f7933801389fd2c6c76ffe4dc367f01fd6f67d12ded353a8484"
   },
   {
     "path": "apps/extension/static/content.js",
@@ -773,7 +777,7 @@
   },
   {
     "path": "package.json",
-    "sha256": "756b68357517e42206236f2a3585f7578e21a96ef93e05e6ed08afc1c7dde856"
+    "sha256": "2fe05839a2afcf708fba0312d0eb8d5c3b6ef7fbca0949e9a34d109a771a6c80"
   },
   {
     "path": "packages/core/package.json",
@@ -1146,6 +1150,10 @@
   {
     "path": "scripts/package-extension.mjs",
     "sha256": "0311c95640467af881b3d514e4413f5f7a1a466d61ca1092731368aaea1a15bd"
+  },
+  {
+    "path": "scripts/third-party-notices.mjs",
+    "sha256": "d7c9c7e0d4cf4142d0ef72c44355cbac850fea8641a735d34772571302281ca0"
   },
   {
     "path": "source-files.json",

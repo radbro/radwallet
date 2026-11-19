@@ -22,6 +22,9 @@ npm run package
 Use `npm run lint:android` and `npm run e2e:android` for Android work.
 `npm run e2e:anvil` needs Foundry and a reachable fork RPC.
 `npm run tokens` needs network access. Normal builds use the bundled list.
+Run `npm run notices` after a dependency change. CI runs
+`npm run check:notices`. Each extension zip carries `LICENSE` and
+`THIRD-PARTY-NOTICES.txt`.
 
 ## Modules
 

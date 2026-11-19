@@ -27,6 +27,8 @@
     "lint:firefox": "node scripts/lint-firefox.mjs",
     "lint:android": "node scripts/lint-android.mjs",
     "tokens": "node scripts/gen-tokens.mjs",
+    "notices": "node scripts/third-party-notices.mjs",
+    "check:notices": "node scripts/third-party-notices.mjs --check",
     "package": "node scripts/package-extension.mjs",
     "build:android": "npm -w @radwallet/mobile run build",
     "lint:source": "node scripts/check-source.mjs",

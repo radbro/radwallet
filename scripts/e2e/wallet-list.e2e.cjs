@@ -108,6 +108,8 @@ async function idbDump(page) {
     };
     const makeFixture = async () => {
       await page.goto(url);
+      // the risk acknowledgement gates both WELCOME buttons
+      await page.locator('label.riskack input[type=checkbox]').check();
       await page.getByRole('button', { name: 'I ALREADY HAVE ONE', exact: true }).click();
       await page.locator('textarea').fill(FIRST_SEED);
       await page.locator('input[name=password]').fill(PASSWORD);

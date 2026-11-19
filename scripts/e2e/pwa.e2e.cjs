@@ -115,6 +115,59 @@ function assertNoHorizontalScroll(layout, label) {
   await page.waitForTimeout(600);
   await shot('01-welcome');
 
+  // The risk acknowledgement is required. Both WELCOME buttons stay disabled
+  // until the box is ticked, a click on either goes nowhere, and unticking
+  // disables them again. The tick lasts for the page, so ← back from CREATE
+  // does not ask twice.
+  const riskGate = () => page.evaluate(() => {
+    const label = document.querySelector('label.riskack');
+    const box = label?.querySelector('input[type=checkbox]');
+    const button = (text) => [...document.querySelectorAll('button')]
+      .find((b) => b.textContent.trim() === text);
+    return {
+      text: label?.textContent.trim() ?? null,
+      checked: box ? box.checked : null,
+      create: button('MAKE A NEW WALLET')?.disabled ?? null,
+      import: button('I ALREADY HAVE ONE')?.disabled ?? null,
+      onWelcome: !document.querySelector('input[type=password]'),
+    };
+  });
+  const riskBox = page.locator('label.riskack input[type=checkbox]');
+  const riskUnticked = await riskGate();
+  await page.click('text=MAKE A NEW WALLET', { force: true });
+  await page.click('text=I ALREADY HAVE ONE', { force: true });
+  await page.waitForTimeout(100);
+  const riskForced = await riskGate();
+  await riskBox.check();
+  const riskTicked = await riskGate();
+  await riskBox.uncheck();
+  const riskUntickedAgain = await riskGate();
+  await riskBox.check();
+  await page.click('text=MAKE A NEW WALLET');
+  await page.click('button.redlink:has-text("back")');
+  const riskAfterBack = await riskGate();
+  console.log('RISK ACKNOWLEDGEMENT GATES WELCOME:', JSON.stringify({
+    riskUnticked, riskForced, riskTicked, riskUntickedAgain, riskAfterBack,
+  }));
+  const RISK_TEXT = 'I understand RADWALLET is alpha software. No independent audit has been done. '
+    + 'A bug can lose funds. I will only keep amounts I can afford to lose.';
+  if (riskUnticked.text !== RISK_TEXT) throw new Error(`risk acknowledgement text: ${riskUnticked.text}`);
+  if (riskUnticked.checked !== false || riskUnticked.create !== true || riskUnticked.import !== true) {
+    throw new Error('WELCOME buttons were enabled before the risk acknowledgement was ticked');
+  }
+  if (!riskForced.onWelcome || riskForced.checked !== false) {
+    throw new Error('a click on a disabled WELCOME button left the screen');
+  }
+  if (riskTicked.create !== false || riskTicked.import !== false) {
+    throw new Error('ticking the risk acknowledgement did not enable both WELCOME buttons');
+  }
+  if (riskUntickedAgain.create !== true || riskUntickedAgain.import !== true) {
+    throw new Error('unticking the risk acknowledgement did not disable both WELCOME buttons');
+  }
+  if (riskAfterBack.checked !== true || riskAfterBack.create !== false || !riskAfterBack.onWelcome) {
+    throw new Error('← back from CREATE asked for the risk acknowledgement again');
+  }
+
   // create wallet
   await page.click('text=MAKE A NEW WALLET');
   // a password manager can only see a real form. These fields used to be loose

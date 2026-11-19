@@ -138,6 +138,10 @@ networks. The network selector filters the list and selects a signing network.
 Send takes its network from the selected asset. Settings opens a section index.
 Approval review starts with risks and asset changes before raw payload details.
 
+WELCOME requires the alpha risk acknowledgement. Both buttons stay disabled
+until the box is ticked, on every target. The tick is not stored, because
+WELCOME renders only while no vault is stored.
+
 ## Verification
 
 Run tests, the UI typecheck, the full build, Firefox lint, and the relevant

@@ -19,6 +19,12 @@ and third-party behavior before changing an integration.
   create a wallet.
 - A boot failure stays on the loading screen with its reason. Never fall
   through to WELCOME, which offers a new wallet over an existing vault.
+- WELCOME keeps both buttons disabled until the alpha risk box
+  (`label.riskack`) is ticked. The tick lives for the page, not in storage.
+  WELCOME renders only while no vault is stored, so the box gates every
+  first wallet and never shows again.
+- Every E2E path through WELCOME ticks `label.riskack input[type=checkbox]`
+  first. A missed tick shows up as a click timeout, not a failed assertion.
 
 ## Browser behavior
 

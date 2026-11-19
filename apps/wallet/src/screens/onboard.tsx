@@ -1,4 +1,5 @@
 import { useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
 import {
   screen, createWallet, importWallet, importKeyAsWallet, unlock, DEMO, sayError,
   bioSealed, bioReady, unlockWithBiometrics, bootFailed,
@@ -9,6 +10,9 @@ import { FooterRing } from '../bits.js';
 
 const MIN_VAULT_PASSWORD_CHARS = 16;
 const PASSWORD_HINT = `${MIN_VAULT_PASSWORD_CHARS}+ characters. Use a password manager secret or a long passphrase.`;
+const RISK_ACKNOWLEDGEMENT =
+  'I understand RADWALLET is alpha software. No independent audit has been done. '
+  + 'A bug can lose funds. I will only keep amounts I can afford to lose.';
 
 /**
  * Every page renders this until it knows whether a vault exists. CSS keeps it
@@ -41,7 +45,18 @@ export function Loading() {
   );
 }
 
+/**
+ * The risk acknowledgement on WELCOME. A user of the zip or the PWA never sees
+ * the README, so the alpha status has to land here. It lives for the page, not
+ * in storage: WELCOME renders only while no vault is stored (boot and
+ * dropToUnlock pick UNLOCK whenever one is, and nothing deletes a stored
+ * vault), so the box gates every first wallet and never shows again. It sits
+ * outside the component so `← back` from CREATE or IMPORT does not ask twice.
+ */
+const riskAcknowledged = signal(false);
+
 export function Welcome() {
+  const ack = riskAcknowledged.value;
   return (
     <div class="content">
       <img class="boot-logo" src={LOGO} alt="radbro head" />
@@ -55,10 +70,17 @@ export function Welcome() {
       </div>
       <hr class="hr-rainbow" />
       <div style={{ padding: '0 20px' }}>
-        <button class="btn block" style={{ marginBottom: 10 }} onClick={() => (screen.value = 'create')}>
+        <label class="row riskack">
+          <input
+            type="checkbox" checked={ack}
+            onChange={(e) => (riskAcknowledged.value = (e.target as HTMLInputElement).checked)} />
+          <span>{RISK_ACKNOWLEDGEMENT}</span>
+        </label>
+        <button class="btn block" style={{ marginBottom: 10 }} disabled={!ack}
+          onClick={() => (screen.value = 'create')}>
           MAKE A NEW WALLET
         </button>
-        <button class="btn block ghost" onClick={() => (screen.value = 'import')}>
+        <button class="btn block ghost" disabled={!ack} onClick={() => (screen.value = 'import')}>
           I ALREADY HAVE ONE
         </button>
       </div>

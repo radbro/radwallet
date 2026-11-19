@@ -142,6 +142,9 @@ async function attach() {
   console.log('PBKDF2 600k ON THIS TARGET:', kdfMs, 'ms (floor — a real phone is slower)');
 
   // ---- make a wallet -------------------------------------------------------
+  // the risk acknowledgement gates both WELCOME buttons
+  await page.click('label.riskack input[type=checkbox]');
+  await sleep(200);
   await page.clickText('MAKE A NEW WALLET');
   await page.waitFor('input[placeholder="password"]');
   const pwForm = await page.eval(`return {

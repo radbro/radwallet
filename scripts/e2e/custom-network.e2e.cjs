@@ -97,6 +97,8 @@ function deployFixture(contract) {
     const popup = await context.newPage();
     popup.on('pageerror', (error) => console.log(`popup error: ${error.message}`));
     await popup.goto(`chrome-extension://${extensionId}/index.html`);
+    // the risk acknowledgement gates both WELCOME buttons
+    await popup.locator('label.riskack input[type=checkbox]').check();
     await popup.click('text=I ALREADY HAVE ONE');
     await popup.fill('textarea.field', SEED);
     await popup.fill('input[placeholder="new local password"]', PASSWORD);

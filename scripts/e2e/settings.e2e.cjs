@@ -8,6 +8,8 @@ const PASSWORD = 'settings fixture password';
 const root = path.resolve(__dirname, '../..');
 
 async function createWallet(page) {
+  // the risk acknowledgement gates both WELCOME buttons
+  await page.locator('label.riskack input[type=checkbox]').check();
   await page.getByText('MAKE A NEW WALLET', { exact: true }).click();
   await page.getByPlaceholder('password', { exact: true }).fill(PASSWORD);
   await page.getByPlaceholder('password again', { exact: true }).fill(PASSWORD);

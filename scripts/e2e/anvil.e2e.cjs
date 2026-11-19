@@ -112,6 +112,8 @@ const listed = (panel) => panel.locator('.rpcrow .ep').allTextContents();
     const popup = await ctx.newPage();
     popup.on('pageerror', (e) => console.log('PAGEERROR:', e.message));
     await popup.goto(`chrome-extension://${extId}/index.html`);
+    // the risk acknowledgement gates both WELCOME buttons
+    await popup.locator('label.riskack input[type=checkbox]').check();
     await popup.click('text=I ALREADY HAVE ONE');
     await popup.fill('textarea.field', SEED);
     await popup.fill('input[placeholder="new local password"]', PASSWORD);

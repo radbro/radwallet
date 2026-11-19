@@ -80,6 +80,8 @@ async function stopExtensionWorker(ctx, pg, extId) {
   // 1. create wallet in the popup
   const popup = await ctx.newPage();
   await popup.goto(`chrome-extension://${extId}/index.html`);
+  // the risk acknowledgement gates both WELCOME buttons
+  await popup.locator('label.riskack input[type=checkbox]').check();
   await popup.click('text=MAKE A NEW WALLET');
   await popup.fill('input[placeholder="password"]', PASSWORD);
   await popup.fill('input[placeholder="password again"]', PASSWORD);

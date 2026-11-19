@@ -1,7 +1,7 @@
 [
   {
     "path": ".claude/mastery.md",
-    "sha256": "41f16dad511b1d63c9d4cde072b99483ccf03a76ffcaa573f6f7c87e2f1d9113"
+    "sha256": "cede8c8a587ae9ab8f8405f9a86bce8e85c4579000229c545739bf39b9249a51"
   },
   {
     "path": ".github/workflows/ci.yml",
@@ -21,7 +21,7 @@
   },
   {
     "path": "CLAUDE.md",
-    "sha256": "345252f550c640606d65777b12fdc4ce8d26c820b61aa9346f540fc73fa605d5"
+    "sha256": "751874efb5be994dce3b15f2513e46ef13011122a65cfc640cc4646eb03a401e"
   },
   {
     "path": "LICENSE",
@@ -389,7 +389,7 @@
   },
   {
     "path": "apps/wallet/src/screens/onboard.tsx",
-    "sha256": "1c880e6ec767270c6364067862ea6228122da4e61d620aed35130cb27689d950"
+    "sha256": "2998675bae53d03a9f485d78d592f4107a0faa9b24f68f983e941fec43fcd177"
   },
   {
     "path": "apps/wallet/src/screens/portfolio.tsx",
@@ -1045,7 +1045,7 @@
   },
   {
     "path": "scripts/e2e/addressbook.e2e.cjs",
-    "sha256": "53e144ba96b080cd50e539420a47c4dc9c1b4ff53678d4cbe5394b5b808ed2cb"
+    "sha256": "b91be22873bd9b3ab43f4ca343226b354a406220e2e460a6db81de074ad64535"
   },
   {
     "path": "scripts/e2e/allowance.e2e.cjs",
@@ -1057,11 +1057,11 @@
   },
   {
     "path": "scripts/e2e/android.e2e.cjs",
-    "sha256": "c70bd5a771c5516e98b610286a9a5a247e3164fe442c5ee6e5f52a57617b76ee"
+    "sha256": "0285db53b5d0423a00e7879b3dd15de2e53237dcf50ccfe7c23d45fb164f6b60"
   },
   {
     "path": "scripts/e2e/anvil.e2e.cjs",
-    "sha256": "6df41516a920728b81bea98bd544fe76c6213c218cb68ef51a1ddb582d122d92"
+    "sha256": "1008bf5ca526ac60ebdcd202dd40b30aceedce9e4e07dde9730998411825e134"
   },
   {
     "path": "scripts/e2e/cdp.cjs",
@@ -1073,15 +1073,15 @@
   },
   {
     "path": "scripts/e2e/custom-network.e2e.cjs",
-    "sha256": "0beb5195f07ed8d2098abe7b9627b50f5a722c99a614b3d93ca5abebc1fcaf1a"
+    "sha256": "8163bb21cb49d031f570adbdc1d69cf0e4aedb48543e69933c74cfe2eb70ac14"
   },
   {
     "path": "scripts/e2e/extension.e2e.cjs",
-    "sha256": "142315953bf91ca10ebb661f6e23c2179527f7c723d2568244ab4c355111a3a1"
+    "sha256": "8d8a7cbe39a01ea405f8a1acc8574fab88e53925f9aef252fe07aae604907b3b"
   },
   {
     "path": "scripts/e2e/firefox.e2e.cjs",
-    "sha256": "baccda6ee70517558748d1b09d3a7833be79f4a2a49399a76f9dabe409c4b1b4"
+    "sha256": "0be5e9c848d32144fbeb88dde9093d3abb06d0954de40ff83709ebed1acffaac"
   },
   {
     "path": "scripts/e2e/fixtures/custom-assets/.gitignore",
@@ -1109,11 +1109,11 @@
   },
   {
     "path": "scripts/e2e/pwa.e2e.cjs",
-    "sha256": "93b211019f411ddd706708b3d8f55a66d35910df01dd7fb50e535a6404dabdfb"
+    "sha256": "1f6c2620d8727c1ac80c8bcbbf2612ffa79ab414d2842824fe3ebd4cf3cc4c3f"
   },
   {
     "path": "scripts/e2e/settings.e2e.cjs",
-    "sha256": "95bf8cf31506b854d4b22586adf9bc7d6c270815019ae403144b5ccee5c1a469"
+    "sha256": "1426f97b9b39fe3ab535944d4b5f9fcf2abb8155201ada2b47cb3a90378bd0b4"
   },
   {
     "path": "scripts/e2e/swap-confirmation.e2e.cjs",
@@ -1125,11 +1125,11 @@
   },
   {
     "path": "scripts/e2e/wallet-list.e2e.cjs",
-    "sha256": "b492347b276715e0eb3989e78e3b6bea178ffb8817115c567612bc5f09debd93"
+    "sha256": "8a85324e7ce49e61151d18666e0602d549fb67215e0bf552e99463e929085df1"
   },
   {
     "path": "scripts/e2e/wallet-management.e2e.cjs",
-    "sha256": "980ddb2cf4b603fa9ade4369f1ad583066fc35143178ce28742ff0f72ca8c64a"
+    "sha256": "a1a3a15eb24b1b5dc10d07252b834b6ad76099c4e9a1e84f6136ce414ed771ab"
   },
   {
     "path": "scripts/gen-tokens.mjs",

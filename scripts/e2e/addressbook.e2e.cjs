@@ -33,6 +33,8 @@ function assertLayoutFits(layout, label) {
 }
 
 async function createWallet(page) {
+  // the risk acknowledgement gates both WELCOME buttons
+  await page.locator('label.riskack input[type=checkbox]').check();
   await page.click('text=MAKE A NEW WALLET');
   await page.fill('input[placeholder="password"]', PASSWORD);
   await page.fill('input[placeholder="password again"]', PASSWORD);

@@ -495,6 +495,8 @@ async function gotoExtensionPage(url) {
     check('storage.local round-trips with callbacks', stored === 'radbro', String(stored));
 
     // full wallet creation in the popup — vault seal, seed backup gate, HD keys
+    // the risk acknowledgement gates both WELCOME buttons
+    await click('label.riskack input[type=checkbox]');
     await clickText('MAKE A NEW WALLET');
     await type('input[placeholder="password"]', 'hunter2hunter2rad');
     await type('input[placeholder="password again"]', 'hunter2hunter2rad');

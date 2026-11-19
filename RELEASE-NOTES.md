@@ -1,5 +1,110 @@
 # Release notes
 
+## Next public source alpha — unreleased
+
+> [!WARNING]
+> **No independent security audit has been completed. Use RADWALLET at your own risk.**
+>
+> **Do not use RADWALLET to hold a significant amount of funds until an independent
+> security audit has passed and its findings have been resolved.**
+>
+> This is a public source alpha. Defects can expose keys or cause permanent loss
+> of funds. Use test wallets and small amounts while evaluating it.
+
+Read [SECURITY.md](SECURITY.md) for reporting and security limits.
+Browser-store submission requires the review in [STORE.md](STORE.md).
+
+These are the changes since `v0.10.0-alpha.1` (2026-10-04).
+
+### Safety and licensing
+
+- **WELCOME asks you to accept the risk.** A box says that RADWALLET is alpha
+  software, that no independent audit has been done, and that a bug can lose
+  funds. MAKE A NEW WALLET and I ALREADY HAVE ONE stay off until you tick
+  it. This applies to the extension, the PWA and the demo.
+  WELCOME shows only before a wallet exists, so the box does not come back
+  after that.
+- **Every zip carries its licenses.** Each extension zip now holds `LICENSE`
+  (GPL-3.0) and `THIRD-PARTY-NOTICES.txt`. The notices file lists each npm
+  package in the shipped JavaScript with its version, its SPDX license and
+  its full license text. `npm run notices` writes it. `npm run check:notices`
+  fails when it does not match the installed packages.
+
+### Fixes
+
+- **No WELCOME flash over an existing wallet.** The wallet used to paint
+  WELCOME ("make a new wallet") until it knew a vault existed. It now starts
+  on a loading screen. A boot that fails stays there with the reason
+  and TRY AGAIN.
+- **Firefox no longer docks the wallet at install.** Firefox opened the
+  wallet's sidebar as soon as the add-on was installed. Docking is your
+  choice again, as it is in Chrome.
+- **Prices for more than ten tokens a chain.** One large price call was
+  refused whole by public nodes, so most tokens showed no price. Quotes now go
+  four tokens per call, and a call refused for gas is asked again in smaller
+  parts. A throttled node (HTTP 429) now hands over to the next node instead
+  of reading as "no pool".
+- **The dollar rate survives a failed read.** One failed read used to blank a
+  good ETH/USD rate on HOME and Portfolio. The last good rate now stays. When
+  the Ethereum pool cannot answer, the rate comes from the Base pool. The
+  Portfolio notice shows which node failed and how, by host name only.
+- **Tokens no longer vanish behind a node that refuses `eth_call`.** A node
+  that answers balances but refuses contract calls (rpc.flashbots.net) made
+  every token disappear without an error. The sweep now moves to the next
+  node. When no node answers, the message names each host and its error.
+- **Portfolio refreshes finish.** A focus event or a new transaction could
+  cancel the Portfolio valuation and leave old numbers on screen. A
+  cancelled pass now starts again.
+- **SETTINGS no longer crashes when a custom network goes away.**
+- **Swap quotes ask in calls a node can answer.** An empty pool can use most
+  of a public node's gas cap for `eth_call`. The route search then failed
+  whole and read as "no route", or let a single v4 quote win at a bad price.
+  The search now splits only the part a node refused for gas. A throttled
+  node fails over to the next one.
+
+### Changes
+
+- **"No node answered" is not "no".** A slow or throttled node used to
+  decide the answer, and its silence read as a verdict. The approval window
+  now asks the other nodes in the chain's pool before it gives up. A revert
+  is still the chain's answer. When no node answers, it says NO NODE
+  ANSWERED THE SIMULATION and offers TRY AGAIN; SIGN stays off. The asset
+  sheet, the token lookup and the swap screen also tell a node failure apart
+  from a real "no pool", "not a token" or "no route".
+- **Each custom network has an on/off switch** under SETTINGS → NETWORKS.
+  Off keeps its details and RPC pool. An off network is not scanned and
+  leaves the asset list. A site cannot switch to it or turn it back on.
+- **Portfolio ranks wallets by holding** inside each asset row, biggest
+  first. The refresh button moves to the top row, next to FILTERS.
+- **Messages say what happened.** The unlock screen shows the real reason
+  for a failure. "wrong password" is only for a wrong password, and a vault
+  from a newer RADWALLET no longer reads as a lost wallet. A lock now says
+  "wallet locked". Messages no longer blame a sleeping background worker.
+  On Android, biometric unlock that a fingerprint change broke is now really
+  switched off. Words such as "background", "worker" and "envelope" are gone from
+  what you read.
+
+### Known issues
+
+- After an HTTP 429 on its first log query, a node is marked as "no logs" for
+  the session. Hooked Uniswap v4 pools can then be missing from swap routes
+  until you reload the wallet.
+- There is still no independent audit, no signed Firefox add-on and no
+  Android APK in the release.
+
+### Verify
+
+```bash
+npm ci
+npm test && npx tsc -p apps/wallet/tsconfig.json
+npm run build && npm run check:notices
+npm run lint:firefox && npm run lint:android
+npm run package           # two deterministic zips + release/SHASUMS
+```
+
+Each zip now contains `LICENSE` and `THIRD-PARTY-NOTICES.txt` at its root.
+A rebuild from the tagged commit on Node 22 must give the same `SHASUMS`.
+
 ## v0.10.0 — public source alpha
 
 The independent third-party security audit remains open. This release provides

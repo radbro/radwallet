@@ -41,6 +41,10 @@ import { TOKENS, normalizeContract, type KnownToken } from './chains.js';
 
 /** keccak256('Transfer(address,address,uint256)') */
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+/** keccak256('Approval(address,address,uint256)') */
+const APPROVAL = '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925';
+/** keccak256('ApprovalForAll(address,address,bool)') */
+const APPROVAL_FOR_ALL = '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31';
 
 /**
  * The address `eth_simulateV1` reports native ETH movement under when
@@ -63,6 +67,22 @@ export interface AssetMove {
   tokenIds: string[];
 }
 
+/**
+ * Spending power this transaction hands out, read from the approval EVENTS the
+ * simulation emitted for the signing wallet. Calldata can hide a grant (a
+ * non-canonical bool, a multicall wrapper, a contract that approves as a side
+ * effect); an event cannot, because the token itself writes it.
+ */
+export interface SimApproval {
+  /** 'erc20' is a bounded or unbounded allowance; 'all' is ApprovalForAll */
+  kind: 'erc20' | 'all';
+  /** the contract that emitted the event */
+  token: `0x${string}`;
+  spender: `0x${string}`;
+  /** the allowance; null means everything (ApprovalForAll) */
+  amount: bigint | null;
+}
+
 export interface SimResult {
   ok: boolean;
   /** the revert reason, when the call fails */
@@ -70,6 +90,12 @@ export interface SimResult {
   gasUsed: bigint;
   /** netted per asset, biggest movement first; empty means nothing moved */
   moves: AssetMove[];
+  /**
+   * Nonzero allowances and ApprovalForAll grants made BY the simulated wallet,
+   * in order of appearance. Empty means none were emitted, not that the node
+   * could not tell: a node that cannot simulate returns null instead.
+   */
+  approvals: SimApproval[];
 }
 
 export interface SimLog { address: string; topics: string[]; data: string }
@@ -122,6 +148,55 @@ export function netTransfers(logs: SimLog[], owner: string): Map<string, NetSlot
 }
 
 /**
+ * Every allowance or ApprovalForAll the simulation emitted for `owner`.
+ *
+ * This reads EVENTS, not calldata, on purpose. A grant can be dressed up in
+ * calldata a decoder will not recognise (a bool word of 2, a multicall wrapper,
+ * a router that approves as a side effect), but whatever the token accepted it
+ * has to announce. The ApprovalForAll data word is read as "any nonzero bit
+ * means approved" because that is how a contract without a strict bool check
+ * treats it, and a strict decoder here would reopen the bypass.
+ *
+ * Counts only: owner === wallet (case-insensitive), a nonzero ERC-20 amount, or
+ * an approved ApprovalForAll. A 4-topic Approval is an ERC-721 single-token
+ * approval and is a different question, so it is ignored. Order of first
+ * appearance; identical (kind, token, spender) collapse to the largest amount.
+ * Pure, like `netTransfers`, so it is tested with canned logs.
+ */
+export function approvalsFromLogs(logs: SimLog[], owner: string): SimApproval[] {
+  const me = owner.toLowerCase();
+  const found = new Map<string, SimApproval>();
+  for (const log of logs) {
+    const topic0 = log.topics?.[0]?.toLowerCase();
+    if (topic0 !== APPROVAL && topic0 !== APPROVAL_FOR_ALL) continue;
+    if (log.topics.length !== 3) continue;
+    if (addrFromTopic(log.topics[1] ?? '') !== me) continue;
+    let word: bigint;
+    try {
+      word = log.data && log.data !== '0x' ? BigInt(log.data) : 0n;
+    } catch {
+      continue;
+    }
+    if (word === 0n) continue; // a revoke, or an ApprovalForAll(false)
+    let token: `0x${string}`;
+    let spender: `0x${string}`;
+    try {
+      token = getAddress(log.address);
+      spender = getAddress(addrFromTopic(log.topics[2] ?? ''));
+    } catch {
+      continue;
+    }
+    const kind = topic0 === APPROVAL ? 'erc20' : 'all';
+    const amount = kind === 'erc20' ? word : null;
+    const key = `${kind}:${token.toLowerCase()}:${spender.toLowerCase()}`;
+    const seen = found.get(key);
+    if (!seen) found.set(key, { kind, token, spender, amount });
+    else if (seen.amount !== null && amount !== null && amount > seen.amount) seen.amount = amount;
+  }
+  return [...found.values()];
+}
+
+/**
  * Run the transaction against head state and net every asset that moves for
  * `owner`. Returns null when this endpoint cannot simulate.
  */
@@ -165,7 +240,7 @@ export async function simulateTx(
   const ok = first.status === '0x1';
   const gasUsed = BigInt(first.gasUsed ?? '0x0');
   if (!ok) {
-    return { ok, gasUsed, reverted: decodeRevert(first), moves: [] };
+    return { ok, gasUsed, reverted: decodeRevert(first), moves: [], approvals: [] };
   }
 
   // ---- net every Transfer for the signer --------------------------------
@@ -248,7 +323,7 @@ export async function simulateTx(
     return moves;
   };
 
-  return { ok, gasUsed, moves: build(netted) };
+  return { ok, gasUsed, moves: build(netted), approvals: approvalsFromLogs(logs, owner) };
 }
 
 /**

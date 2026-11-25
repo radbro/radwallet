@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import {
   screen, createWallet, importWallet, importKeyAsWallet, unlock, DEMO, sayError,
-  bioSealed, bioReady, unlockWithBiometrics, bootFailed,
+  bioSealed, bioReady, unlockWithBiometrics, bootFailed, confirmBackup, revealPhrase, groups,
 } from '../state.js';
 import { LOGO } from '../assets.js';
 import { useScreenGuard } from '../bits.js';
@@ -93,43 +93,50 @@ export function Welcome() {
   );
 }
 
+/**
+ * The twelve words, shown once, with the written-backup confirmation. Used by
+ * CREATE (first sight) and by BACKUP (a wallet whose backup was never
+ * confirmed, because the window closed before the box was ticked).
+ */
+function SeedView({ seed }: { seed: string }) {
+  const [ack, setAck] = useState(false);
+  return (
+    <div class="content">
+      <div class="simhead">[ SEED PHRASE INTENSIFIES ]</div>
+      <div class="note center">
+        write these 12 words down on paper. anyone with them IS you.
+      </div>
+      <div class="seedbox">
+        {seed.split(' ').map((w, i) => (
+          <span key={i}>
+            <b>{i + 1}</b> {w}{' '}
+          </span>
+        ))}
+      </div>
+      <div class="obey" style={{ fontSize: 14 }}>
+        NO SERVER HAS A COPY. THAT IS THE FEATURE.
+      </div>
+      <label class="row">
+        <input type="checkbox" checked={ack} onChange={(e) => setAck((e.target as HTMLInputElement).checked)} />
+        <span>I wrote it down. On paper. Like a rad bro.</span>
+      </label>
+      <button class="btn block" disabled={!ack} onClick={() => { void confirmBackup().catch(sayError); }}>
+        ENTER THE WEBRING
+      </button>
+      <FooterRing />
+    </div>
+  );
+}
+
 export function Create() {
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
   const [seed, setSeed] = useState<string | null>(null);
-  const [ack, setAck] = useState(false);
   // the twelve words are the wallet. no screenshot, no screen recorder, and no
   // thumbnail of them in the app switcher
   useScreenGuard(seed !== null);
 
-  if (seed) {
-    return (
-      <div class="content">
-        <div class="simhead">[ SEED PHRASE INTENSIFIES ]</div>
-        <div class="note center">
-          write these 12 words down on paper. anyone with them IS you.
-        </div>
-        <div class="seedbox">
-          {seed.split(' ').map((w, i) => (
-            <span key={i}>
-              <b>{i + 1}</b> {w}{' '}
-            </span>
-          ))}
-        </div>
-        <div class="obey" style={{ fontSize: 14 }}>
-          NO SERVER HAS A COPY. THAT IS THE FEATURE.
-        </div>
-        <label class="row">
-          <input type="checkbox" checked={ack} onChange={(e) => setAck((e.target as HTMLInputElement).checked)} />
-          <span>I wrote it down. On paper. Like a rad bro.</span>
-        </label>
-        <button class="btn block" disabled={!ack} onClick={() => (screen.value = 'home')}>
-          ENTER THE WEBRING
-        </button>
-        <FooterRing />
-      </div>
-    );
-  }
+  if (seed) return <SeedView seed={seed} />;
 
   return (
     <div class="content">
@@ -167,6 +174,44 @@ export function Create() {
       <div class="center" style={{ marginTop: 10 }}>
         <button class="redlink" onClick={() => (screen.value = 'welcome')}>← back</button>
       </div>
+      <FooterRing />
+    </div>
+  );
+}
+
+/**
+ * A wallet was made here but its seed phrase was never confirmed: the window
+ * closed first (a popup closes as soon as it loses focus, which is what happens
+ * while someone looks for a pen). The words are not kept anywhere readable, so
+ * they are revealed again with the password, and the wallet opens only after
+ * the written-backup box is ticked.
+ */
+export function Backup() {
+  const [pw, setPw] = useState('');
+  const [seed, setSeed] = useState<string | null>(null);
+  useScreenGuard(true);
+  const group = groups.value.find((g) => g.kind === 'seed');
+  if (seed) return <SeedView seed={seed} />;
+  return (
+    <div class="content">
+      <h2 class="serif">Back Up First</h2>
+      <div class="note center">
+        this wallet was made, but its seed phrase was never confirmed. enter the password to see
+        the words again. the wallet opens after you have written them down.
+      </div>
+      <form class="pwform" onSubmit={async (e) => {
+        e.preventDefault();
+        if (!group || pw.length === 0) return;
+        try { setSeed(await revealPhrase(group.id, pw)); } catch (err) { sayError(err); }
+      }}>
+        <input
+          class="field" type="password" name="password" autocomplete="current-password"
+          placeholder="password" value={pw}
+          onInput={(e) => setPw((e.target as HTMLInputElement).value)} />
+        <button class="btn block" type="submit" disabled={!group || pw.length === 0}>
+          SHOW SEED PHRASE
+        </button>
+      </form>
       <FooterRing />
     </div>
   );

@@ -15,6 +15,7 @@ import {
   type KnownCollection,
   newMnemonic,
   validateMnemonic,
+  normalizeMnemonic,
   normalizePrivateKey,
   endpointFor,
   rotate,
@@ -72,7 +73,7 @@ import {
   IS_EXTENSION, HAS_SIDEBAR, CAN_REBIND_ACTION,
   primeSidebar, openSidebar, closeSidebar, setActionOpensSidebar, publishWalletChainSelection,
 } from './ext.js';
-import { kv, readVault, writeVault, requestPersistence } from './storage.js';
+import { kv, readVault, writeVault, requestPersistence, VAULT_EXISTS } from './storage.js';
 import { savedContacts, loadAddressBook, saveContact, type AddressBookContact } from './addressbook.js';
 import { loadWalletList, forgetWalletGroupLayout, resetWalletList } from './wallet-list.js';
 import { updateStatus } from './history.js';
@@ -95,7 +96,8 @@ export type Screen =
   | 'settings'
   | 'activity'
   | 'nfts'
-  | 'approve';
+  | 'approve'
+  | 'backup';
 
 /**
  * The overlays that are not screens.
@@ -541,6 +543,23 @@ function dropToUnlock(why: string): void {
   openNft.value = null;
   screen.value = vaultBlob.value ? 'unlock' : 'welcome';
   say(why);
+  // this page read the vault once, at boot, and another wallet window may have
+  // changed it since: take the copy on disk before the next unlock
+  void reloadVaultBlob();
+}
+
+/** Re-read the sealed vault, and the backup flag, from storage into this page. */
+async function reloadVaultBlob(): Promise<void> {
+  try {
+    const v = await readVault();
+    if (v.blob) vaultBlob.value = v.blob;
+    await reloadBackupFlag();
+  } catch { /* the session reads the disk itself; this only keeps the page's copy fresh */ }
+}
+
+/** the flag is written by whichever window made the wallet, so every page re-reads it */
+async function reloadBackupFlag(): Promise<void> {
+  backupPending.value = (await storage.get('backupPending').catch(() => null)) === '1';
 }
 
 session.onAutoLock = () => dropToUnlock('auto-locked. the vault waits for no one.');
@@ -573,7 +592,35 @@ function accountsFingerprint(list: WalletAccount[]): string {
 }
 
 function screenAfterUnlock(): Screen {
+  // A wallet made here whose seed phrase was never confirmed does not open
+  // until it has been. The approval window is exempt: it must stay answerable.
+  if (!approveMode && backupPending.value) return 'backup';
   return !approveMode && portfolioSettings.value.active ? 'portfolio' : approveMode ? 'approve' : 'home';
+}
+
+/**
+ * True from the moment a NEW wallet is created until its owner has seen the
+ * seed phrase and said they wrote it down. It is stored (a flag, no secret),
+ * because the popup closes the moment its window loses focus, which is exactly
+ * what happens while someone looks for a pen. Before this, closing it at the
+ * seed screen reopened straight onto HOME with no backup prompt.
+ */
+export const backupPending = signal(false);
+
+async function markBackupPending(): Promise<void> {
+  backupPending.value = true;
+  await storage.set('backupPending', '1');
+}
+
+async function clearBackupFlag(): Promise<void> {
+  backupPending.value = false;
+  await storage.del('backupPending');
+}
+
+/** The owner confirmed the written backup: the wallet may open. */
+export async function confirmBackup(): Promise<void> {
+  await clearBackupFlag();
+  screen.value = approveMode ? 'approve' : 'home';
 }
 
 function cleanStrings(value: unknown): string[] {
@@ -767,6 +814,13 @@ function migratePools(raw: unknown): Record<number, RpcPoolState> {
     try { portfolioSettings.value = cleanPortfolioSettings(JSON.parse(portfolio)); } catch { /* keep defaults */ }
   }
   if (ch && CHAIN_IDS.includes(Number(ch))) chainId.value = Number(ch);
+  const flagged = (await storage.get('backupPending').catch(() => null)) === '1';
+  // The flag is only read after an unlock, which needs a vault, so it is NOT
+  // cleared here when no vault is visible yet: the create that set it may still
+  // be sealing in the background, and clearing it then lost the prompt for a
+  // vault that landed a moment later. An import clears it (importWallet), a
+  // create sets it again.
+  backupPending.value = flagged;
   vaultBlob.value = v.blob;
   // a vault that would not parse is not a vault that is gone: `vaultPrev` holds
   // the copy before the last write, and saying nothing here would let someone
@@ -932,19 +986,36 @@ async function applyWrite(w: SessionWrite): Promise<void> {
 
 export async function createWallet(password: string): Promise<string> {
   const mnemonic = newMnemonic();
-  // stays on the create screen: the seed backup step is not skippable
-  await newVault({ mnemonic }, password, false);
+  // The flag goes down BEFORE the vault does, so there is never a moment with a
+  // vault on disk and no flag (a window that died between the two writes used
+  // to open the new wallet with no backup prompt). Only for a first wallet: if a
+  // vault already exists, the session refuses to create over it and the flag of
+  // that existing wallet is left exactly as it was.
+  const firstWallet = !(await readVault()).blob;
+  if (firstWallet) await markBackupPending();
+  try {
+    // stays on the create screen: the seed backup step is not skippable
+    await newVault({ mnemonic }, password, false);
+  } catch (e) {
+    if (firstWallet) await clearBackupFlag().catch(() => {});
+    throw e;
+  }
   return mnemonic;
 }
 
 export async function importWallet(mnemonic: string, password: string): Promise<void> {
-  if (!validateMnemonic(mnemonic)) throw new Error('that is not a valid seed phrase, bro');
-  await newVault({ mnemonic: mnemonic.trim().toLowerCase() }, password, true);
+  const phrase = normalizeMnemonic(mnemonic);
+  if (!validateMnemonic(phrase)) throw new Error('that is not a valid seed phrase, bro');
+  await newVault({ mnemonic: phrase }, password, true);
+  // an imported phrase is the owner's own backup; a flag left by an abandoned
+  // create attempt must not gate it
+  await clearBackupFlag().catch(() => {});
 }
 
 /** first-run import of a bare private key: a vault with one loose key and no seed */
 export async function importKeyAsWallet(key: string, password: string): Promise<void> {
   await newVault({ privateKey: normalizePrivateKey(key) }, password, true);
+  await clearBackupFlag().catch(() => {});
 }
 
 async function newVault(init: VaultInit, password: string, navigate: boolean): Promise<void> {
@@ -955,6 +1026,20 @@ async function newVault(init: VaultInit, password: string, navigate: boolean): P
     selected.value = 0;
     if (navigate) screen.value = approveMode ? 'approve' : 'home';
     if (!approveMode) void refresh();
+  } catch (e) {
+    // This window was left on the welcome screen while another one made the
+    // wallet. Nothing was replaced: show the unlock screen for the real vault.
+    if (e instanceof Error && e.message.includes(VAULT_EXISTS)) {
+      await reloadVaultBlob();
+      if (vaultBlob.value) screen.value = 'unlock';
+    } else {
+      // Any other failure means no vault was made, so no session may stay open
+      // on this device (a vault write that threw left an unlocked worker with an
+      // address and nothing on disk). Never done for VAULT_EXISTS: that session
+      // belongs to the wallet that does exist.
+      void session.lock().catch(() => {});
+    }
+    throw e;
   } finally {
     busy.value = null;
   }
@@ -966,6 +1051,8 @@ export async function unlock(password: string): Promise<void> {
   try {
     applyStatus(await session.unlock(vaultBlob.value, password, prefs.value.autoLockMin));
     await restoreLegacyAccountCount();
+    // another window may have made this wallet since this page booted
+    await reloadBackupFlag();
     screen.value = screenAfterUnlock();
     if (!approveMode && account.value) void hydrateBalances(account.value.address);
     if (!approveMode) void refresh();
@@ -1072,7 +1159,7 @@ export async function addAccount(groupId?: string): Promise<void> {
 export async function addSeed(mnemonic: string, nick?: string): Promise<void> {
   busy.value = 'deriving…';
   try {
-    await applyWrite(await session.addSeed(mnemonic.trim().toLowerCase(), nick));
+    await applyWrite(await session.addSeed(normalizeMnemonic(mnemonic), nick));
     const added = accounts.value[accounts.value.length - 1];
     if (added) await forgetWalletGroupLayout(added.groupId).catch(sayError);
     selectAccount(accounts.value.length - 1);

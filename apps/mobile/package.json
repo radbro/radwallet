@@ -10,12 +10,12 @@
     "emulator": "${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}/emulator/emulator -avd radwallet-test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect"
   },
   "dependencies": {
-    "@capacitor/android": "^8.5.0",
-    "@capacitor/app": "^8.1.1",
-    "@capacitor/core": "^8.5.0",
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.6.2",
     "@capacitor/preferences": "^8.0.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "8.4.2"
+    "@capacitor/cli": "8.6.2"
   }
 }

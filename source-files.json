@@ -45,7 +45,7 @@
   },
   {
     "path": "THIRD-PARTY-NOTICES.txt",
-    "sha256": "14d5c2b5ea55860eb8d9077caa040d3971aeb5df0890f5ec789722c25a8d4c9c"
+    "sha256": "bec8c0e2d681ca4cbee652ed60672189359ee1d515a0c0b0bb56d33b056b81c4"
   },
   {
     "path": "apps/extension/assemble.mjs",
@@ -297,7 +297,7 @@
   },
   {
     "path": "apps/mobile/package.json",
-    "sha256": "bd35d538f95959a51ec72a1ea04394a113a6523e525c2376ff8ee32da51f03b0"
+    "sha256": "7af5133a52a9d954ad874a0348220e5a40fa4fa1be6439f2cd80d8c98fb47405"
   },
   {
     "path": "apps/wallet/index.html",
@@ -305,7 +305,7 @@
   },
   {
     "path": "apps/wallet/package.json",
-    "sha256": "94df7703339f1db56e3292baa5ea466d34520c508ce29c1728434e9d50bb53b7"
+    "sha256": "85bdd6555b4ba6ee99b7ba188f1c2bc33723ff8ef2c87af71fe2efcb19aacf1d"
   },
   {
     "path": "apps/wallet/public/icons/icon-192.png",
@@ -321,7 +321,7 @@
   },
   {
     "path": "apps/wallet/public/sw.js",
-    "sha256": "7e0b686a2eb45154a9532f5538e238960904fc096b7491f70fd33e14a98bf0f2"
+    "sha256": "fcb99adf6a7eb129b32f220d563fd8fe8557327b5a9ecbf3c153930e31685539"
   },
   {
     "path": "apps/wallet/src/addressbook-ui.tsx",
@@ -333,7 +333,7 @@
   },
   {
     "path": "apps/wallet/src/app.tsx",
-    "sha256": "06fe0db91feaf6e4ff2ddbc221b737daaf857710c26f4979a335c1620b4302a6"
+    "sha256": "e52eeee1199d86df0a06080d321facc6cadd8e760b893453b6e849d6691d3b6d"
   },
   {
     "path": "apps/wallet/src/approval-types.ts",
@@ -345,7 +345,7 @@
   },
   {
     "path": "apps/wallet/src/background-entry.ts",
-    "sha256": "81784241b6c5c85501d22ab6da7d0ee80c5e409a15946cd55dc79727a73fe22d"
+    "sha256": "c3782d3ac98a9b7675bc9096b64d4d3deb351f017879769aa15f6475e43fe117"
   },
   {
     "path": "apps/wallet/src/balancecache.ts",
@@ -364,16 +364,20 @@
     "sha256": "a6a7b1336c1ad1dc441da3d9b1459246a8b225e5aa0312bfc2e44f79107ef508"
   },
   {
+    "path": "apps/wallet/src/links.ts",
+    "sha256": "257a4874d3c39b25f7764b38c13ad8e4f0315ff94d1fcbb071f30be959594aa2"
+  },
+  {
     "path": "apps/wallet/src/native.ts",
     "sha256": "42683905823f43bd381254fcbf211949466f27398e5f6e0415a5af4c45381a1c"
   },
   {
     "path": "apps/wallet/src/screens/activity.tsx",
-    "sha256": "7a1466d6981ab616abb7b98f43ac1138331bf42fb6e31cf069074cf293ab19d2"
+    "sha256": "3d3548cd0fa18a022f3023b29351d07109995cf20dbbba7ffa75199dbe306e14"
   },
   {
     "path": "apps/wallet/src/screens/approve.tsx",
-    "sha256": "172bb291cdd7b519710f7cd2b6c9f6656547a7ef30bf41007f6983a3bacf7690"
+    "sha256": "1b66895df131877d99c3b5ea19983226c42b70e627f9e7f87e93ad86a2a42c00"
   },
   {
     "path": "apps/wallet/src/screens/asset.tsx",
@@ -385,7 +389,7 @@
   },
   {
     "path": "apps/wallet/src/screens/nft.tsx",
-    "sha256": "f3ecfc04358e7c73dd426973803dc440516637cd3c56e05b6822ce90625ed2c4"
+    "sha256": "55178622e972db41f140a90410c6558e809c97cdb13f6170f2ae965a8be0cbc9"
   },
   {
     "path": "apps/wallet/src/screens/nfts.tsx",
@@ -393,7 +397,7 @@
   },
   {
     "path": "apps/wallet/src/screens/onboard.tsx",
-    "sha256": "2998675bae53d03a9f485d78d592f4107a0faa9b24f68f983e941fec43fcd177"
+    "sha256": "cede454875c8ec234a09a84efa7bd6b3caa8726dbc030cd763f6b95957a3493a"
   },
   {
     "path": "apps/wallet/src/screens/portfolio.tsx",
@@ -440,16 +444,20 @@
     "sha256": "43a59b36952a0f74b2451534dfcb6939094a6eeb9c0938add46106c55cf39086"
   },
   {
+    "path": "apps/wallet/src/sent.ts",
+    "sha256": "299c9dc5aa10d2e612ab71245cbff235034ab3f09870cd4f9faa0402f591d6ef"
+  },
+  {
     "path": "apps/wallet/src/session.ts",
-    "sha256": "d511d2b10c53fbf36f9f6e7d8177fa1b0ce6ab927adcaed97ea5d1a4ca125d17"
+    "sha256": "1c210554c9260e8d96910af5fb0fba56ee8f0d55eea14124211d9f1e4dd43a54"
   },
   {
     "path": "apps/wallet/src/state.ts",
-    "sha256": "554773c498839d5028d5d1e083549e488cdde9a275138eab18fb4322b6ecb2a6"
+    "sha256": "8060933c6645d800eaa4e347df948d18286f4856e2d23c98b322ad74aa55b626"
   },
   {
     "path": "apps/wallet/src/storage.ts",
-    "sha256": "6b53cac98e9d9afd26bb219b0a0c3738387d2da0cd90ca8e4f78045bd6fab06b"
+    "sha256": "f79a46c59df4eae6664c1de8b840ea383f58a8dfe1be5cfc47da082b69dc7dad"
   },
   {
     "path": "apps/wallet/src/style.css",
@@ -468,8 +476,16 @@
     "sha256": "06994719fcb0ec40df5e33c67d6d9b12f11466e4bd1a65eaff6af48588a17dae"
   },
   {
+    "path": "apps/wallet/sw-stamp.ts",
+    "sha256": "002984db741fd68490976a9a4c9c157fdfde350972b97be5682a0503ab98720f"
+  },
+  {
     "path": "apps/wallet/test/addressbook.test.ts",
     "sha256": "ef45d46a4091c8996b5bca22879e666db2071c87ae127210bd0b92a93b973995"
+  },
+  {
+    "path": "apps/wallet/test/links.test.ts",
+    "sha256": "488d6942b2339124789600b95b63a4fb9c75406daaa4d6ad2bd192b95b6186ec"
   },
   {
     "path": "apps/wallet/test/portfolio-state.test.ts",
@@ -482,6 +498,18 @@
   {
     "path": "apps/wallet/test/secret-clipboard.test.ts",
     "sha256": "1c03bf2b47ee2ede9ca07e3a01a25340fbc2eb64aaffe11d0308310281c74c58"
+  },
+  {
+    "path": "apps/wallet/test/sent.test.ts",
+    "sha256": "8ac3676222978c3dce7802527e7d65541b565fc4652a546d79ce81027971098a"
+  },
+  {
+    "path": "apps/wallet/test/sw-logic.test.ts",
+    "sha256": "8c4da463167ebda0d042b0559dfab27f5f28f41db7a92b5d2e551ec5adfeeba5"
+  },
+  {
+    "path": "apps/wallet/test/sw-stamp.test.ts",
+    "sha256": "f5a0675fd7ecac312ad1d3f6f5c535227fdd8c41224f6d994bc656517a3f34ce"
   },
   {
     "path": "apps/wallet/test/swaptrack.test.ts",
@@ -505,7 +533,7 @@
   },
   {
     "path": "apps/wallet/vite.config.ts",
-    "sha256": "29c463dc85ca3083701ba27bf0d24aa8cc039c5b197bfbb2ef82931b500225f7"
+    "sha256": "b4f1d9fee98ce8e6acc146cb025f243ac04867a8b946922651d9e6b2b3ee3a22"
   },
   {
     "path": "design-qa.md",
@@ -773,11 +801,11 @@
   },
   {
     "path": "package-lock.json",
-    "sha256": "1b864e6e6627772b78c37cbd6973d198caad9f2e6124e34ed2f47ef261016ce8"
+    "sha256": "aa24f2ed2cd2294b31ec2f7164cea1427a7f6cc63eee7d761ef30e7053e8a0e3"
   },
   {
     "path": "package.json",
-    "sha256": "2fe05839a2afcf708fba0312d0eb8d5c3b6ef7fbca0949e9a34d109a771a6c80"
+    "sha256": "39fc7142a4d27cc461ec2afe13a7b38cd6a3bde9180f0c3a2dc361397a24c91f"
   },
   {
     "path": "packages/core/package.json",
@@ -789,7 +817,7 @@
   },
   {
     "path": "packages/core/src/allowance.ts",
-    "sha256": "a6a5688ca2d53971524b6ad5d7acfa4f664664bd6b811263af7454343e38ae98"
+    "sha256": "87b0a07c54cbd7e6b20f2b1330cd89ad3fa11bff215196f12e603cf58d428607"
   },
   {
     "path": "packages/core/src/amounts.ts",
@@ -797,11 +825,11 @@
   },
   {
     "path": "packages/core/src/chain.ts",
-    "sha256": "9a056d7a69d1ffd609b1442490dea9adf24c4f6ec7dca683b4bf75308bc52ac7"
+    "sha256": "a4b509f69fc1c826004730f82efa5ca9eb6e3a02e0d842da8f23b13569b78565"
   },
   {
     "path": "packages/core/src/chains.ts",
-    "sha256": "fe1eeb90501681b606024afac54359bf5d085aa235ab650423dba2bc45f86d25"
+    "sha256": "b0bfa294dfb43da5e6c04fd127438dd15a22a74b5a281abe18e3647de806619b"
   },
   {
     "path": "packages/core/src/demo.ts",
@@ -813,7 +841,7 @@
   },
   {
     "path": "packages/core/src/index.ts",
-    "sha256": "9975807b0d5ac69b1cdf47a50f39846165c19982787f01e0a01328c24f8b72ec"
+    "sha256": "f41354540b6cb2d5d2f6c8657aa9f190b9a8b759714a3ca4060fe9acf71d206d"
   },
   {
     "path": "packages/core/src/indexer.ts",
@@ -821,7 +849,7 @@
   },
   {
     "path": "packages/core/src/keyring.ts",
-    "sha256": "c2ca00b20e4016984ac60d2608596394c1876c045696dfac124215fe411822ed"
+    "sha256": "30bd34f4986f532d5c88a81d10810438454a970ad641d7c48842763bff0e9c39"
   },
   {
     "path": "packages/core/src/media.ts",
@@ -853,7 +881,11 @@
   },
   {
     "path": "packages/core/src/replace.ts",
-    "sha256": "e441df66faf550f1f04df5e4d050d18d705972e679fb1c994831119d4a86fe87"
+    "sha256": "b78ac17f712d552751fc751428a252effb3911531a2cf1fcf41674d9c013aa1a"
+  },
+  {
+    "path": "packages/core/src/request.ts",
+    "sha256": "0651bf7e1c7751dc7fbf284293c08ffda199fc549064e78d1030fb1cb8d4d429"
   },
   {
     "path": "packages/core/src/router.ts",
@@ -865,15 +897,15 @@
   },
   {
     "path": "packages/core/src/simulate.ts",
-    "sha256": "22fd554208ea36974cf339b54ebc2228ba73b382166bed7dbb2494902bb9a0c6"
+    "sha256": "a8c8fb3cde1e2bf98ba2a9802dde4c1aa0a0bc07a2067da10c26429575b82418"
   },
   {
     "path": "packages/core/src/stealth.ts",
-    "sha256": "538c0a5673448241c7aa35b290f012ebf1d4308d5d25d919597c4dba7d67bf79"
+    "sha256": "56d2554df22064f56619bafc0eed6a51e4199895ca3cb09d0a1b7a2e842741ee"
   },
   {
     "path": "packages/core/src/swap.ts",
-    "sha256": "9fa2c0c9facbe1d60eaad7cd9cb7ba227f664c4960c29c3264d7317d6dc0a5fa"
+    "sha256": "f76aaebd1a0ef5977b70c85403d0642a6aaa058ea68bcb254fbfaf35303559bf"
   },
   {
     "path": "packages/core/src/swapany.ts",
@@ -881,7 +913,7 @@
   },
   {
     "path": "packages/core/src/swapv4.ts",
-    "sha256": "18a9dd4e79d52171412df56c89b334ff11d772bf6d5d0dd87769b66983b88448"
+    "sha256": "c80a0f5a79e0108ca004272483990d8a774bcfa379bd387e73e3ffc5af25aad9"
   },
   {
     "path": "packages/core/src/tokenlist.ts",
@@ -912,6 +944,22 @@
     "sha256": "5698ad98af6f682a9ffe220c7de5a3a6b170e197c2202ffa145310582455669b"
   },
   {
+    "path": "packages/core/test/fees.test.ts",
+    "sha256": "6cb22af19ab64bfb12feedf484b44e4d94b7436e91472fcd639d4826ce1ed834"
+  },
+  {
+    "path": "packages/core/test/grants.test.ts",
+    "sha256": "2ef2a791a65eb69dca4d3c97531cf1e1421350334c7f9bbef5f424a417bfd2f6"
+  },
+  {
+    "path": "packages/core/test/legacy.test.ts",
+    "sha256": "82e0d94537189144735549fad773e9770b42487b131b66d1da44fb4a1b7db9e7"
+  },
+  {
+    "path": "packages/core/test/mnemonic.test.ts",
+    "sha256": "024ed58621dd2e07043137088b8d3e66cd869a44f9823bb74741ea23d744c2e4"
+  },
+  {
     "path": "packages/core/test/nfts.test.ts",
     "sha256": "547c79ac31a806cd0cd592335358f892bf55c27e12ac9432999e8d46aea249c5"
   },
@@ -938,6 +986,18 @@
   {
     "path": "packages/core/test/quantities.test.ts",
     "sha256": "892b16f84b3d76decc44589dd8f983d3e814b8db8b800089c39af102488a7c8e"
+  },
+  {
+    "path": "packages/core/test/request.test.ts",
+    "sha256": "4cd3cfb935b7cbf1caeb79b7ab6a5d5682006cd1178c0bc400338fac80f9b278"
+  },
+  {
+    "path": "packages/core/test/sent.test.ts",
+    "sha256": "7e973386374052eec0a37acec1404a5ced65e25c5f8eb367efabba02e8e48253"
+  },
+  {
+    "path": "packages/core/test/simulate-approvals.test.ts",
+    "sha256": "78a9588d6a76d658299ce21d012aa950b3069e44241c0907b03b967cb4f5cdfb"
   },
   {
     "path": "research/KYBERSWAP_INTEGRATION.md",

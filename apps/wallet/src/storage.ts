@@ -40,7 +40,7 @@ import { isVaultBlob, type VaultBlob } from '@radwallet/core';
  */
 export const PERSISTED_KEYS = [
   'vault', 'vaultPrev', 'prefs', 'pools', 'pool', 'chainId',
-  'customTokens', 'customCollections', 'customNetworks', 'selectedAddress', 'history', 'bio',
+  'customTokens', 'customCollections', 'customNetworks', 'selectedAddress', 'history', 'sentTxs', 'backupPending', 'bio',
   'balanceCache', 'confirmationWatches', 'portfolioSettings', 'addressBook', 'walletList',
 ] as const;
 
@@ -254,6 +254,21 @@ export async function readVault(): Promise<VaultRead> {
   if (blob) return { blob, recovered: false };
   const backup = parse(prev);
   return { blob: backup, recovered: !!backup };
+}
+
+/** what a stale welcome screen is told when a vault already exists (state.ts matches it) */
+export const VAULT_EXISTS = 'a wallet already exists on this device';
+
+/**
+ * The sealed vault as it is on disk right now, or a plain refusal. Unlocking
+ * and revealing use THIS, never the copy a page read at boot: a second wallet
+ * window can have changed the vault since, and a stale copy unlocked a session
+ * without the newest key whose next edit re-sealed the stale secret over it.
+ */
+export async function sealedVaultOnDisk(): Promise<VaultBlob> {
+  const { blob } = await readVault();
+  if (!blob) throw new Error('there is no wallet on this device');
+  return blob;
 }
 
 // ----------------------------------------------------------- persistence ----

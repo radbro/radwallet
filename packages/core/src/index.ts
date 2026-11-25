@@ -2,6 +2,7 @@ export * from './vault.js';
 export * from './keyring.js';
 export * from './rpc.js';
 export * from './chain.js';
+export * from './request.js';
 export * from './demo.js';
 export * from './swap.js';
 export * from './swapv4.js';

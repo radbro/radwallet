@@ -187,6 +187,16 @@ export const CHAINS: Record<number, ChainInfo> = {
 };
 
 /**
+ * Is this one of the networks the wallet ships (Ethereum, Base, Arbitrum,
+ * Robinhood and their test networks), as opposed to one its owner added?
+ * Every bundled chain prices transactions with a base fee, so a node that
+ * claims otherwise is lying, not describing a different kind of chain.
+ */
+export function isBundledChain(id: number): boolean {
+  return BUILTIN_CHAIN_IDS.has(id);
+}
+
+/**
  * A network is only custom when its owner adds it in the wallet. Dapps never
  * supply this data: an RPC URL selected by a webpage can observe every later
  * wallet request and can lie about the replies. The chain id is probed from

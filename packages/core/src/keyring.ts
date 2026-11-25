@@ -20,6 +20,7 @@ import {
   type PrivateKeyAccount,
 } from 'viem/accounts';
 import { bytesToHex } from 'viem';
+import { validateMnemonic as isBip39 } from '@scure/bip39';
 
 /** anything in this vault that can sign */
 export type SignerAccount = HDAccount | PrivateKeyAccount;
@@ -79,13 +80,28 @@ export function newMnemonic(): string {
   return generateMnemonic(english);
 }
 
+/**
+ * The one spelling of a typed seed phrase: trimmed, lower-case, every run of
+ * whitespace (tabs, newlines, non-breaking spaces) one ASCII space. BIP-39 seed
+ * derivation hashes the exact string, so a phrase pasted with a double space
+ * would otherwise open a different, empty wallet. User input is normalised once
+ * here, then validated, stored and derived from in this form.
+ */
+export function normalizeMnemonic(input: string): string {
+  return input.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+const MNEMONIC_WORD_COUNTS = [12, 15, 18, 21, 24];
+
+/**
+ * A real BIP-39 phrase: 12/15/18/21/24 words, every word in the English list,
+ * and a valid checksum. viem's `mnemonicToAccount` checks none of those, so it
+ * cannot be the test: a single mistyped word still derives an address.
+ */
 export function validateMnemonic(mnemonic: string): boolean {
-  try {
-    mnemonicToAccount(mnemonic.trim().toLowerCase());
-    return true;
-  } catch {
-    return false;
-  }
+  const m = normalizeMnemonic(mnemonic);
+  if (!MNEMONIC_WORD_COUNTS.includes(m.split(' ').length)) return false;
+  return isBip39(m, english);
 }
 
 /** Normalize user input to the canonical 0x-prefixed lowercase form. */
@@ -295,7 +311,7 @@ export function addHdAccount(secret: VaultSecret, groupId: string): VaultSecret 
 
 export function addSeedGroup(secret: VaultSecret, mnemonic: string, nick?: string): VaultSecret {
   const s = normalizeSecret(secret);
-  const m = mnemonic.trim().toLowerCase();
+  const m = normalizeMnemonic(mnemonic);
   if (!validateMnemonic(m)) throw new Error('that is not a valid seed phrase, bro');
   if (s.seeds.some((x) => x.mnemonic === m)) throw new Error('that seed phrase is already in here');
   const seed: SeedGroup = {

@@ -14,11 +14,9 @@ import {
   formatUnits,
   zeroAddress,
 } from 'viem';
-import { createWalletClient, http } from 'viem';
-import { mainnet } from 'viem/chains';
 import { erc20Abi } from 'viem';
 import type { SignerAccount } from './keyring.js';
-import { client, RAD_TOKEN } from './chain.js';
+import { client, RAD_TOKEN, sendDappTx } from './chain.js';
 import { chainClient, isRpcTransportError, multicallUnderGasCap, type MulticallAnswer } from './tokens.js';
 import { applySlippage } from './swap.js';
 
@@ -256,14 +254,11 @@ export async function swapEthToRadV4(
 ): Promise<`0x${string}`> {
   const latest = await client(endpoint).getBlock();
   const deadline = latest.timestamp + 1200n; // 20 minutes
-  const wc = createWalletClient({ account, chain: mainnet, transport: http(endpoint) });
-  return wc.sendTransaction({
-    account,
-    chain: mainnet,
+  return sendDappTx(endpoint, account, {
     to: UNIVERSAL_ROUTER,
     data: encodeV4SwapCalldata(quote, deadline),
     value: parseEther(quote.amountInEth),
-  });
+  }, 1);
 }
 
 function fmt(raw: bigint): string {

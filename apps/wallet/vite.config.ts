@@ -1,7 +1,9 @@
-import { defineConfig, type Alias } from 'vite';
+import { defineConfig, type Alias, type Plugin } from 'vite';
 import preact from '@preact/preset-vite';
 import { viteSingleFile } from 'vite-plugin-singlefile';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { computeBuildStamp, stampServiceWorker } from './sw-stamp.js';
 
 // one version, from the root package.json — the manifest is checked against it
 // at assemble time, so the UI can never drift from what ships
@@ -10,6 +12,36 @@ const VERSION = JSON.parse(
 ).version;
 
 const here = (p: string) => new URL(p, import.meta.url).pathname;
+
+/**
+ * Stamp the EMITTED service worker. vite copies public/ into outDir before it
+ * writes the bundle, so by `writeBundle` dist/sw.js exists and this is the
+ * only place that can see both it and the list of emitted files. The stamp is
+ * the version plus a hash of the sorted emitted file names: no clock, no
+ * paths, no mtimes, so the release zips stay reproducible. A new build with
+ * different files gets a new cache name, which makes the browser install the
+ * new worker and drop the old cache. Every mode that copies public/ gets it
+ * (the demo and android copies are never registered, but stamping them keeps
+ * the placeholder out of every shipped file).
+ */
+function stampServiceWorkerPlugin(): Plugin {
+  return {
+    name: 'radwallet-stamp-sw',
+    apply: 'build',
+    enforce: 'post',
+    writeBundle: {
+      order: 'post',
+      handler(options, bundle) {
+        if (!options.dir) return;
+        const file = join(options.dir, 'sw.js');
+        if (!existsSync(file)) return; // a mode with no public/ copy has no worker
+        const stamp = computeBuildStamp(VERSION, Object.keys(bundle));
+        writeFileSync(file, stampServiceWorker(readFileSync(file, 'utf8'), stamp));
+      },
+    },
+  };
+}
+
 
 const alias: Alias[] = [
   { find: /^@radwallet\/core$/, replacement: here('../../packages/core/src/index.ts') },
@@ -65,7 +97,7 @@ export default defineConfig(({ mode }) => {
   }
   return {
     base: './',
-    plugins: [preact(), ...(single ? [viteSingleFile()] : [])],
+    plugins: [preact(), ...(single ? [viteSingleFile()] : []), stampServiceWorkerPlugin()],
     define: {
       __APP_VERSION__: JSON.stringify(VERSION),
       ...(single ? { 'import.meta.env.VITE_DEMO': JSON.stringify('1') } : {}),

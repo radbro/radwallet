@@ -11,10 +11,11 @@ import {
   type StoredStealthSend,
 } from '../session.js';
 import { listHistory, updateStatus, recordTx, type HistoryEntry } from '../history.js';
+import { findSent } from '../sent.js';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
   chainClient, chainInfo, CHAINS, fetchTx, isReplaceable, buildSpeedUp, buildCancel,
-  suggestedFees, endpointFor,
+  suggestedFees, endpointFor, pendingFromSent,
 } from '@radwallet/core';
 
 function ago(ts: number): string {
@@ -53,6 +54,14 @@ const STATUS_GLYPH: Record<HistoryEntry['status'], string> = {
 function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) {
   const [busy, setBusy] = useState<'up' | 'cancel' | null>(null);
   const [armed, setArmed] = useState(false);
+  // Only a transaction this wallet recorded can be rebuilt (see sent.ts), so
+  // the buttons are not offered on a row that could only refuse.
+  const [known, setKnown] = useState<boolean | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void findSent(entry.hash).then((s) => { if (alive) setKnown(s !== null); });
+    return () => { alive = false; };
+  }, [entry.hash]);
 
   async function replace(kind: 'up' | 'cancel') {
     const acct = account.value;
@@ -60,14 +69,29 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
     setBusy(kind);
     try {
       const ep = endpointForChain(entry.chainId);
-      const tx = await fetchTx(ep, entry.chainId, entry.hash as `0x${string}`);
-      if (!tx) throw new Error('could not find this transaction: it may have been replaced or dropped, or the node did not answer. nothing was sent.');
-      if (!isReplaceable(tx)) {
+      // Rebuild from what THIS wallet signed. Taking the payload from what a
+      // node says about the hash let a hostile node turn one tap on "speed up"
+      // into a signature on anything it liked, from this wallet's key.
+      const sent = await findSent(entry.hash);
+      if (!sent) {
+        throw new Error('this wallet has no record of signing this transaction, so it will not rebuild it from a node\'s word. nothing was sent.');
+      }
+      if (sent.from.toLowerCase() !== acct.address.toLowerCase()) {
+        throw new Error(`this transaction was sent from ${sent.from.slice(0, 6)}…${sent.from.slice(-4)}. switch to that wallet first. nothing was sent.`);
+      }
+      if (kind === 'up' && !sent.to) {
+        throw new Error('a contract deployment cannot be sped up from here. cancel it instead. nothing was sent.');
+      }
+      // The chain is only asked one thing: has it been mined yet?
+      const onChain = await fetchTx(ep, entry.chainId, entry.hash as `0x${string}`);
+      if (!onChain) throw new Error('could not find this transaction: it may have been replaced or dropped, or the node did not answer. nothing was sent.');
+      if (!isReplaceable(onChain)) {
         await updateStatus(entry.hash, 'confirmed');
         say('too late — it is already in a block. nothing was sent.');
         onDone();
         return;
       }
+      const tx = pendingFromSent(sent);
       const fees = await suggestedFees(ep, entry.chainId);
       const next = kind === 'up' ? buildSpeedUp(tx, 25, fees) : buildCancel(tx, 25, fees);
       const hash = await session.sendTx(acct.index, ep, entry.chainId, next);
@@ -87,6 +111,7 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
     }
   }
 
+  if (known !== true) return null;
   if (armed) {
     return (
       <div class="armed">

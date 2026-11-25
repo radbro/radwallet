@@ -11,10 +11,8 @@ import {
   formatUnits,
   type PublicClient,
 } from 'viem';
-import { createWalletClient, http } from 'viem';
-import { mainnet } from 'viem/chains';
 import type { SignerAccount } from './keyring.js';
-import { client, RAD_TOKEN } from './chain.js';
+import { client, RAD_TOKEN, sendDappTx } from './chain.js';
 
 // canonical mainnet deployments (bundled, not fetched)
 export const WETH = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2' as const;
@@ -181,14 +179,11 @@ export async function swapEthToRad(
       },
     ],
   });
-  const wc = createWalletClient({ account, chain: mainnet, transport: http(endpoint) });
-  return wc.sendTransaction({
-    account,
-    chain: mainnet,
+  return sendDappTx(endpoint, account, {
     to: SWAP_ROUTER_02,
     data,
     value: parseEther(quote.amountInEth),
-  });
+  }, 1);
 }
 
 function fmt(raw: bigint): string {

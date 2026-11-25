@@ -19,6 +19,7 @@ import {
   type NftHolding,
 } from '@radwallet/core';
 import { ChainIcon, useModalDialog } from '../bits.js';
+import { safeExternalUrl } from '../links.js';
 
 /**
  * tokenURI points at a metadata DOCUMENT, not a picture — the image is a field
@@ -222,6 +223,10 @@ export function NftSheet() {
 
           {n.tokenIds.map((id) => {
             const uri = n.tokenUris[id];
+            // the URI is on-chain text the deployer chose: only a public https/ipfs
+            // URL becomes a link, anything else is shown as plain text
+            const uriHref = uri ? safeExternalUrl(uri) : null;
+            const uriText = uri && (uri.length > 46 ? `${uri.slice(0, 44)}…` : uri);
             const tokenExplorer = explorerNftUrl(n.chainId, n.address, id);
             return (
               <div class="nftitem" key={id}>
@@ -244,10 +249,12 @@ export function NftSheet() {
                       : <span class="dim">#{id}</span>}
                   </div>
                   {uri
-                    ? <a
-                      class="uri" href={uri} title={uri}
-                      target="_blank" rel="noreferrer noopener"
-                    >{uri.length > 46 ? `${uri.slice(0, 44)}…` : uri} ↗</a>
+                    ? uriHref
+                      ? <a
+                        class="uri" href={uriHref} title={uri}
+                        target="_blank" rel="noreferrer noopener"
+                      >{uriText} ↗</a>
+                      : <span class="uri" title={uri}>{uriText}</span>
                     : <span class="note">no metadata link</span>}
                 </div>
                 <button

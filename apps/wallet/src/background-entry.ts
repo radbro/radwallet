@@ -33,8 +33,12 @@ import {
   renameGroup,
   removeSeedGroup,
   removeImported,
-  sendDappTx,
+  sendDappTxDetailed,
   sanitizeDappTx,
+  canonicalizeDappTx,
+  canonicalizeTypedData,
+  canonicalizePersonalSign,
+  dropSiteGas,
   bestEthToRadRoute,
   executeBestRoute,
   deriveStealthKeys,
@@ -50,7 +54,8 @@ import {
 } from '@radwallet/core';
 import { statusOf, secretFrom, wirePayments, STEALTH_REFUSAL, checkedAutoLockMinutes } from './session.js';
 import { ext, call, store, showBrowserNotification } from './ext.js';
-import { writeVault } from './storage.js';
+import { writeVault, readVault, sealedVaultOnDisk, VAULT_EXISTS } from './storage.js';
+import { rememberSent } from './sent.js';
 import {
   confirmationWatchKey,
   mergeConfirmationWatches,
@@ -92,6 +97,12 @@ async function supportsChain(id: number): Promise<boolean> {
 let secret: VaultSecret | null = null;
 /** derived AES key, so metadata edits can re-seal without the password */
 let vaultKey: VaultKey | null = null;
+/**
+ * Counts how many times this worker has forgotten its session. A vault write
+ * awaits the disk; a LOCK (or the auto-lock alarm) that lands during that wait
+ * used to be undone when the write finished and put the secret back.
+ */
+let sessionGen = 0;
 let autoLockMin = 15;
 let sessionExpiresAt = 0;
 
@@ -349,6 +360,7 @@ function armAutoLock(): Promise<void> {
 }
 
 async function forgetSession(): Promise<void> {
+  sessionGen += 1;
   secret = null;
   vaultKey = null;
   sessionKey = null;
@@ -400,6 +412,7 @@ function open(): VaultSecret {
  */
 async function write(next: VaultSecret): Promise<{ status: ReturnType<typeof statusOf>; vault: VaultBlob }> {
   if (!vaultKey) throw new Error('locked');
+  const gen = sessionGen;
   const vault = await resealVault(next, vaultKey);
   // the UI persists this too, but it can be closed mid-flight — and a change
   // that lives only in worker memory is a change the next unlock loses.
@@ -407,12 +420,28 @@ async function write(next: VaultSecret): Promise<{ status: ReturnType<typeof sta
   // previous copy into `vaultPrev`, and a raw write here would drop that copy
   // on the floor for the UI as well.
   await writeVault(vault);
+  // A lock that arrived while the disk was busy wins: the vault on disk has the
+  // change, and the next unlock reads it from there, but this session is over.
+  if (gen !== sessionGen) throw new Error('locked');
   // Only make the new secret recoverable after its sealed vault is durable.
   // Otherwise a failed write followed by worker eviction could resurrect a
   // wallet/import that the vault on disk never received.
   secret = next;
   await armAutoLock();
   return { status: statusOf(next), vault };
+}
+
+/**
+ * Every vault edit goes through here, one at a time. Each edit reads the open
+ * secret, changes it and writes it back, so two edits that overlapped (a double
+ * click, two wallet windows) both started from the same secret and the second
+ * write erased the first: both replies said success, one wallet was gone.
+ */
+let vaultEdits: Promise<unknown> = Promise.resolve();
+function editVault(change: (current: VaultSecret) => VaultSecret): Promise<{ status: ReturnType<typeof statusOf>; vault: VaultBlob }> {
+  const run = vaultEdits.then(() => write(change(open())), () => write(change(open())));
+  vaultEdits = run.catch(() => undefined);
+  return run;
 }
 
 function stealthKeys(index: number) {
@@ -865,6 +894,24 @@ function requestedSigner(method: string, params: unknown[]): `0x${string}` | nul
   return null;
 }
 
+/**
+ * The single strict reading of a request's params (see core/request.ts).
+ * Only the two shapes whose contents decide what gets signed are rewritten;
+ * a refusal travels back to the site as -32602.
+ */
+function canonicalRequestParams(method: string, params: unknown[], chainId: number): unknown[] {
+  if (method === 'eth_sendTransaction') {
+    return [canonicalizeDappTx(params[0], chainId)];
+  }
+  if (method === 'eth_signTypedData_v4' || method === 'eth_signTypedData_v3') {
+    return [params[0], canonicalizeTypedData(params[1], chainId)];
+  }
+  if (method === 'personal_sign') {
+    return [canonicalizePersonalSign(params[0]), ...params.slice(1)];
+  }
+  return params;
+}
+
 async function assertApprovalRequestAllowed(origin: string, method: string, params: unknown[]): Promise<void> {
   if (method === 'eth_requestAccounts') return;
   const addr = requestedSigner(method, params);
@@ -938,13 +985,19 @@ async function performApproved(
   if (method === 'eth_sendTransaction') {
     const original = (request.params?.[0] ?? {}) as DappTxRequest;
     // Strip site-supplied nonce and fees from both the request and the override.
-    const tx = sanitizeDappTx(override?.tx ?? original);
+    // A site's own gas limit never reaches the signer when the request came from
+    // the site itself: the preview priced the node's estimate, so the limit is
+    // chosen from that estimate too.
+    const tx = override?.tx
+      ? sanitizeDappTx(override.tx)
+      : dropSiteGas(sanitizeDappTx(original));
     const account = await resolveConnectedSigner(request.origin, original.from);
     const chainId = await assertChainUnchanged(request);
     // a dapp does not get to choose the nonce or the fees: picking a nonce
     // lets a site replace a transaction you already signed
     const endpoint = typeof request.endpoint === 'string' ? request.endpoint : await poolEndpoint(chainId);
-    const hash = await sendDappTx(endpoint, signer(account.index), tx, chainId);
+    const { hash, sent } = await sendDappTxDetailed(endpoint, signer(account.index), tx, chainId);
+    await rememberSent(sent).catch(() => undefined);
     // The simulation named these as positive ERC-20 outputs of a trade. Track
     // them only after the durable receipt watcher sees this hash succeed.
     await recordDappTx(
@@ -1006,7 +1059,13 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             break;
           case 'sess.unlock': {
             const minutes = checkedAutoLockMinutes(msg.autoLockMin ?? 15);
-            const opened = await openVaultKeyed<VaultSecret>(msg.vault, msg.password);
+            // The vault is read from storage, never taken from the page. A page
+            // reads its copy once at boot; a second wallet window that imported
+            // a key in the meantime made that copy stale, and unlocking with it
+            // produced a session without the key, whose next edit re-sealed the
+            // stale secret over the newer vault (measured in a real extension).
+            const opened = await openVaultKeyed<VaultSecret>(await sealedVaultOnDisk(), msg.password);
+            sessionGen += 1;
             secret = normalizeSecret(opened.secret);
             vaultKey = opened.vaultKey;
             // pre-multi-wallet installs mirrored the account count in plaintext
@@ -1027,16 +1086,29 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
           }
           case 'sess.create': {
             const minutes = checkedAutoLockMinutes(msg.autoLockMin ?? 15);
-            vaultKey = await newVaultKey(msg.password);
-            secret = secretFrom(msg.init);
-            autoLockMin = minutes;
-            try {
-              await beginSessionCache();
-            } catch {
-              await forgetSession();
-              throw new Error('wallet not created: this browser blocked the wallet\'s storage. nothing was saved.');
+            // A wallet window left open on the welcome screen does not know a
+            // vault has been made since. Creating over it replaced the vault,
+            // and the first wallet could no longer be opened with its password.
+            if ((await readVault()).blob) {
+              throw new Error(VAULT_EXISTS);
             }
-            sendResponse(await write(secret));
+            try {
+              vaultKey = await newVaultKey(msg.password);
+              secret = secretFrom(msg.init);
+              autoLockMin = minutes;
+              try {
+                await beginSessionCache();
+              } catch {
+                throw new Error('wallet not created: this browser blocked the wallet\'s storage. nothing was saved.');
+              }
+              sendResponse(await write(secret));
+            } catch (e) {
+              // A create that failed must not leave an unlocked session with an
+              // address and no vault on disk: it would look like a wallet until
+              // the worker is evicted and then be gone.
+              await forgetSession();
+              throw e;
+            }
             break;
           }
           case 'sess.setConnection': {
@@ -1068,25 +1140,25 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             break;
           }
           case 'sess.addAccount':
-            sendResponse(await write(addHdAccount(open(), msg.groupId)));
+            sendResponse(await editVault((s) => addHdAccount(s, msg.groupId)));
             break;
           case 'sess.addSeed':
-            sendResponse(await write(addSeedGroup(open(), msg.mnemonic, msg.nick)));
+            sendResponse(await editVault((s) => addSeedGroup(s, msg.mnemonic, msg.nick)));
             break;
           case 'sess.importKey':
-            sendResponse(await write(addImportedKey(open(), msg.privateKey, msg.nick)));
+            sendResponse(await editVault((s) => addImportedKey(s, msg.privateKey, msg.nick)));
             break;
           case 'sess.editAccount':
-            sendResponse(await write(editAccount(open(), msg.index, msg.patch)));
+            sendResponse(await editVault((s) => editAccount(s, msg.index, msg.patch)));
             break;
           case 'sess.renameGroup':
-            sendResponse(await write(renameGroup(open(), msg.groupId, msg.nick)));
+            sendResponse(await editVault((s) => renameGroup(s, msg.groupId, msg.nick)));
             break;
           case 'sess.forgetGroup':
-            sendResponse(await write(removeSeedGroup(open(), msg.groupId)));
+            sendResponse(await editVault((s) => removeSeedGroup(s, msg.groupId)));
             break;
           case 'sess.forgetAccount':
-            sendResponse(await write(removeImported(open(), msg.index)));
+            sendResponse(await editVault((s) => removeImported(s, msg.index)));
             break;
           /*
             REVEALS. These deliberately do NOT read the unlocked session: they
@@ -1095,14 +1167,16 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             walking up to it, and a wrong password fails as a wrong password.
             Nothing is cached, logged, or kept — the secret is returned once
             and this worker forgets it the moment the message is answered.
+            The sealed vault is read from storage here, not taken from the page:
+            a page's copy can be older than the disk's.
           */
           case 'sess.revealKey': {
-            const secret = normalizeSecret(await openVault<VaultSecret>(msg.vault, msg.password));
+            const secret = normalizeSecret(await openVault<VaultSecret>(await sealedVaultOnDisk(), msg.password));
             sendResponse({ secret: privateKeyAt(secret, msg.index) });
             break;
           }
           case 'sess.revealPhrase': {
-            const secret = normalizeSecret(await openVault<VaultSecret>(msg.vault, msg.password));
+            const secret = normalizeSecret(await openVault<VaultSecret>(await sealedVaultOnDisk(), msg.password));
             const m = mnemonicOfGroup(secret, msg.groupId);
             if (!m) throw new Error('that group has no seed phrase');
             sendResponse({ secret: m });
@@ -1120,7 +1194,8 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             break;
           case 'sess.sendTx': {
             const account = signer(msg.index);
-            const hash = await sendDappTx(msg.endpoint, account, msg.tx, msg.chainId);
+            const { hash, sent } = await sendDappTxDetailed(msg.endpoint, account, msg.tx, msg.chainId);
+            await rememberSent(sent).catch(() => undefined);
             await broadcastWalletTransaction(
               msg.chainId,
               hash,

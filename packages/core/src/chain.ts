@@ -17,7 +17,7 @@ import {
 } from 'viem';
 import { mainnet } from 'viem/chains';
 import type { SignerAccount } from './keyring.js';
-import { chainInfo } from './chains.js';
+import { chainInfo, isBundledChain } from './chains.js';
 
 export interface TokenBalance {
   symbol: string;
@@ -158,8 +158,7 @@ export async function sendEth(
   to: `0x${string}`,
   ethAmount: string,
 ): Promise<`0x${string}`> {
-  const wc = createWalletClient({ account, chain: mainnet, transport: http(endpoint) });
-  return wc.sendTransaction({ account, to, value: parseEther(ethAmount), chain: mainnet });
+  return sendDappTx(endpoint, account, { to, value: parseEther(ethAmount) }, 1);
 }
 
 /** A dapp-supplied transaction request (EIP-1193 eth_sendTransaction param). */
@@ -276,7 +275,12 @@ async function broadcastRawDappTx(
   let lastErr: unknown;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      return await wc.sendRawTransaction({ serializedTransaction: raw });
+      // The hash is the one WE computed from the signed bytes. A node's answer
+      // names a transaction too, and a lying node can name any one it likes;
+      // history and speed-up are keyed by this hash, so it is never taken
+      // from the node. (Success still means the node accepted these bytes.)
+      await wc.sendRawTransaction({ serializedTransaction: raw });
+      return hash;
     } catch (e) {
       lastErr = e;
       const msg = e instanceof Error ? e.message : String(e);
@@ -302,7 +306,37 @@ export async function sendDappTx(
   tx: DappTxRequest,
   chainId = 1,
 ): Promise<`0x${string}`> {
-  const chain = chainInfo(chainId).chain;
+  return (await sendDappTxDetailed(endpoint, account, tx, chainId)).hash;
+}
+
+/**
+ * What the wallet itself signed, whole. A later speed-up or cancel is built
+ * from THIS record and never from what an RPC says about the hash, because a
+ * node can answer a different payload for the same hash and the wallet would
+ * sign it from the user's key (measured: one tap signed approve(attacker, max)).
+ * All fields are hex strings and numbers so the record crosses the extension's
+ * message boundary and fits storage.
+ */
+export interface SentTx {
+  hash: `0x${string}`;
+  chainId: number;
+  from: `0x${string}`;
+  to?: `0x${string}`;
+  value: `0x${string}`;
+  data?: `0x${string}`;
+  nonce: number;
+  gas: `0x${string}`;
+  maxFeePerGas: `0x${string}`;
+  maxPriorityFeePerGas: `0x${string}`;
+}
+
+/** sendDappTx, plus the record of exactly what was signed. */
+export async function sendDappTxDetailed(
+  endpoint: string,
+  account: SignerAccount,
+  tx: DappTxRequest,
+  chainId = 1,
+): Promise<{ hash: `0x${string}`; sent: SentTx }> {
   // Sign once, then broadcast the SAME bytes with patience and retries.
   // viem's transport deliberately never retries eth_sendRawTransaction
   // (verified in a fetch log: one attempt, then the abort) — right for a
@@ -317,21 +351,194 @@ export async function sendDappTx(
   // attempt whose RESPONSE was the only casualty makes the node call the
   // rebroadcast a duplicate — a success wearing an error message, which is
   // why the hash is computed from the bytes before any attempt.
-  const wc = createWalletClient({ account, chain, transport: http(endpoint, { timeout: 30_000 }) });
-  const prepared = await wc.prepareTransactionRequest({
-    account,
-    chain,
-    to: tx.to,
-    value: txValue(tx.value),
-    data: tx.data,
-    gas: tx.gas ? BigInt(tx.gas) : undefined,
-    // a replacement reuses the stuck transaction's nonce on purpose
-    nonce: tx.nonce,
-    maxFeePerGas: tx.maxFeePerGas ? BigInt(tx.maxFeePerGas) : undefined,
-    maxPriorityFeePerGas: tx.maxPriorityFeePerGas ? BigInt(tx.maxPriorityFeePerGas) : undefined,
-  } as never);
-  const raw = await wc.signTransaction(prepared as never);
-  return broadcastRawDappTx(endpoint, raw, chainId);
+  // Every field is chosen HERE, by the wallet, and handed to the signer whole.
+  // This used to let viem fill whatever was missing, which asks the node again
+  // (eth_fillTransaction) and signs the answer: a hostile node could set the
+  // priority fee to the whole balance, the gas limit, the nonce, even the
+  // transaction type, after the preview had shown something unrelated.
+  const complete = await completeDappTx(endpoint, account.address, tx, chainId);
+  let raw: `0x${string}`;
+  if (complete.legacy) {
+    raw = await account.signTransaction({
+      chainId,
+      type: 'legacy',
+      to: complete.to,
+      value: txValue(complete.value),
+      data: complete.data,
+      nonce: complete.nonce,
+      gas: BigInt(complete.gas),
+      gasPrice: BigInt(complete.maxFeePerGas),
+    } as never);
+  } else {
+    raw = await account.signTransaction({
+      chainId,
+      type: 'eip1559',
+      to: complete.to,
+      value: txValue(complete.value),
+      data: complete.data,
+      nonce: complete.nonce,
+      gas: BigInt(complete.gas),
+      maxFeePerGas: BigInt(complete.maxFeePerGas),
+      maxPriorityFeePerGas: BigInt(complete.maxPriorityFeePerGas),
+    } as never);
+  }
+  const hash = await broadcastRawDappTx(endpoint, raw, chainId);
+  return {
+    hash,
+    sent: {
+      hash,
+      chainId,
+      from: account.address,
+      to: complete.to,
+      value: hexQty(txValue(complete.value)),
+      data: complete.data,
+      nonce: complete.nonce,
+      gas: complete.gas,
+      maxFeePerGas: complete.maxFeePerGas,
+      maxPriorityFeePerGas: complete.maxPriorityFeePerGas,
+    },
+  };
+}
+
+/**
+ * The most priority fee the wallet will offer when IT has to choose one.
+ *
+ * The priority fee is the one part of a fee that goes entirely to whoever
+ * builds the block, and the node that answers `eth_maxPriorityFeePerGas` is
+ * the same node the wallet is about to broadcast through. An unbounded answer
+ * turns one approved transaction into the whole balance paid as a tip
+ * (measured: a 0.000021 ETH preview signed as ~9.99 ETH). 10 gwei is well
+ * above what a mainnet transaction needs on an ordinary day and costs about
+ * 0.0015 ETH on a 150k-gas swap if a node lies. Fees a caller sets itself
+ * (a replacement, a stealth sweep, a prepared batch) are never clamped here.
+ */
+export const MAX_PRIORITY_FEE_WEI = 10_000_000_000n;
+
+/** No block on any chain we ship holds more gas than this. */
+const GAS_LIMIT_CEILING = 30_000_000n;
+
+/** Used only when a node cannot answer eth_maxPriorityFeePerGas on a 1559 chain. */
+const FALLBACK_PRIORITY_FEE_WEI = 1_000_000_000n;
+
+/**
+ * The most a single legacy gas price may be when the chain has no base fee.
+ * The whole price is paid by the sender, so a node's figure is clamped like a
+ * tip is. 100 gwei is far above any chain without a base fee we know of.
+ */
+export const MAX_LEGACY_GAS_PRICE_WEI = 100_000_000_000n;
+
+export type CompleteDappTx = DappTxRequest & {
+  nonce: number;
+  gas: `0x${string}`;
+  maxFeePerGas: `0x${string}`;
+  maxPriorityFeePerGas: `0x${string}`;
+  /** set when the chain has no base fee: sign a legacy transaction priced at maxFeePerGas */
+  legacy?: true;
+};
+
+function hexQty(n: bigint): `0x${string}` {
+  return `0x${n.toString(16)}`;
+}
+
+/**
+ * Fill in whatever a request leaves open — nonce, gas limit, EIP-1559 caps —
+ * with explicit, bounded values, and refuse to continue if the endpoint is on
+ * a different chain than the one being signed for. A field the caller already
+ * set is used exactly as given.
+ *
+ * What is chosen here: the gas limit is the node's estimate plus 20%, never
+ * the site's own number (a site could set a limit far above what the preview
+ * showed); the priority fee is the node's estimate clamped to
+ * MAX_PRIORITY_FEE_WEI; the max fee is 1.2x the latest base fee plus that tip,
+ * which is viem's own default. The nonce is the pending count.
+ */
+export async function completeDappTx(
+  endpoint: string,
+  from: `0x${string}`,
+  tx: DappTxRequest,
+  chainId = 1,
+): Promise<CompleteDappTx> {
+  // The chain-id check runs even when the request is already complete: the
+  // bytes about to be signed name one chain, and the endpoint they are sent to
+  // has to be on it.
+  const pc = createPublicClient({
+    chain: chainInfo(chainId).chain,
+    transport: http(endpoint, { timeout: 30_000 }),
+    ccipRead: false,
+  });
+  const value = txValue(tx.value);
+  const [remoteChain, block, askedTip, pending, estimate] = await Promise.all([
+    pc.getChainId(),
+    tx.maxFeePerGas === undefined ? pc.getBlock({ blockTag: 'latest' }) : Promise.resolve(null),
+    tx.maxPriorityFeePerGas === undefined ? pc.estimateMaxPriorityFeePerGas().catch(() => null) : Promise.resolve(null),
+    tx.nonce === undefined ? pc.getTransactionCount({ address: from, blockTag: 'pending' }) : Promise.resolve(tx.nonce),
+    tx.gas === undefined ? pc.estimateGas({ account: from, to: tx.to, value, data: tx.data }) : Promise.resolve(null),
+  ]);
+  if (remoteChain !== chainId) {
+    throw new Error(`that endpoint answers for chain ${remoteChain}, not ${chainId}. nothing was signed.`);
+  }
+
+  let tip = tx.maxPriorityFeePerGas !== undefined
+    ? BigInt(tx.maxPriorityFeePerGas)
+    : (() => {
+        const wanted = askedTip ?? FALLBACK_PRIORITY_FEE_WEI;
+        return wanted > MAX_PRIORITY_FEE_WEI ? MAX_PRIORITY_FEE_WEI : wanted;
+      })();
+  let maxFee: bigint;
+  let legacy = false;
+  if (tx.maxFeePerGas !== undefined) {
+    maxFee = BigInt(tx.maxFeePerGas);
+  } else {
+    const base = block!.baseFeePerGas;
+    if (base === null || base === undefined) {
+      // Only a network its OWNER added can be one without a base fee. Every
+      // bundled chain has one, so on those a block without it is a node lying
+      // to steer the wallet onto the legacy path, where the whole gas price is
+      // paid by the sender (measured: ~9x the worst case of the EIP-1559 path).
+      if (isBundledChain(chainId)) {
+        throw new Error('that node answered a block with no base fee, but this chain has one. nothing was signed. try another endpoint.');
+      }
+      // A custom network with no base fee prices every transaction with one
+      // gas price, all of which the sender pays. It is clamped the same way a
+      // tip is, and the transaction is signed legacy.
+      const quoted = await pc.getGasPrice();
+      maxFee = quoted > MAX_LEGACY_GAS_PRICE_WEI ? MAX_LEGACY_GAS_PRICE_WEI : quoted;
+      tip = maxFee;
+      legacy = true;
+    } else {
+      maxFee = (base * 12n) / 10n + tip;
+    }
+  }
+  if (tip > maxFee) tip = maxFee;
+
+  let gas: bigint;
+  if (tx.gas !== undefined) {
+    gas = BigInt(tx.gas);
+  } else {
+    gas = (estimate! * 12n) / 10n;
+  }
+  if (gas < 21_000n) throw new Error('the node estimated less gas than any transaction needs, so it was not signed');
+  if (gas > GAS_LIMIT_CEILING) throw new Error('that transaction asks for more gas than a block can hold');
+
+  return {
+    ...tx,
+    nonce: pending as number,
+    gas: hexQty(gas),
+    maxFeePerGas: hexQty(maxFee),
+    maxPriorityFeePerGas: hexQty(tip),
+    ...(legacy ? { legacy: true as const } : {}),
+  };
+}
+
+/**
+ * Remove the gas limit a SITE asked for. Everything else a site sends is
+ * handled by sanitizeDappTx; the limit is separate because wallet-built
+ * requests (a sweep, a prepared batch) set their own on purpose.
+ */
+export function dropSiteGas(tx: DappTxRequest): DappTxRequest {
+  const { gas, ...rest } = tx;
+  void gas;
+  return rest;
 }
 
 function trim(s: string): string {

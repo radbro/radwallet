@@ -17,7 +17,7 @@
  * on a fee that was already too low just gets you stuck slightly faster.
  */
 import { chainClient } from './tokens.js';
-import type { DappTxRequest } from './chain.js';
+import { MAX_PRIORITY_FEE_WEI, type DappTxRequest, type SentTx } from './chain.js';
 
 /** what the chain knows about a transaction we are trying to replace */
 export interface PendingTx {
@@ -33,6 +33,8 @@ export interface PendingTx {
   maxPriorityFeePerGas: bigint | null;
   /** pre-1559 transactions only carry this one */
   gasPrice: bigint | null;
+  /** the gas limit, when the wallet recorded it (never taken from a node) */
+  gas?: bigint;
 }
 
 export const MIN_BUMP_PCT = 10;
@@ -82,6 +84,10 @@ export function replacementFees(
   // a legacy transaction's single gasPrice stands in for both fields
   const oldMax = tx.maxFeePerGas ?? tx.gasPrice ?? 0n;
   const oldTip = tx.maxPriorityFeePerGas ?? tx.gasPrice ?? 0n;
+  // The node's suggestion is NOT capped against the original: a transaction
+  // stuck because the base fee rose tenfold needs a cap that much higher. A
+  // lying node can ask for a cap no balance can fund, but that only makes the
+  // replacement fail (the chain charges the real base fee, never the cap).
   const maxFeePerGas = max(bump(oldMax, pct), suggested?.maxFeePerGas ?? 0n);
   const maxPriorityFeePerGas = max(bump(oldTip, pct), suggested?.maxPriorityFeePerGas ?? 0n);
   // the tip can never exceed the cap, or the node rejects the transaction
@@ -111,6 +117,9 @@ export function buildSpeedUp(
     value: `0x${tx.value.toString(16)}`,
     data: tx.data,
     nonce: tx.nonce,
+    // the gas limit the original was signed with, when the wallet recorded it,
+    // so a node cannot choose a new one
+    ...(tx.gas !== undefined ? { gas: `0x${tx.gas.toString(16)}` as `0x${string}` } : {}),
     maxFeePerGas: `0x${fees.maxFeePerGas.toString(16)}`,
     maxPriorityFeePerGas: `0x${fees.maxPriorityFeePerGas.toString(16)}`,
   };
@@ -134,6 +143,8 @@ export function buildCancel(
     value: '0x0',
     data: '0x',
     nonce: tx.nonce,
+    // a plain transfer to yourself costs exactly this much gas
+    gas: '0x5208',
     maxFeePerGas: `0x${fees.maxFeePerGas.toString(16)}`,
     maxPriorityFeePerGas: `0x${fees.maxPriorityFeePerGas.toString(16)}`,
   };
@@ -147,11 +158,44 @@ export async function suggestedFees(
   try {
     const client = chainClient(endpoint, chainId);
     const fees = await client.estimateFeesPerGas();
+    // The node's figure is a suggestion, not an order: a priority fee beyond
+    // what the wallet would ever pick for itself is clamped (see chain.ts).
+    const tip = fees.maxPriorityFeePerGas;
+    const clampedTip = tip !== undefined && tip > MAX_PRIORITY_FEE_WEI ? MAX_PRIORITY_FEE_WEI : tip;
+    // viem prices the cap as 1.2 x base fee PLUS the tip it was given, so
+    // clamping the tip alone left a cap that still carried the node's figure
+    // (a replacement then needed a balance of gas x that cap to be accepted).
+    const clampedMax = fees.maxFeePerGas !== undefined && tip !== undefined && clampedTip !== undefined
+      ? fees.maxFeePerGas - (tip - clampedTip)
+      : fees.maxFeePerGas;
     return {
-      maxFeePerGas: fees.maxFeePerGas,
-      maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+      maxFeePerGas: clampedMax,
+      maxPriorityFeePerGas: clampedTip,
     };
   } catch {
     return {};
   }
+}
+
+/**
+ * The transaction the wallet recorded when it signed, shaped like a PendingTx
+ * so the builders above can rebuild it. Its payload and fees are the wallet's
+ * own, not an RPC's answer; `blockNumber` is null because only a pending
+ * transaction is ever rebuilt (the caller still asks the chain whether it has
+ * been mined, and a wrong answer there only stops or wastes one replacement).
+ */
+export function pendingFromSent(sent: SentTx): PendingTx {
+  return {
+    hash: sent.hash,
+    nonce: sent.nonce,
+    from: sent.from,
+    to: sent.to ?? null,
+    value: BigInt(sent.value),
+    data: sent.data ?? '0x',
+    blockNumber: null,
+    maxFeePerGas: BigInt(sent.maxFeePerGas),
+    maxPriorityFeePerGas: BigInt(sent.maxPriorityFeePerGas),
+    gasPrice: null,
+    gas: BigInt(sent.gas),
+  };
 }

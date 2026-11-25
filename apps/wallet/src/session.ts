@@ -29,6 +29,8 @@ import {
   newVaultKey,
   resealVault,
   normalizeSecret,
+  normalizeMnemonic,
+  validateMnemonic,
   listAccounts,
   allLabels,
   accountAt,
@@ -42,7 +44,7 @@ import {
   renameGroup,
   removeSeedGroup,
   removeImported,
-  sendDappTx,
+  sendDappTxDetailed,
   bestEthToRadRoute,
   executeBestRoute,
   deriveStealthKeys,
@@ -56,7 +58,8 @@ import {
 } from '@radwallet/core';
 import { toHex } from 'viem';
 import { ext, IS_EXTENSION, call as extCall } from './ext.js';
-import { kv } from './storage.js';
+import { kv, readVault, sealedVaultOnDisk, VAULT_EXISTS } from './storage.js';
+import { rememberSent } from './sent.js';
 
 export interface SessionStatus {
   locked: boolean;
@@ -78,7 +81,13 @@ export type VaultInit = { mnemonic: string } | { privateKey: string };
 
 /** JSON-safe on the wire, and the only place a fresh secret is shaped */
 export function secretFrom(init: VaultInit): VaultSecret {
-  if ('mnemonic' in init) return normalizeSecret({ mnemonic: init.mnemonic, accountCount: 1 });
+  if ('mnemonic' in init) {
+    // The session is the boundary key material crosses, so the phrase is
+    // checked here too, not only on the screen that collected it.
+    const phrase = normalizeMnemonic(init.mnemonic);
+    if (!validateMnemonic(phrase)) throw new Error('that is not a valid seed phrase, bro');
+    return normalizeSecret({ mnemonic: phrase, accountCount: 1 });
+  }
   return addImportedKey({ seeds: [], imported: [] }, init.privateKey);
 }
 
@@ -241,9 +250,10 @@ class LocalSession implements WalletSession {
     return statusOf(this.secret);
   }
 
-  async unlock(vault: VaultBlob, password: string, autoLockMin: number): Promise<SessionStatus> {
+  async unlock(_vault: VaultBlob, password: string, autoLockMin: number): Promise<SessionStatus> {
     const minutes = checkedAutoLockMinutes(autoLockMin);
-    const opened = await openVaultKeyed<VaultSecret>(vault, password);
+    // the vault on disk, not the page's copy (see sealedVaultOnDisk)
+    const opened = await openVaultKeyed<VaultSecret>(await sealedVaultOnDisk(), password);
     this.secret = normalizeSecret(opened.secret);
     this.vaultKey = opened.vaultKey;
     this.arm(minutes);
@@ -252,6 +262,8 @@ class LocalSession implements WalletSession {
 
   async create(init: VaultInit, password: string, autoLockMin: number): Promise<SessionWrite> {
     const minutes = checkedAutoLockMinutes(autoLockMin);
+    // a second tab left on the welcome screen must not replace a vault made since
+    if ((await readVault()).blob) throw new Error(VAULT_EXISTS);
     this.vaultKey = await newVaultKey(password);
     this.secret = secretFrom(init);
     this.arm(minutes);
@@ -305,12 +317,12 @@ class LocalSession implements WalletSession {
     return this.write(removeImported(this.open, index));
   }
 
-  async revealKey(vault: VaultBlob, password: string, index: number): Promise<`0x${string}`> {
-    return privateKeyAt(normalizeSecret(await openVault<VaultSecret>(vault, password)), index);
+  async revealKey(_vault: VaultBlob, password: string, index: number): Promise<`0x${string}`> {
+    return privateKeyAt(normalizeSecret(await openVault<VaultSecret>(await sealedVaultOnDisk(), password)), index);
   }
 
-  async revealPhrase(vault: VaultBlob, password: string, groupId: string): Promise<string> {
-    const secret = normalizeSecret(await openVault<VaultSecret>(vault, password));
+  async revealPhrase(_vault: VaultBlob, password: string, groupId: string): Promise<string> {
+    const secret = normalizeSecret(await openVault<VaultSecret>(await sealedVaultOnDisk(), password));
     const m = mnemonicOfGroup(secret, groupId);
     if (!m) throw new Error('that group has no seed phrase');
     return m;
@@ -336,7 +348,9 @@ class LocalSession implements WalletSession {
   }
 
   async sendTx(index: number, endpoint: string, chainId: number, tx: DappTxRequest): Promise<`0x${string}`> {
-    return sendDappTx(endpoint, this.signer(index), tx, chainId);
+    const { hash, sent } = await sendDappTxDetailed(endpoint, this.signer(index), tx, chainId);
+    await rememberSent(sent).catch(() => undefined);
+    return hash;
   }
 
   async swapBest(index: number, endpoint: string, amountInEth: string, slippagePct: number): Promise<`0x${string}`> {

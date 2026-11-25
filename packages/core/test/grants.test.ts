@@ -1,0 +1,348 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { encodeFunctionData, parseAbi, maxUint160, maxUint256 } from 'viem';
+import { decodeGrant, describeTypedGrant, decodeApprove } from '../src/allowance.js';
+
+const TOKEN = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' as const;
+const BAYC = '0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D' as const;
+const SPENDER = '0x00000000000000000000000000000000000a77Ac' as const;
+const OWNER = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' as const;
+const R = `0x${'11'.repeat(32)}` as const;
+
+const abi = parseAbi([
+  'function increaseAllowance(address spender, uint256 addedValue)',
+  'function setApprovalForAll(address operator, bool approved)',
+  'function approve(address token, address spender, uint160 amount, uint48 expiration)',
+  'function permit(address owner, address spender, uint256 value, uint256 deadline, uint8 v, bytes32 r, bytes32 s)',
+  'function permit(address holder, address spender, uint256 nonce, uint256 expiry, bool allowed, uint8 v, bytes32 r, bytes32 s)',
+]);
+
+test('grant: increaseAllowance is decoded, and an unlimited one is marked', () => {
+  const data = encodeFunctionData({ abi, functionName: 'increaseAllowance', args: [SPENDER, maxUint256 / 2n] });
+  const g = decodeGrant(TOKEN, data)!;
+  assert.equal(g.kind, 'increaseAllowance');
+  assert.equal(g.spender, SPENDER);
+  assert.equal(g.unlimited, true);
+  const small = encodeFunctionData({ abi, functionName: 'increaseAllowance', args: [SPENDER, 1_000_000n] });
+  assert.equal(decodeGrant(TOKEN, small)!.unlimited, false);
+  assert.equal(decodeGrant(TOKEN, small)!.amount, 1_000_000n);
+});
+
+test('grant: setApprovalForAll(true) is a grant over everything, false is a revoke and is not', () => {
+  const on = encodeFunctionData({ abi, functionName: 'setApprovalForAll', args: [SPENDER, true] });
+  const g = decodeGrant(BAYC, on)!;
+  assert.equal(g.kind, 'setApprovalForAll');
+  assert.equal(g.amount, null);
+  assert.equal(g.unlimited, true);
+  const off = encodeFunctionData({ abi, functionName: 'setApprovalForAll', args: [SPENDER, false] });
+  assert.equal(decodeGrant(BAYC, off), null);
+});
+
+test('grant: the four-argument Permit2 approve names its own token', () => {
+  const data = encodeFunctionData({ abi, functionName: 'approve', args: [TOKEN, SPENDER, maxUint160, 281474976710655] });
+  const g = decodeGrant('0x000000000022D473030F116dDEE9F6B43aC78BA3', data)!;
+  assert.equal(g.kind, 'permit2Approve');
+  assert.equal(g.token, TOKEN);
+  assert.equal(g.spender, SPENDER);
+  assert.equal(g.unlimited, true);
+});
+
+test('grant: ERC-20 approve stays decodeApprove\'s, and is not decoded twice', () => {
+  const data = encodeFunctionData({ abi: parseAbi(['function approve(address spender, uint256 amount)']), functionName: 'approve', args: [SPENDER, 5n] });
+  assert.equal(decodeGrant(TOKEN, data), null);
+  assert.ok(decodeApprove(TOKEN, data));
+});
+
+test('grant: EIP-2612 permit and DAI-style permit calls', () => {
+  const p = encodeFunctionData({ abi, functionName: 'permit', args: [OWNER, SPENDER, maxUint256, 9999999999n, 27, R, R] });
+  const g = decodeGrant(TOKEN, p)!;
+  assert.equal(g.kind, 'permit');
+  assert.equal(g.unlimited, true);
+  const dai = encodeFunctionData({ abi, functionName: 'permit', args: [OWNER, SPENDER, 0n, 9999999999n, true, 27, R, R] });
+  assert.equal(decodeGrant(TOKEN, dai)!.kind, 'daiPermit');
+  const daiOff = encodeFunctionData({ abi, functionName: 'permit', args: [OWNER, SPENDER, 0n, 9999999999n, false, 27, R, R] });
+  assert.equal(decodeGrant(TOKEN, daiOff), null);
+});
+
+test('grant: plain transfers, empty data and garbage are not grants', () => {
+  assert.equal(decodeGrant(TOKEN, '0x'), null);
+  assert.equal(decodeGrant(TOKEN, undefined), null);
+  assert.equal(decodeGrant(undefined, '0xa22cb465'), null);
+  assert.equal(decodeGrant(TOKEN, '0xa22cb465deadbeef'), null);
+  assert.equal(decodeGrant(TOKEN, '0xa9059cbb' + '00'.repeat(64) as `0x${string}`), null);
+});
+
+test('typed grant: EIP-2612 Permit with an unlimited value', () => {
+  const g = describeTypedGrant({
+    primaryType: 'Permit',
+    message: { owner: OWNER, spender: SPENDER, value: maxUint256.toString(), nonce: '0', deadline: '9999999999' },
+  })!;
+  assert.equal(g.spender, SPENDER);
+  assert.equal(g.unlimited, true);
+});
+
+test('typed grant: a small Permit is named but not unlimited', () => {
+  const g = describeTypedGrant({ primaryType: 'Permit', message: { spender: SPENDER, value: '1000000' } })!;
+  assert.equal(g.amount, 1_000_000n);
+  assert.equal(g.unlimited, false);
+});
+
+test('typed grant: DAI-style Permit allowed=true is a grant over the whole balance, allowed=false is not', () => {
+  assert.equal(describeTypedGrant({ primaryType: 'Permit', message: { holder: OWNER, spender: SPENDER, nonce: 0, expiry: 1, allowed: true } })!.unlimited, true);
+  assert.equal(describeTypedGrant({ primaryType: 'Permit', message: { holder: OWNER, spender: SPENDER, nonce: 0, expiry: 1, allowed: false } }), null);
+});
+
+test('typed grant: Permit2 PermitSingle and PermitBatch name the token and the largest amount', () => {
+  const single = describeTypedGrant({
+    primaryType: 'PermitSingle',
+    message: { details: { token: TOKEN, amount: maxUint160.toString(), expiration: '281474976710655', nonce: '0' }, spender: SPENDER, sigDeadline: '1' },
+  })!;
+  assert.equal(single.token, TOKEN);
+  assert.equal(single.unlimited, true);
+  const batch = describeTypedGrant({
+    primaryType: 'PermitBatch',
+    message: { details: [{ token: TOKEN, amount: '5' }, { token: BAYC, amount: '70' }], spender: SPENDER },
+  })!;
+  assert.equal(batch.amount, 70n);
+  assert.equal(batch.unlimited, false);
+});
+
+test('typed grant: Permit2 signature-transfer messages count too', () => {
+  const g = describeTypedGrant({
+    primaryType: 'PermitTransferFrom',
+    message: { permitted: { token: TOKEN, amount: '1000' }, spender: SPENDER, nonce: '1', deadline: '1' },
+  })!;
+  assert.equal(g.spender, SPENDER);
+  assert.equal(g.token, TOKEN);
+  assert.equal(g.amount, 1000n);
+});
+
+test('typed grant: ordinary typed data and malformed input are not grants', () => {
+  assert.equal(describeTypedGrant({ primaryType: 'Mail', message: { from: OWNER, to: SPENDER, contents: 'hi' } }), null);
+  assert.equal(describeTypedGrant({ primaryType: 'Permit', message: { spender: 'not an address', value: '1' } }), null);
+  assert.equal(describeTypedGrant(null), null);
+  assert.equal(describeTypedGrant({ primaryType: 'Permit' }), null);
+  assert.equal(describeTypedGrant('x'), null);
+});
+
+// ---------------------------------------------------------------------------
+// Bypasses found after the first pass: a bool word the strict decoder refuses,
+// a grant hidden inside a multicall, and typed data whose type name or field
+// names are not the ones the first check looked for.
+// ---------------------------------------------------------------------------
+
+const MAX_WORD = 'f'.repeat(64);
+const pad = (hex: string): string => hex.replace(/^0x/, '').toLowerCase().padStart(64, '0');
+/** setApprovalForAll with a hand-built bool word, bypassing viem's strict encoder */
+const sfaRaw = (operator: string, boolWord: string): `0x${string}` =>
+  `0xa22cb465${pad(operator)}${boolWord}` as `0x${string}`;
+
+const erc20ApproveAbi = parseAbi(['function approve(address spender, uint256 amount)']);
+const approveData = (amount: bigint) =>
+  encodeFunctionData({ abi: erc20ApproveAbi, functionName: 'approve', args: [SPENDER, amount] });
+const transferData = encodeFunctionData({
+  abi: parseAbi(['function transfer(address to, uint256 amount)']), functionName: 'transfer', args: [SPENDER, 5n],
+});
+const sfaData = (approved: boolean) =>
+  encodeFunctionData({ abi, functionName: 'setApprovalForAll', args: [SPENDER, approved] });
+
+const multicallAbis = {
+  plain: parseAbi(['function multicall(bytes[] data)']),
+  deadline: parseAbi(['function multicall(uint256 deadline, bytes[] data)']),
+  blockhash: parseAbi(['function multicall(bytes32 previousBlockhash, bytes[] data)']),
+};
+const SELECTORS = { plain: '0xac9650d8', deadline: '0x5ae401dc', blockhash: '0x1f0464d1' } as const;
+const wrap = (shape: keyof typeof multicallAbis, inner: `0x${string}`[]): `0x${string}` => {
+  switch (shape) {
+    case 'plain':
+      return encodeFunctionData({ abi: multicallAbis.plain, functionName: 'multicall', args: [inner] });
+    case 'deadline':
+      return encodeFunctionData({ abi: multicallAbis.deadline, functionName: 'multicall', args: [9999999999n, inner] });
+    case 'blockhash':
+      return encodeFunctionData({ abi: multicallAbis.blockhash, functionName: 'multicall', args: [R, inner] });
+  }
+};
+const shapes = ['plain', 'deadline', 'blockhash'] as const;
+
+test('grant: setApprovalForAll with a bool word of 2 is still a grant (a lax contract reads it as true)', () => {
+  const g = decodeGrant(BAYC, sfaRaw(SPENDER, `${'0'.repeat(63)}2`))!;
+  assert.equal(g.kind, 'setApprovalForAll');
+  assert.equal(g.spender, SPENDER);
+  assert.equal(g.contract, BAYC);
+  assert.equal(g.token, BAYC);
+  assert.equal(g.amount, null);
+  assert.equal(g.unlimited, true);
+  // any nonzero bit counts, including the highest
+  assert.equal(decodeGrant(BAYC, sfaRaw(SPENDER, MAX_WORD))!.kind, 'setApprovalForAll');
+  assert.equal(decodeGrant(BAYC, sfaRaw(SPENDER, `8${'0'.repeat(63)}`))!.kind, 'setApprovalForAll');
+});
+
+test('grant: a bool word of 1 decodes as before, through the hand parser', () => {
+  const g = decodeGrant(BAYC, sfaData(true))!;
+  assert.equal(g.spender, SPENDER);
+  assert.equal(g.unlimited, true);
+});
+
+test('grant: setApprovalForAll with a zero word is a revoke, however it is built', () => {
+  assert.equal(decodeGrant(BAYC, sfaRaw(SPENDER, '0'.repeat(64))), null);
+});
+
+test('grant: setApprovalForAll with bits above the address in the operator word is malformed and null', () => {
+  // it would revert in the contract, so it grants nothing
+  const dirty = `0xa22cb465${'1' + '0'.repeat(23)}${SPENDER.slice(2).toLowerCase()}${'0'.repeat(63)}1` as `0x${string}`;
+  assert.equal(dirty.length, 2 + 8 + 128);
+  assert.equal(decodeGrant(BAYC, dirty), null);
+  // the same call with a clean operator word is a grant, so the bits above are what changed the answer
+  assert.equal(decodeGrant(BAYC, dirty.replace(`a22cb465${'1' + '0'.repeat(23)}`, `a22cb465${'0'.repeat(24)}`) as `0x${string}`)!.kind, 'setApprovalForAll');
+  assert.equal(decodeGrant(BAYC, `0xa22cb465${MAX_WORD}${'0'.repeat(63)}1` as `0x${string}`), null);
+});
+
+test('grant: setApprovalForAll shorter than two words is null, trailing bytes are ignored like the EVM does', () => {
+  assert.equal(decodeGrant(BAYC, `0xa22cb465${pad(SPENDER)}` as `0x${string}`), null);
+  assert.equal(decodeGrant(BAYC, `${sfaData(true)}deadbeef` as `0x${string}`)!.kind, 'setApprovalForAll');
+  assert.equal(decodeGrant(BAYC, `0xa22cb465${'zz'.repeat(64)}` as `0x${string}`), null, 'non-hex is not a grant');
+});
+
+test('grant: upper-case calldata is read the same way', () => {
+  const upper = sfaRaw(SPENDER, `${'0'.repeat(63)}2`).toUpperCase().replace('0X', '0x') as `0x${string}`;
+  assert.equal(decodeGrant(BAYC, upper)!.kind, 'setApprovalForAll');
+});
+
+for (const shape of shapes) {
+  test(`grant: multicall (${shape}, ${SELECTORS[shape]}) wrapping approve(MAX) is a grant on the OUTER contract`, () => {
+    const data = wrap(shape, [approveData(maxUint256)]);
+    assert.ok(data.startsWith(SELECTORS[shape]));
+    const g = decodeGrant(TOKEN, data)!;
+    assert.equal(g.kind, 'approve');
+    assert.equal(g.contract, TOKEN);
+    assert.equal(g.token, TOKEN);
+    assert.equal(g.spender, SPENDER);
+    assert.equal(g.amount, maxUint256);
+    assert.equal(g.unlimited, true);
+  });
+
+  test(`grant: multicall (${shape}) wrapping a bounded approve names the amount and is not unlimited`, () => {
+    const g = decodeGrant(TOKEN, wrap(shape, [approveData(1_000_000n)]))!;
+    assert.equal(g.kind, 'approve');
+    assert.equal(g.amount, 1_000_000n);
+    assert.equal(g.unlimited, false);
+  });
+
+  test(`grant: multicall (${shape}) wrapping setApprovalForAll(true), canonical or word 2, is a grant`, () => {
+    const g = decodeGrant(BAYC, wrap(shape, [sfaData(true)]))!;
+    assert.equal(g.kind, 'setApprovalForAll');
+    assert.equal(g.contract, BAYC);
+    assert.equal(g.amount, null);
+    const lax = decodeGrant(BAYC, wrap(shape, [sfaRaw(SPENDER, `${'0'.repeat(63)}2`)]))!;
+    assert.equal(lax.kind, 'setApprovalForAll');
+    assert.equal(lax.spender, SPENDER);
+  });
+
+  test(`grant: multicall (${shape}) finds a grant that is not the first inner call`, () => {
+    const g = decodeGrant(TOKEN, wrap(shape, [transferData, '0x', approveData(maxUint256)]))!;
+    assert.equal(g.kind, 'approve');
+  });
+
+  test(`grant: multicall (${shape}) with only a transfer, a revoke or nothing is null`, () => {
+    assert.equal(decodeGrant(TOKEN, wrap(shape, [transferData])), null);
+    assert.equal(decodeGrant(TOKEN, wrap(shape, [approveData(0n)])), null, 'approve(0) is a revoke');
+    assert.equal(decodeGrant(BAYC, wrap(shape, [sfaData(false)])), null);
+    assert.equal(decodeGrant(TOKEN, wrap(shape, [])), null);
+  });
+
+  test(`grant: a multicall (${shape}) nested inside a multicall is NOT searched`, () => {
+    const inner = wrap(shape, [approveData(maxUint256)]);
+    assert.equal(decodeGrant(TOKEN, wrap(shape, [inner])), null);
+    assert.equal(decodeGrant(BAYC, wrap('plain', [wrap(shape, [sfaData(true)])])), null);
+    // a grant beside the nested wrapper is still found: only the wrapper is skipped
+    assert.equal(decodeGrant(TOKEN, wrap(shape, [inner, approveData(7n)]))!.amount, 7n);
+  });
+}
+
+test('grant: other grants inside a multicall are found too (increaseAllowance, Permit2 approve, permit)', () => {
+  const inc = encodeFunctionData({ abi, functionName: 'increaseAllowance', args: [SPENDER, 5n] });
+  assert.equal(decodeGrant(TOKEN, wrap('plain', [inc]))!.kind, 'increaseAllowance');
+  const p2 = encodeFunctionData({ abi, functionName: 'approve', args: [TOKEN, SPENDER, maxUint160, 281474976710655] });
+  const g = decodeGrant('0x000000000022D473030F116dDEE9F6B43aC78BA3', wrap('deadline', [p2]))!;
+  assert.equal(g.kind, 'permit2Approve');
+  assert.equal(g.token, TOKEN);
+  const permit = encodeFunctionData({ abi, functionName: 'permit', args: [OWNER, SPENDER, maxUint256, 9999999999n, 27, R, R] });
+  assert.equal(decodeGrant(TOKEN, wrap('blockhash', [permit]))!.kind, 'permit');
+});
+
+test('grant: a bare ERC-20 approve is still decodeApprove\'s, only the wrapped one is a grant', () => {
+  assert.equal(decodeGrant(TOKEN, approveData(maxUint256)), null);
+  assert.ok(decodeApprove(TOKEN, approveData(maxUint256)));
+});
+
+test('grant: a malformed multicall body is null, not a throw', () => {
+  assert.equal(decodeGrant(TOKEN, '0xac9650d8deadbeef'), null);
+  assert.equal(decodeGrant(TOKEN, `0x5ae401dc${'00'.repeat(40)}` as `0x${string}`), null);
+});
+
+test('typed grant: primary types other than "Permit*" are caught by the shape of the message', () => {
+  for (const primaryType of ['ERC20Permit', 'Approve', 'Allowance', 'SetAllowance', 'Whatever']) {
+    const g = describeTypedGrant({
+      primaryType,
+      message: { owner: OWNER, spender: SPENDER, value: maxUint256.toString(), nonce: '0', deadline: '9999999999' },
+    })!;
+    assert.ok(g, `${primaryType} with a spender and a value is a grant`);
+    assert.equal(g.primaryType, primaryType);
+    assert.equal(g.spender, SPENDER);
+    assert.equal(g.unlimited, true);
+  }
+});
+
+test('typed grant: a type named for permitting or approving is a grant with a spender and no amount field', () => {
+  for (const primaryType of ['Approve', 'ERC20Permit', 'Allowance', 'ApprovalRequest']) {
+    const g = describeTypedGrant({ primaryType, message: { owner: OWNER, spender: SPENDER, nonce: '3' } })!;
+    assert.ok(g, primaryType);
+    assert.equal(g.amount, null);
+  }
+  // but an unrelated type with a spender field and nothing to spend is not
+  assert.equal(describeTypedGrant({ primaryType: 'Greeting', message: { spender: SPENDER, note: 'hi' } }), null);
+});
+
+test('typed grant: `operator`, `delegate` and `delegatee` are read as the spender', () => {
+  const op = describeTypedGrant({ primaryType: 'Authorize', message: { owner: OWNER, operator: SPENDER, amount: '12' } })!;
+  assert.equal(op.spender, SPENDER);
+  assert.equal(op.amount, 12n);
+  assert.equal(describeTypedGrant({ primaryType: 'X', message: { delegate: SPENDER, allowance: '7' } })!.amount, 7n);
+  assert.equal(describeTypedGrant({ primaryType: 'X', message: { delegatee: SPENDER, value: maxUint256.toString() } })!.unlimited, true);
+  const all = describeTypedGrant({ primaryType: 'ApprovalForAll', message: { operator: SPENDER, approved: true } })!;
+  assert.equal(all.unlimited, true);
+  assert.equal(all.amount, null);
+  assert.equal(describeTypedGrant({ primaryType: 'ApprovalForAll', message: { operator: SPENDER, approved: false } }), null);
+  assert.equal(describeTypedGrant({ primaryType: 'Permit', message: { operator: 'not an address', value: '1' } }), null);
+});
+
+test('typed grant: an OFF switch beside a real amount does not cancel the amount', () => {
+  const g = describeTypedGrant({ primaryType: 'Permit', message: { spender: SPENDER, value: maxUint256.toString(), approved: false } })!;
+  assert.equal(g.unlimited, true);
+  assert.ok(describeTypedGrant({ primaryType: 'Whatever', message: { spender: SPENDER, amount: '1', allowed: false } }));
+});
+
+test('typed grant: Permit2 shapes still work under an unexpected type name', () => {
+  const g = describeTypedGrant({
+    primaryType: 'Anything',
+    message: { details: { token: TOKEN, amount: maxUint160.toString() }, spender: SPENDER },
+  })!;
+  assert.equal(g.token, TOKEN);
+  assert.equal(g.unlimited, true);
+  const t = describeTypedGrant({ primaryType: 'Anything', message: { permitted: [{ token: BAYC, amount: '4' }], spender: SPENDER } })!;
+  assert.equal(t.token, BAYC);
+  assert.equal(t.amount, 4n);
+});
+
+test('typed grant: ordinary typed data stays null (Mail, an Order between maker and taker, no recipient field)', () => {
+  assert.equal(describeTypedGrant({ primaryType: 'Mail', message: { from: { name: 'A', wallet: OWNER }, to: { name: 'B', wallet: SPENDER }, contents: 'hi' } }), null);
+  assert.equal(describeTypedGrant({
+    primaryType: 'Order',
+    message: { maker: OWNER, taker: SPENDER, makerAmount: '100', takerAmount: '200', amount: '5', value: '5', nonce: '1', expiry: '9999999999' },
+  }), null);
+  assert.equal(describeTypedGrant({
+    primaryType: 'Order', message: { maker: OWNER, taker: SPENDER, tokenId: '874', price: '1000000000000000000' },
+  }), null);
+  assert.equal(describeTypedGrant({ primaryType: 'Vote', message: { proposal: '12', support: true } }), null);
+  assert.equal(describeTypedGrant({ primaryType: 'Greeting', message: { note: 'spender', value: '1' } }), null);
+});

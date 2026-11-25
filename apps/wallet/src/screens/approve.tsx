@@ -10,17 +10,20 @@ import { erc20Abi, formatUnits } from 'viem';
 import {
   account, accounts, groups, endpoint, say, DEMO, chainId, simulateMoves, endpointsForChain,
 } from '../state.js';
-import type { SimResult } from '@radwallet/core';
+import type { SimResult, SimApproval, Grant } from '@radwallet/core';
 import type { ApprovalRequest, ApprovalOverride } from '../approval-types.js';
 import {
   previewDappTxAcross,
   demoPreviewSend,
   decodeApprove,
+  decodeGrant,
+  describeTypedGrant,
   isUnlimitedAllowance,
   MAX_UINT256,
   rewriteApprove,
   parseAllowance,
   sanitizeDappTx,
+  dropSiteGas,
   chainClient,
   swapOutputTokens,
   type DappTxRequest,
@@ -34,20 +37,94 @@ import { ext } from '../ext.js';
 export const approveId: string | null =
   typeof location !== 'undefined' ? new URLSearchParams(location.search).get('approve') : null;
 
-function hexToUtf8(hex: string): string {
+/**
+ * Characters that change how text reads, or do not draw at all: every format
+ * (Cf) and control (Cc) character, which covers direction overrides, zero
+ * width characters, soft hyphens and the tag block, plus the blank-looking
+ * letters outside those classes and the variation selectors used to hide data.
+ * Shown as their code points so a message cannot say one thing and sign another.
+ */
+const HIDDEN_CHARS = /[\p{Cf}\p{Cc}\u2028\u2029\u2800\u3164\u115F\u1160\u17B4\u17B5\u034F\uFE00-\uFE0E\u{E0100}-\u{E01EF}]/gu;
+
+function visible(s: string): string {
+  return s.replace(HIDDEN_CHARS, (c) => (c === '\n' || c === '\r' || c === '\t'
+    ? c
+    : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`));
+}
+
+/**
+ * What a personal_sign message says, read by the SAME rule the signer uses
+ * (background-entry.ts): a lowercase 0x prefix means these are bytes, and
+ * anything else is the literal text. The window used to decode hex without a
+ * prefix into words while the signature was over the hex characters, so the
+ * user read one message and signed another.
+ */
+function hexToUtf8(msg: string): string {
+  if (!msg.startsWith('0x')) return visible(msg);
+  const b = msg.slice(2);
+  if (b.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(b)) return visible(msg);
   try {
-    const b = hex.replace(/^0x/, '');
     const bytes = new Uint8Array(b.length / 2);
     for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(b.slice(i * 2, i * 2 + 2), 16);
     const s = new TextDecoder().decode(bytes);
-    return /[\x00-\x08\x0e-\x1f]/.test(s) ? hex : s;
+    return /[\x00-\x08\x0e-\x1f]/.test(s) ? msg : visible(s);
   } catch {
-    return hex;
+    return msg;
   }
 }
 
 function short(a?: string): string {
   return a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '?';
+}
+
+/** a chain id named inside a request, as a name when the wallet knows it */
+function chainName(id: number): string {
+  return Number.isFinite(id) ? (CHAINS[id]?.name ?? 'unknown network') : 'unknown network';
+}
+
+interface GrantNotice { spender: string; token: string; what: string }
+
+/** an amount this large is not a budget, whatever the token's decimals */
+const UNLIMITED_RAW = 1n << 159n;
+
+function spendWords(amount: bigint | null): string {
+  return amount === null || amount >= UNLIMITED_RAW
+    ? 'SPEND ANY AMOUNT OF THIS TOKEN'
+    : `SPEND ${amount.toString()} (raw units) OF THIS TOKEN`;
+}
+
+/**
+ * One notice per (spender, token) that this transaction hands spending power
+ * to: the decoded calldata first, then every approval event the simulation
+ * produced for this wallet.
+ */
+function grantNotices(
+  grant: Grant | null,
+  approvals: SimApproval[],
+  /** a plain ERC-20 approve already has its own spending-limit panel */
+  handled: { spender: string; token: string } | null,
+): GrantNotice[] {
+  const out: GrantNotice[] = [];
+  const seen = new Set<string>();
+  if (handled) seen.add(`${handled.spender.toLowerCase()}|${handled.token.toLowerCase()}`);
+  const add = (spender: string, token: string, what: string) => {
+    const key = `${spender.toLowerCase()}|${token.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ spender, token, what });
+  };
+  if (grant) {
+    add(
+      grant.spender, grant.token,
+      grant.kind === 'setApprovalForAll' ? 'MOVE EVERY TOKEN YOU HOLD IN THIS COLLECTION'
+        : grant.kind === 'daiPermit' ? 'SPEND YOUR WHOLE BALANCE OF THIS TOKEN'
+          : spendWords(grant.unlimited ? null : grant.amount),
+    );
+  }
+  for (const a of approvals) {
+    add(a.spender, a.token, a.kind === 'all' ? 'MOVE EVERY TOKEN YOU HOLD IN THIS COLLECTION' : spendWords(a.amount));
+  }
+  return out;
 }
 
 function paramAddress(v: unknown): `0x${string}` | null {
@@ -200,6 +277,14 @@ export function Approve() {
   if (isTyped) {
     try { typed = JSON.parse(String(req.params?.[1] ?? '{}')); } catch { /* shown raw below */ }
   }
+  // Spending power handed out by something other than a plain approve(): the
+  // call shapes decodeApprove does not know, and permit-style signatures.
+  const grant = isTx ? decodeGrant(tx.to, tx.data) : null;
+  const typedGrant = isTyped ? describeTypedGrant(typed) : null;
+  // What the CALLDATA says, plus what the SIMULATION says happened: approval
+  // events for this wallet are the ground truth for wrappers and encodings the
+  // calldata decoder does not know.
+  const notices = isTx ? grantNotices(grant, moves?.approvals ?? [], decodedApprove) : [];
 
   function buildOverride(): ApprovalOverride | undefined {
     if (isConnect) return { address: acct?.address };
@@ -208,7 +293,7 @@ export function Approve() {
         say(allowanceError ?? 'Wait for the updated spending limit to finish its transaction check.');
         throw new Error('Spending limit has not passed its checks');
       }
-      return { tx: { ...sanitizeDappTx(tx), data: rewriteApprove(approveCall, boundedAllowance) } };
+      return { tx: { ...dropSiteGas(sanitizeDappTx(tx)), data: rewriteApprove(approveCall, boundedAllowance) } };
     }
     return undefined;
   }
@@ -287,7 +372,32 @@ export function Approve() {
           <span style={{ fontSize: 10, fontWeight: 'normal' }}>it would revert. SIGN stays off: REFUSE.</span>
         </div>
       )}
-
+      {notices.slice(0, 3).map((n) => (
+        <div class="obey badver" style={{ fontSize: 13 }} key={`${n.spender}|${n.token}`}>
+          THIS CALL LETS <span style={{ textTransform: 'none', wordBreak: 'break-all' }}>{n.spender}</span> {n.what}.
+          <br />
+          <span style={{ fontSize: 10, fontWeight: 'normal', wordBreak: 'break-all', textTransform: 'none' }}>
+            nothing moves when you sign. the permission is the whole request.
+            token: {n.token}. SIGN only if you know this site and this address.
+          </span>
+        </div>
+      ))}
+      {notices.length > 3 && (
+        <div class="note">and {notices.length - 3} more permissions in this call.</div>
+      )}
+      {typedGrant && (
+        <div class="obey badver" style={{ fontSize: 13 }}>
+          THIS SIGNATURE LETS <span style={{ textTransform: 'none', wordBreak: 'break-all' }}>{typedGrant.spender}</span>{' '}
+          {typedGrant.unlimited || typedGrant.amount === null ? 'SPEND ANY AMOUNT' : `SPEND ${typedGrant.amount.toString()} (raw units)`}
+          {typedGrant.token
+            ? <> OF <span style={{ textTransform: 'none', wordBreak: 'break-all' }}>{typedGrant.token}</span></>
+            : ' OF THE TOKEN IN THE DOMAIN'}.
+          <br />
+          <span style={{ fontSize: 10, fontWeight: 'normal' }}>
+            a signature like this works like an approval and costs no gas. SIGN only if you know this site and this address.
+          </span>
+        </div>
+      )}
 
       {/*
         WHAT MOVES. A swap is 1518 bytes of calldata and two assets changing
@@ -301,7 +411,11 @@ export function Approve() {
         <div class="panel">
           <div class="hd">WHAT MOVES</div>
           {moves.moves.length === 0 && (
-            <div class="simrow"><span class="what dim">no assets leave or enter this wallet</span></div>
+            <div class="simrow"><span class="what dim">
+              {notices.length > 0
+                ? 'no ETH or token transfer happens now. the permission above is what you are signing.'
+                : 'the simulation found no ETH or token transfers for this wallet'}
+            </span></div>
           )}
           {moves.moves.map((m) => (
             <div class={`simrow ${m.raw < 0n ? 'out' : 'in'}`} key={`${m.address ?? 'native'}-${m.symbol}`}>
@@ -425,8 +539,11 @@ export function Approve() {
         <div class="panel">
           <div class="hd">TYPED DATA (EIP-712, decoded locally)</div>
           <div style={{ fontSize: 11 }}>
-            <div>domain: <span class="white">{typed.domain?.name ?? '?'} {typed.domain?.version ?? ''}</span>
-              {typed.domain?.verifyingContract && <span class="dim"> · {short(typed.domain.verifyingContract)}</span>}</div>
+            <div>domain: <span class="white">{typed.domain?.name ?? '?'} {typed.domain?.version ?? ''}</span></div>
+            <div>network: <span class="white">{typed.domain?.chainId !== undefined
+              ? `${chainName(Number(typed.domain.chainId))} (chain ${String(typed.domain.chainId)})`
+              : 'not named in this request'}</span></div>
+            <div style={{ wordBreak: 'break-all' }}>contract: <span class="white">{typed.domain?.verifyingContract ?? 'not named in this request'}</span></div>
             <div>type: <span class="white">{typed.primaryType ?? '?'}</span></div>
             <pre class="white" style={{ fontSize: 10, whiteSpace: 'pre-wrap', wordBreak: 'break-all', marginTop: 6, maxHeight: 160, overflow: 'auto' }}>
               {JSON.stringify(typed.message ?? req.params?.[1], null, 1)}

@@ -20,7 +20,7 @@ import type { PublicClient } from 'viem';
 import type { SignerAccount } from './keyring.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import { chainClient } from './tokens.js';
-import { sendDappTx, type DappTxRequest } from './chain.js';
+import { sendDappTx, MAX_PRIORITY_FEE_WEI, type DappTxRequest } from './chain.js';
 
 /** canonical ERC-5564 announcer singleton (verified on-chain, vanity 0x5564…5564) */
 export const ANNOUNCER = '0x55649E01B5Df198D18D95b5cc5051630cfD45564' as const;
@@ -527,12 +527,24 @@ export async function sweepStealth(
     c.getGasPrice(),
   ]);
   const gasLimit = 21_000n;
-  const fee = gasLimit * gasPrice * 12n / 10n; // 20% headroom
+  const maxFee = gasPrice * 12n / 10n; // 20% headroom on the node's price
+  const fee = gasLimit * maxFee;
   if (balance <= fee) throw new Error('stealth balance too small to cover gas');
+  // A node that names a price which would eat half the payment is not pricing
+  // a transfer, so the sweep stops there instead of leaving a crumb behind.
+  if (fee * 2n > balance) {
+    throw new Error('the node asks a fee of more than half this payment, so nothing was swept. try another endpoint.');
+  }
+  // The fee caps are fixed HERE, from the same figure that sets the amount.
+  // Left to the node they were chosen after the amount: value = balance minus a
+  // small reserve, then a hostile node answered a priority fee large enough to
+  // spend the whole balance as tip (measured: 0.83 of 1 ETH).
   return sendDappTx(endpoint, account, {
     to,
     value: balance - fee,
     gas: toHex(gasLimit),
+    maxFeePerGas: toHex(maxFee),
+    maxPriorityFeePerGas: toHex(maxFee < MAX_PRIORITY_FEE_WEI ? maxFee : MAX_PRIORITY_FEE_WEI),
   }, 1);
 }
 

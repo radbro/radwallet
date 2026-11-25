@@ -345,7 +345,7 @@
   },
   {
     "path": "apps/wallet/src/background-entry.ts",
-    "sha256": "c3782d3ac98a9b7675bc9096b64d4d3deb351f017879769aa15f6475e43fe117"
+    "sha256": "696325dfcc61f52e537705f39f7e829a039a9a8f6ce4284147a15840d0d8150a"
   },
   {
     "path": "apps/wallet/src/balancecache.ts",
@@ -493,7 +493,7 @@
   },
   {
     "path": "apps/wallet/test/provider-refusal.test.ts",
-    "sha256": "b4513801698ac765a748daeb158ae2568476bba386fdaca414849468bea233fb"
+    "sha256": "204f2a4a4b298440c972f2d5b86320cc23fb99a0f25e0e346a1146de2fb25061"
   },
   {
     "path": "apps/wallet/test/secret-clipboard.test.ts",

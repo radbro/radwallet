@@ -1362,14 +1362,19 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
               sendResponse({ result: existing });
               return;
             }
-          } else {
-            await assertApprovalRequestAllowed(origin, method, params ?? []);
           }
           const chainId = await selectedChain();
+          // The request is read ONCE, here, and refused if it is not exactly
+          // what EIP-1193 allows. The window previews it, the simulator runs
+          // it and the signer signs it, all from this one canonical copy.
+          const canonicalParams = canonicalRequestParams(method, params ?? [], chainId);
+          if (method !== 'eth_requestAccounts') {
+            await assertApprovalRequestAllowed(origin, method, canonicalParams);
+          }
           const endpoint = await poolEndpoint(chainId);
           const id = crypto.randomUUID();
           pending.set(id, {
-            request: { id, origin, method, params, chainId, endpoint },
+            request: { id, origin, method, params: canonicalParams, chainId, endpoint },
             sendResponse,
             windowId: null,
           });

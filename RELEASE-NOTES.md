@@ -1,6 +1,6 @@
 # Release notes
 
-## Next public source alpha — unreleased
+## v0.10.1 — public source alpha, unreleased
 
 > [!WARNING]
 > **No independent security audit has been completed. Use RADWALLET at your own risk.**
@@ -15,6 +15,47 @@ Read [SECURITY.md](SECURITY.md) for reporting and security limits.
 Browser-store submission requires the review in [STORE.md](STORE.md).
 
 These are the changes since `v0.10.0-alpha.1` (2026-10-04).
+
+### Fixes from a security review
+
+An AI-assisted security review of `v0.10.0-alpha.1` found problems. It was
+not an independent audit, and none has been completed. These changes fix
+the findings that were judged to block a release. Other findings are open
+and will be listed here when they are fixed.
+
+- **The wallet chooses the fee.** It now picks the gas limit, the fee caps
+  and the nonce of every transaction it signs, bounds the priority fee it
+  picks, ignores a gas limit sent by a site, and checks that the endpoint is
+  on the chain it signs for. The transaction hash it shows is the one it
+  computed from the signed bytes. A network with no base fee signs a legacy
+  transaction only if you added that network yourself.
+- **Speed up and cancel use a local record.** They rebuild from what this
+  wallet signed, not from a node's answer. A transaction sent before this
+  release, or from another wallet, has no record: the buttons do not show for
+  it. Stealth sends cannot be sped up.
+- **The approval window reads each request exactly.** A request that is not
+  exact EIP-1193 gets error `-32602` and no window. This includes a padded or
+  non-hex `value`, odd-length data, a chain id for another chain, and typed
+  data whose domain disagrees with its declared type. A site that sent such a
+  request will now see an error.
+- **More ways to grant spending power are flagged.** The window warns on
+  `increaseAllowance`, `setApprovalForAll`, Permit2 and permit calls and
+  signatures, including grants it can only see in the simulation's approval
+  events. It shows the network and the full contract of typed data, shows a
+  `personal_sign` message the way the signer reads it, and shows hidden or
+  direction-changing characters as code points.
+- **Seed phrases need a valid checksum.** A phrase with a wrong word is
+  refused. Pasted phrases are normalised before they are stored.
+- **A new wallet cannot skip its backup.** The wallet opens only after its
+  phrase has been shown again and confirmed, even if the window closed
+  first. This asks for the password.
+- **Two wallet windows cannot overwrite each other.** Unlock and reveal use
+  the vault on disk, creating a wallet over an existing one is refused, vault
+  edits run one at a time, and a lock during a write wins.
+- **The PWA updates.** The service worker is network-first for the page and
+  carries a per-build cache name. An installed PWA picks up a new release.
+- **Android.** Capacitor is 8.6.2. NFT metadata links open only if they are
+  public https or ipfs URLs.
 
 ### Safety and licensing
 

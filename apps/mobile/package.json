@@ -1,6 +1,6 @@
 {
   "name": "@radwallet/mobile",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "private": true,
   "scripts": {
     "sync": "npm -w @radwallet/wallet run build:mobile && cap sync android",

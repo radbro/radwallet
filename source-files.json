@@ -29,11 +29,11 @@
   },
   {
     "path": "README.md",
-    "sha256": "59cde7916cdc8ba9a2ad04275c3aa836f3af061b921ecfa4f7ad9c7be5ffbc12"
+    "sha256": "cc334313b6c723e2a9fe56ef757c1262d0ea7717617d36f24b170c319cb05645"
   },
   {
     "path": "RELEASE-NOTES.md",
-    "sha256": "748c621ed66931aa7909d3daab6f07bf2e0f930d3786d01dfb3caa471dfc70c8"
+    "sha256": "ffcab043cd8efe62265bc2de17452bd885c3586d25702063d52711e8be0e5519"
   },
   {
     "path": "SECURITY.md",
@@ -61,7 +61,7 @@
   },
   {
     "path": "apps/extension/static/manifest.json",
-    "sha256": "4f28ffbf273bda6770a67a30f95a09bd997befed4f42d72afd57381ca8955fb8"
+    "sha256": "cf8ae7b16f1c01c08f0adf2338752eebf6b81e8fa7edfa40659b58d6288fb56d"
   },
   {
     "path": "apps/mobile/android/.gitignore",
@@ -297,7 +297,7 @@
   },
   {
     "path": "apps/mobile/package.json",
-    "sha256": "7af5133a52a9d954ad874a0348220e5a40fa4fa1be6439f2cd80d8c98fb47405"
+    "sha256": "06e4a7c1d1c0c4f1ccc85e251660f0fa4720d7f60d6cafc3fc6041254ef96473"
   },
   {
     "path": "apps/wallet/index.html",
@@ -305,7 +305,7 @@
   },
   {
     "path": "apps/wallet/package.json",
-    "sha256": "85bdd6555b4ba6ee99b7ba188f1c2bc33723ff8ef2c87af71fe2efcb19aacf1d"
+    "sha256": "ab0d23a825523755d4a91c89f6c1aec05befe31a3f8ccf00618a28231fe62e9d"
   },
   {
     "path": "apps/wallet/public/icons/icon-192.png",
@@ -740,24 +740,24 @@
     "sha256": "aebe5049ad530c04b76bf4b0128723c276aba8a77d69bd0cb475a06040b742ec"
   },
   {
-    "path": "docs/assets/ccip-DK_53KQK.js",
-    "sha256": "aa7b4b9efdb532ac2ed4d2086c0e41ed51f7f25bcf9c0ba8f7861015c59a6237"
+    "path": "docs/assets/ccip-C8lLQsrP.js",
+    "sha256": "cbfd3be6024fa40cf59cf7e97ea5b66c8571ccde548d2af0b5cbe1561cbe9945"
   },
   {
     "path": "docs/assets/index-CR1dBIzw.css",
     "sha256": "b4c7fbc3b85896dbfc8be64b74e20b1f35c744ae176e26b396f6523ca86b895c"
   },
   {
-    "path": "docs/assets/index-DX4cDydL.js",
-    "sha256": "c65f9858bde0d53db97daf8c6b6b65b93dcce1d265febb873e5024f651ba50ca"
+    "path": "docs/assets/index-DdzK1Rcm.js",
+    "sha256": "3a22aa6962980f79f905030e553d5255aefd363f98c2dc99259a4e3eb1d0a960"
   },
   {
-    "path": "docs/assets/web-BM96iKu_.js",
-    "sha256": "bd67d0c23922166b81a4354fd6fc872f48b29c45a29273b62b4f414b8f189589"
+    "path": "docs/assets/web-BuAd9SBB.js",
+    "sha256": "d0f9e60f9362c6b7955838ef9a189475eb585bb26c8788d4b3cc69dbcf6ab9a6"
   },
   {
-    "path": "docs/assets/web-DR5T5pgj.js",
-    "sha256": "09bce59d337af642804cd8beb9f427fe0882238c452844ea29b07cd1cc868fd6"
+    "path": "docs/assets/web-SfEIm0LV.js",
+    "sha256": "e13f626e4f9220ea210bf63a4714ace05ea3756000235d1fff7c490f691529a2"
   },
   {
     "path": "docs/demo/icons/icon-192.png",
@@ -769,7 +769,7 @@
   },
   {
     "path": "docs/demo/index.html",
-    "sha256": "12469252cd17ba37d57c6e6fd8c852e549178a357e24445626b0572224c52285"
+    "sha256": "5b89cc42afa93ec6dff915bba2fdc4b3316ec5e3e12e787533aeaa29335496ac"
   },
   {
     "path": "docs/demo/manifest.webmanifest",
@@ -777,7 +777,7 @@
   },
   {
     "path": "docs/demo/sw.js",
-    "sha256": "7e0b686a2eb45154a9532f5538e238960904fc096b7491f70fd33e14a98bf0f2"
+    "sha256": "023daed6b55052caed34504aa8abe1868eac203a8bd973c4115db8de26ef3aa7"
   },
   {
     "path": "docs/icons/icon-192.png",
@@ -789,7 +789,7 @@
   },
   {
     "path": "docs/index.html",
-    "sha256": "a4c7f0ab7820cdc6c681addbb6754cda3f11a5e4ff60f498ac522909c5579bae"
+    "sha256": "16bd9419973a57ff51770a6e89de8d67132f2e455312045d210b4a1d90d90c50"
   },
   {
     "path": "docs/manifest.webmanifest",
@@ -797,19 +797,19 @@
   },
   {
     "path": "docs/sw.js",
-    "sha256": "7e0b686a2eb45154a9532f5538e238960904fc096b7491f70fd33e14a98bf0f2"
+    "sha256": "cd0ff8d7dccd2cad66bcf1ccc06db43536fcbaaea692642b971d137fbb7c8cf6"
   },
   {
     "path": "package-lock.json",
-    "sha256": "aa24f2ed2cd2294b31ec2f7164cea1427a7f6cc63eee7d761ef30e7053e8a0e3"
+    "sha256": "19263735aef13c923ef3530b7a831232dfc2f8f1839be362c8cc95e52cc1b323"
   },
   {
     "path": "package.json",
-    "sha256": "39fc7142a4d27cc461ec2afe13a7b38cd6a3bde9180f0c3a2dc361397a24c91f"
+    "sha256": "39695f5712a1892f6e75740f78f7f904c5e326ab2566762ff7ba047976c1ea18"
   },
   {
     "path": "packages/core/package.json",
-    "sha256": "52ef0405a22e6f5e5ca4a27a4b5b54c43dbe9924e9b6c4258fe01aa67b12255d"
+    "sha256": "a4df6d9930c126bcefd49d2789c50ffd06d26885e9c31ee764f95ccc4d7e1df5"
   },
   {
     "path": "packages/core/src/aggregator.ts",

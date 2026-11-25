@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "RADWALLET — the Radbro Privacy Wallet",
   "short_name": "RADWALLET",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "The best and only wallet on the World Wide Web. No accounts. No tracking. No fees. Just check the chain.",
   "icons": {
     "192": "icons/icon-192.png",

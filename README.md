@@ -8,6 +8,8 @@ Your keys. Your RPC. Your business.
 No telemetry. No wallet server. No added wallet swap fee.
 Network gas and venue fees still apply.
 
+Written mostly with AI coding agents.
+
 > [!WARNING]
 > **No independent security audit has been completed. Use RADWALLET at your own risk.**
 >

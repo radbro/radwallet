@@ -29,7 +29,7 @@ const initialQuoteOut = quoteOut;
 try {
   await context.addInitScript(({ owner, origin }) => {
     const stored = {
-      chainId: '1', pools: JSON.stringify(Object.fromEntries([1, 8453, 42161, 4663, 11155111, 84532, 46630]
+      chainId: '1', pools: JSON.stringify(Object.fromEntries([1, 8453, 42161, 4663, 57073, 11155111, 84532, 46630]
         .map((chain) => [chain, { endpoints: [`${origin}/quantity-rpc`], epoch: 0 }]))),
     };
     window.__sends = [];

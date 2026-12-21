@@ -592,7 +592,7 @@ test('chains: every scanned chain can be swept in one multicall', () => {
   // sweeping is opt-in per chain: every extra chain is an endpoint that learns
   // one more address, so the list must stay deliberate
   assert.ok(SCAN_CHAIN_IDS.length < CHAIN_IDS.length || SCAN_CHAIN_IDS.length === CHAIN_IDS.length);
-  assert.ok(SCAN_CHAIN_IDS.includes(1) && SCAN_CHAIN_IDS.includes(8453) && SCAN_CHAIN_IDS.includes(4663));
+  assert.deepEqual(SCAN_CHAIN_IDS, [1, 8453, 4663, 57073]);
   // testnets are switchable but never swept unasked: play money in a portfolio
   // total is a worse answer than no answer
   for (const id of SCAN_CHAIN_IDS) assert.ok(!CHAINS[id].testnet, `${id} is not a testnet`);
@@ -678,8 +678,11 @@ test('chains: every swept chain ships a token list worth sweeping', () => {
   // the lists are generated and verified against the chain (scripts/gen-tokens.mjs).
   // A chain that quietly drops to a handful of entries means the generator
   // failed and nobody noticed — you would just stop seeing your own tokens.
+  // Ink's floor is lower because the source list carries only 10 Ink tokens
+  // (Uniswap Labs Default v23.1.0); every one of them answered on chain
+  const floor: Record<number, number> = { 57073: 10 };
   for (const id of SCAN_CHAIN_IDS) {
-    assert.ok((TOKENS[id] ?? []).length >= 50,
+    assert.ok((TOKENS[id] ?? []).length >= (floor[id] ?? 50),
       `chain ${id} has ${(TOKENS[id] ?? []).length} tokens — the generated list is missing`);
   }
 });
@@ -1126,9 +1129,9 @@ test('chains: Ink is bundled, with every per-chain table filled in', async () =>
     assert.equal(new URL(explorerNftUrl(id, USDC, '7')!).pathname, `/token/${USDC}/instance/7`);
     assert.equal(new URL(blockscoutUrl(id, WETH)).host, new URL(CHAINS[id].explorerAddress!).host);
   }
-  // switchable, like Arbitrum, without every wallet's address going to a
-  // fourth set of nodes on each refresh
-  assert.ok(CHAIN_IDS.includes(INK) && !SCAN_CHAIN_IDS.includes(INK));
+  // swept on every refresh (Arbitrum is not): ether on Ink has to show without
+  // first picking Ink as the network
+  assert.ok(CHAIN_IDS.includes(INK) && SCAN_CHAIN_IDS.includes(INK));
   assert.ok(TESTNET_CHAIN_IDS.includes(INK_SEPOLIA));
   // someone who added Ink as a custom network before it was bundled: the
   // stored record is dropped and the bundled chain is the one that stays

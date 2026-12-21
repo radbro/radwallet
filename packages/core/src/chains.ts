@@ -434,9 +434,11 @@ export const CHAIN_IDS: number[] = Object.keys(CHAINS).map(Number);
 /**
  * Chains swept on every refresh. Every extra chain is another endpoint that
  * learns one address, so this is a deliberate list rather than "all of them" —
- * Arbitrum and Ink stay available in the switcher without being scanned unasked.
+ * Arbitrum stays available in the switcher without being scanned unasked. Ink
+ * is in by the owner's choice: ether held there was invisible until Ink was
+ * the selected network, which read as a wallet that had lost it.
  */
-export const SCAN_CHAIN_IDS = [1, 8453, 4663];
+export const SCAN_CHAIN_IDS = [1, 8453, 4663, 57073];
 
 /**
  * The play-money chains. Switchable at any time — a dapp under development is

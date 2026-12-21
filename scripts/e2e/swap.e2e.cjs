@@ -177,6 +177,7 @@ function chainForRpc(pathname) {
   if (pathname === '/base-rpc') return 8453;
   if (pathname === '/arb-rpc') return 42161;
   if (pathname === '/hood-rpc') return 4663;
+  if (pathname === '/ink-rpc') return 57073;
   if (pathname === '/sepolia-rpc') return 11155111;
   if (pathname === '/base-sepolia-rpc') return 84532;
   return null;
@@ -503,6 +504,7 @@ function makeStorage(options = {}) {
       8453: { endpoints: [`${origin}/base-rpc`], epoch: 0 },
       42161: { endpoints: [`${origin}/arb-rpc`], epoch: 0 },
       4663: { endpoints: [`${origin}/hood-rpc`], epoch: 0 },
+      57073: { endpoints: [`${origin}/ink-rpc`], epoch: 0 },
       11155111: { endpoints: [`${origin}/sepolia-rpc`], epoch: 0 },
       84532: { endpoints: [`${origin}/base-sepolia-rpc`], epoch: 0 },
     }),

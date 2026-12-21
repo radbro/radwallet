@@ -77,8 +77,11 @@ and third-party behavior before changing an integration.
   answered" offers TRY AGAIN. SIGN waits in both cases.
 - The app sets `--ui-layout-width` in a `resize` listener. A test that
   measures right after a viewport change must wait for that listener.
-- Ink (57073) and Ink Sepolia (763373) are bundled and not swept by default.
-  No Ink node answers a full-range `eth_getLogs`. v4 pool discovery uses the
+- Ink (57073) and Ink Sepolia (763373) are bundled. Ink is swept by default.
+  Before that, ether on Ink showed only while Ink was the selected network.
+  Ink's source token list has 10 entries, so the token-floor test gives Ink
+  its own floor. The swap and amounts fixtures fail on requests to real hosts,
+  so both give Ink a local pool. No Ink node answers a full-range `eth_getLogs`. v4 pool discovery uses the
   standard tiers there.
 - Uniswap's deployment feed (`developers.uniswap.org/deployments.json`)
   lists the Ink v3 router, quoter and factory. Look there first. The bundled

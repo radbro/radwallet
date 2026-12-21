@@ -92,6 +92,13 @@ const HOP_TOKENS: Record<number, `0x${string}`[]> = {
   4663: [
     '0x94b53E072798E6cce65cF21f050d3CB9F2bFb058', // USDG
   ],
+  // the two stables with v3 liquidity against WETH on Ink. Native USDC is
+  // left out on purpose: read live, its 0.01%, 0.05% and 1% pools hold
+  // nothing and it has no 0.30% pool; its market is a v4 pool, asked anyway.
+  57073: [
+    '0x0200C29006150606B650577BBE7B6248F58470c1', // USDT0
+    '0xF1815bd50389c46847f0Bda824eC8da914045D14', // USDC.e (Stargate)
+  ],
 };
 
 /** at most this many intermediates, so the candidate set stays one round trip */

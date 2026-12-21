@@ -2,7 +2,7 @@
  * GENERATED — do not edit by hand. Run `node scripts/gen-tokens.mjs`.
  *
  * Bundled token lists, one per chain this wallet sweeps. Source: the Uniswap
- * Labs Default list (v22.10.0), with every entry then RE-READ FROM THE CHAIN
+ * Labs Default list (v22.10.0; chain 57073 from v23.1.0), with every entry then RE-READ FROM THE CHAIN
  * for its symbol and decimals — the list is a claim, the chain is the fact, and
  * anything that would not answer `decimals()` was dropped rather than
  * rendered at a guessed scale.
@@ -928,5 +928,17 @@ export const VERIFIED_TOKENS: Record<number, KnownToken[]> = {
     { address: '0x6DdBbcE7858D276678FC2B36123fD60547b88954', symbol: "ZETA", name: "Zetachain", decimals: 18 },
     { address: '0x6985884C4392D348587B19cb9eAAf157F13271cd', symbol: "ZRO", name: "LayerZero", decimals: 18 },
     { address: '0xBD591Bd4DdB64b77B5f76Eab8f03d02519235Ae2', symbol: "ZRX", name: "0x Protocol Token", decimals: 18 },
+  ],
+  57073: [
+    { address: '0x73E0C0d45E048D25Fc26Fa3159b0aA04BfA4Db98', symbol: "kBTC", name: "Kraken Wrapped BTC", decimals: 8 },
+    { address: '0xAd09Cd20e513E4d8cB78036F77Ab9AfdE8555929', symbol: "kHYPE", name: "Kraken Wrapped HYPE", decimals: 18 },
+    { address: '0x71052BAe71C25C78E37fD12E5ff1101A71d9018F', symbol: "LINK", name: "Chainlink", decimals: 18 },
+    { address: '0x142cdc44890978B506e745bB3Bd11607B7f7faEf', symbol: "PYUSD", name: "PayPal USD", decimals: 6 },
+    { address: '0x2D270e6886d130D724215A266106e6832161EAEd', symbol: "USDC", name: "USDC", decimals: 6 },
+    { address: '0xF1815bd50389c46847f0Bda824eC8da914045D14', symbol: "USDC.e", name: "Stargate Bridged USDC", decimals: 6 },
+    { address: '0xe343167631d89B6Ffc58B88d6b7fB0228795491D', symbol: "USDG", name: "Global Dollar", decimals: 6 },
+    { address: '0x0200C29006150606B650577BBE7B6248F58470c1', symbol: "USDT0", name: "USDT0", decimals: 6 },
+    { address: '0x4200000000000000000000000000000000000006', symbol: "WETH", name: "Ink Bridged WETH", decimals: 18 },
+    { address: '0xF50258D3c1dd88946C567920B986A12e65b50dAc', symbol: "XAUt0", name: "Tether Gold Tokens", decimals: 6 },
   ],
 };

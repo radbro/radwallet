@@ -33,6 +33,7 @@ const PLATFORM: Record<number, string> = {
   1: 'ethereum',
   8453: 'base',
   42161: 'arbitrum-one',
+  57073: 'ink',
 };
 
 export function priceFeedSupports(chainId: number): boolean {

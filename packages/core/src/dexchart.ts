@@ -48,6 +48,7 @@ const NETWORK: Record<number, string> = {
   8453: 'base',
   42161: 'arbitrum',
   4663: 'robinhood',
+  57073: 'ink',
   11155111: 'sepolia-testnet',
 };
 

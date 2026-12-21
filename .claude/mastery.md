@@ -77,6 +77,25 @@ and third-party behavior before changing an integration.
   answered" offers TRY AGAIN. SIGN waits in both cases.
 - The app sets `--ui-layout-width` in a `resize` listener. A test that
   measures right after a viewport change must wait for that listener.
+- Ink (57073) and Ink Sepolia (763373) are bundled and not swept by default.
+  No Ink node answers a full-range `eth_getLogs`. v4 pool discovery uses the
+  standard tiers there.
+- Uniswap's deployment feed (`developers.uniswap.org/deployments.json`)
+  lists the Ink v3 router, quoter and factory. Look there first. The bundled
+  v3 router and quoter also report that factory on chain.
+- Ink has more than one Universal Router, with different v4 swap structs.
+  The bundled one is `0x1129…1fa0` (legacy struct). The feed lists
+  `0x661E…F08d` (reads `minHopPriceX36`) and a 2.2 at `0x315e…38Ae`, which was
+  not measured. The router address and `LEGACY_V4_STRUCT` are one decision.
+  Change both or neither.
+- A v4 pool with native ETH as currency0 accepts either struct shape. Test a
+  struct change with an ERC-20 currency0.
+- A one-token v3 quote has no depth check. A dust pool can price a token far
+  too low. kBTC on Ink is one example.
+- `npm run tokens` takes every chain to the newest list. Add one chain with
+  `node scripts/gen-tokens.mjs --only=<chain id>`. Any other argument throws.
+- The indexer settings rows wrap at words. The Moralis row used to push a
+  372px popup to 410px.
 
 ## Privacy and evidence
 

@@ -483,6 +483,11 @@ label.row input:disabled + span{color:#9c9c9c}
 .rpcrow .n{color:var(--yl); font-weight:bold; width:14px; flex:0 0 auto}
 .rpcrow .ep{color:#fff; word-break:break-all; flex:1; min-width:0}
 .rpcrow .dim{font-size:12px; white-space:nowrap}
+/* an indexer row names a host and a key, and neither is a URL: it wraps at
+   the words instead of pushing the page wider than a 372px popup (measured:
+   the Moralis row ran to 410px) */
+.indexerbox .rpcrow .ep{word-break:normal; overflow-wrap:anywhere}
+.indexerbox .rpcrow .dim{white-space:normal}
 .rpcrow .drop{background:none; border:1px solid #333; cursor:pointer; color:#b4b4b4;
   font-family:'Courier New',monospace; font-size:14px; line-height:1; padding:6px 9px; flex:0 0 auto}
 .rpcrow .drop:hover{border-color:var(--red); color:#fff; background:var(--red)}

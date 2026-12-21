@@ -43,7 +43,7 @@ Browser-store submission requires the review in [STORE.md](STORE.md).
 
 ### Networks and browser support
 
-- Use Ethereum, Base, Arbitrum, Robinhood, testnets, and custom networks.
+- Use Ethereum, Base, Arbitrum, Robinhood, Ink, testnets, and custom networks.
 - Edit RPC pools or connect to a node on your computer.
 - Use the Chrome side panel or Firefox sidebar.
 

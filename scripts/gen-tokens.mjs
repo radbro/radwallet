@@ -2,6 +2,12 @@
  * Regenerate the bundled token list — packages/core/src/tokenlist.ts.
  *
  * Run: node scripts/gen-tokens.mjs      (needs network; nothing else does)
+ *      node scripts/gen-tokens.mjs --only=57073
+ *
+ * --only=<chain id>[,<chain id>] verifies and rewrites those chains alone and
+ * keeps every other chain's block byte for byte. Use it to ADD a chain: a full
+ * run also takes every other chain to the newest list, and that is a separate
+ * decision — it changes how many tokens each existing chain sweeps.
  *
  * WHY A GENERATOR AND NOT A FETCH. The wallet ships its token list because
  * asking a list server at runtime tells that server your IP every time you
@@ -43,6 +49,7 @@ const CHAINS = {
   8453: { name: 'Base', rpc: 'https://base-rpc.publicnode.com' },
   42161: { name: 'Arbitrum', rpc: 'https://arb1.arbitrum.io/rpc' },
   4663: { name: 'Robinhood', rpc: 'https://rpc.mainnet.chain.robinhood.com' },
+  57073: { name: 'Ink', rpc: 'https://rpc-gel.inkonchain.com' },
 };
 const MULTICALL3 = '0xcA11bde05977b3631167028862bE2a173976CA11';
 
@@ -85,6 +92,24 @@ function normalize(address) {
   return checksummed;
 }
 
+// one flag, one spelling. `--only 57073` (a space) or a typo used to be
+// ignored, and an ignored flag here is a FULL run: every chain rewritten
+// when one was asked for.
+const args = process.argv.slice(2);
+const strangers = args.filter((a) => !a.startsWith('--only='));
+if (strangers.length || args.length > 1) {
+  throw new Error(`cannot read "${args.join(' ')}" — the one flag is --only=<chain id>[,<chain id>]`);
+}
+const onlyArg = args[0];
+const ONLY = onlyArg
+  ? new Set(onlyArg.slice('--only='.length).split(',').map((id) => Number(id.trim())))
+  : null;
+if (ONLY) {
+  for (const id of ONLY) {
+    if (!CHAINS[id]) throw new Error(`--only names chain ${id}, which this script does not know`);
+  }
+}
+
 const listed = await fetch(SOURCE).then((r) => r.json());
 const version = `${listed.version.major}.${listed.version.minor}.${listed.version.patch}`;
 console.log(`source: ${listed.name} v${version} — ${listed.tokens.length} tokens\n`);
@@ -94,6 +119,7 @@ let totalDropped = 0;
 
 for (const [id, chain] of Object.entries(CHAINS)) {
   const chainId = Number(id);
+  if (ONLY && !ONLY.has(chainId)) continue;
   const candidates = [];
   let badAddress = 0;
   for (const t of listed.tokens) {
@@ -148,16 +174,50 @@ for (const [id, chain] of Object.entries(CHAINS)) {
   if (notes.length > 8) console.log(`  …and ${notes.length - 8} more`);
 }
 
-const body = Object.entries(out).map(([id, toks]) => {
+const blocks = new Map(Object.entries(out).map(([id, toks]) => {
   const rows = toks.map((t) => `  { address: '${t.address}', symbol: ${JSON.stringify(t.symbol)}, name: ${JSON.stringify(t.name)}, decimals: ${t.decimals} },`).join('\n');
-  return `  ${id}: [\n${rows.split('\n').map((l) => '  ' + l).join('\n')}\n  ],`;
-}).join('\n');
+  return [Number(id), `  ${id}: [\n${rows.split('\n').map((l) => '  ' + l).join('\n')}\n  ],`];
+}));
+
+// --only: every chain that was not asked for keeps the block it already has,
+// and the header keeps saying which list version those blocks came from
+let sourceVersion = `v${version}`;
+let keptTokens = 0;
+if (ONLY) {
+  const previous = readFileSync(OUT, 'utf8');
+  const was = previous.match(/Labs Default list \(([^)]*)\)/);
+  if (!was) throw new Error('--only needs an existing tokenlist.ts with a version line');
+  // one note per chain, so a later run for a different set of chains replaces
+  // the notes it owns and leaves the others; nothing stacks
+  const [base, ...parts] = was[1].split('; ');
+  const notes = new Map();
+  for (const part of parts) {
+    const m = part.match(/^chain ([\d, ]+) from (v\S+)$/);
+    if (!m) throw new Error(`cannot read the version note "${part}" in tokenlist.ts`);
+    for (const id of m[1].split(',')) notes.set(Number(id.trim()), m[2]);
+  }
+  for (const id of ONLY) notes.set(id, `v${version}`);
+  sourceVersion = [
+    base,
+    ...[...notes.entries()]
+      .filter(([, from]) => from !== base)
+      .sort((a, b) => a[0] - b[0])
+      .map(([id, from]) => `chain ${id} from ${from}`),
+  ].join('; ');
+  for (const m of previous.matchAll(/^  (\d+): \[\n[\s\S]*?\n  \],$/gm)) {
+    const chainId = Number(m[1]);
+    if (blocks.has(chainId)) continue;
+    blocks.set(chainId, m[0]);
+    keptTokens += (m[0].match(/address:/g) ?? []).length;
+  }
+}
+const body = [...blocks.entries()].sort((a, b) => a[0] - b[0]).map(([, block]) => block).join('\n');
 
 writeFileSync(OUT, `/**
  * GENERATED — do not edit by hand. Run \`node scripts/gen-tokens.mjs\`.
  *
  * Bundled token lists, one per chain this wallet sweeps. Source: the Uniswap
- * Labs Default list (v${version}), with every entry then RE-READ FROM THE CHAIN
+ * Labs Default list (${sourceVersion}), with every entry then RE-READ FROM THE CHAIN
  * for its symbol and decimals — the list is a claim, the chain is the fact, and
  * anything that would not answer \`decimals()\` was dropped rather than
  * rendered at a guessed scale.
@@ -172,4 +232,5 @@ export const VERIFIED_TOKENS: Record<number, KnownToken[]> = {
 ${body}
 };
 `);
-console.log(`\nwrote ${OUT.replace(root + '/', '')} — ${Object.values(out).reduce((n, l) => n + l.length, 0)} tokens, ${totalDropped} dropped`);
+const verifiedTokens = Object.values(out).reduce((n, l) => n + l.length, 0);
+console.log(`\nwrote ${OUT.replace(root + '/', '')} — ${verifiedTokens} tokens verified, ${totalDropped} dropped${ONLY ? `, ${keptTokens} kept as they were` : ''}`);

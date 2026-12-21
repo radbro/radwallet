@@ -388,7 +388,7 @@ import { chainClient, readContracts } from '../src/tokens.js';
 test('chains: registry sanity', () => {
   assert.deepEqual(
     CHAIN_IDS.sort((a, b) => a - b),
-    [1, 4663, 8453, 42161, 46630, 84532, 11155111],
+    [1, 4663, 8453, 42161, 46630, 57073, 84532, 763373, 11155111],
   );
   for (const id of CHAIN_IDS) {
     const c = chainInfo(id);
@@ -1093,6 +1093,99 @@ test('chains: every bundled address is a real checksummed address', async () => 
       assert.equal(c.address, getAddress(c.address), `${c.symbol} on ${id} is checksummed`);
     }
   }
+});
+
+test('chains: Ink is bundled, with every per-chain table filled in', async () => {
+  const { canSwapOn, routerFor, hopCandidates } = await import('../src/swapany.js');
+  const { v4Deployment, usesLegacyV4Struct, buildV4SwapTx } = await import('../src/swapv4.js');
+  const { chartUrl, priceFeedSupports } = await import('../src/pricefeed.js');
+  const { dexChartSupports, dexChartUrl } = await import('../src/dexchart.js');
+  const { blockscoutUrl } = await import('../src/indexer.js');
+  const { WETH_FOR } = await import('../src/price.js');
+  const { UNISWAP_V3 } = await import('../src/chains.js');
+  const INK = 57073;
+  const INK_SEPOLIA = 763373;
+  const USDC = '0x2D270e6886d130D724215A266106e6832161EAEd';
+  const USDT0 = '0x0200C29006150606B650577BBE7B6248F58470c1';
+  const WETH = '0x4200000000000000000000000000000000000006';
+
+  // 0xdef1 and 0xba5ed: what every default endpoint answered to eth_chainId
+  assert.equal(CHAINS[INK].chain.id, 0xdef1);
+  assert.equal(CHAINS[INK_SEPOLIA].chain.id, 0xba5ed);
+  assert.equal(CHAINS[INK].name, 'Ink');
+  assert.ok(!CHAINS[INK].testnet && CHAINS[INK_SEPOLIA].testnet);
+  // three operators, so one slow node is one wallet's bad day and not Ink's
+  assert.equal(new Set(CHAINS[INK].defaultEndpoints.map((u) => new URL(u).host)).size, 3);
+  for (const id of [INK, INK_SEPOLIA]) {
+    for (const url of CHAINS[id].defaultEndpoints) assert.ok(url.startsWith('https://'), url);
+    assert.equal(CHAINS[id].chain.contracts?.multicall3?.address?.toLowerCase(), MULTICALL3.toLowerCase());
+    assert.equal(CHAINS[id].wrappedNative, WETH, 'the OP-stack predeploy');
+    // both explorers are Blockscout, so a single NFT takes that family's path
+    // and the keyless indexer can route there
+    assert.equal(CHAINS[id].explorerKind, 'blockscout');
+    assert.equal(new URL(explorerNftUrl(id, USDC, '7')!).pathname, `/token/${USDC}/instance/7`);
+    assert.equal(new URL(blockscoutUrl(id, WETH)).host, new URL(CHAINS[id].explorerAddress!).host);
+  }
+  // switchable, like Arbitrum, without every wallet's address going to a
+  // fourth set of nodes on each refresh
+  assert.ok(CHAIN_IDS.includes(INK) && !SCAN_CHAIN_IDS.includes(INK));
+  assert.ok(TESTNET_CHAIN_IDS.includes(INK_SEPOLIA));
+  // someone who added Ink as a custom network before it was bundled: the
+  // stored record is dropped and the bundled chain is the one that stays
+  try {
+    const stored = { id: INK, name: 'my ink', nativeSymbol: 'ETH', endpoint: 'https://rpc.example.org', testnet: false };
+    assert.deepEqual(replaceCustomChains([stored, { ...stored, id: INK_SEPOLIA }]), []);
+    assert.equal(CHAINS[INK].name, 'Ink');
+    assert.equal(CHAINS[INK].defaultEndpoints.length, 3);
+    assert.equal(CHAINS[INK_SEPOLIA].name, 'Ink Sepolia');
+  } finally {
+    replaceCustomChains([]);
+  }
+
+  // the stables sit above the generated list, and WETH is the real predeploy
+  assert.deepEqual(TOKENS[INK].slice(0, 3).map((t) => t.symbol), ['USDC', 'USDT0', 'WETH']);
+  assert.equal(TOKENS[INK].find((t) => t.symbol === 'USDC')!.address, USDC);
+  assert.equal(TOKENS[INK].find((t) => t.symbol === 'USDT0')!.decimals, 6);
+  for (const t of TOKENS[INK]) assert.match(t.symbol, /^[\x20-\x7E]+$/, `${t.symbol} is printable`);
+
+  // v3: the router and quoter that report the factory both Universal Routers embed
+  assert.equal(canSwapOn(INK), true);
+  assert.equal(routerFor(INK), '0x177778F19E89dD1012BdBe603F144088A95C4B53');
+  assert.equal(UNISWAP_V3[INK].quoter, '0x96b572D2d880cf2Fa2563651BD23ADE6f5516652');
+  assert.equal(WETH_FOR[INK], WETH);
+  // both stables with v3 liquidity against WETH are offered as the middle hop
+  assert.deepEqual(
+    hopCandidates(INK, USDC, '0x73E0C0d45E048D25Fc26Fa3159b0aA04BfA4Db98').map((h) => h.toLowerCase()).sort(),
+    [WETH, USDT0, '0xF1815bd50389c46847f0Bda824eC8da914045D14'].map((h) => h.toLowerCase()).sort(),
+  );
+  assert.equal(canSwapOn(INK_SEPOLIA), false);
+
+  // v4: Ink has TWO documented routers and they take different swap structs.
+  // The address and the struct flag are one decision; changing either alone
+  // builds calldata the router misreads.
+  const dep = v4Deployment(INK)!;
+  assert.equal(dep.universalRouter, '0x112908daC86e20e7241B0927479Ea3Bf935d1fa0');
+  assert.equal(dep.quoter, '0x8928074CA1b241D8Ec02815881c1Af11E8bC5219');
+  assert.equal(dep.poolManager, '0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32');
+  assert.ok(usesLegacyV4Struct(INK), 'router 0x1129…1fa0 takes the struct without minHopPriceX36');
+  assert.equal(v4Deployment(INK_SEPOLIA), undefined);
+  const key = {
+    currency0: '0x0000000000000000000000000000000000000000', currency1: USDC,
+    fee: 3000, tickSpacing: 60, hooks: '0x0000000000000000000000000000000000000000',
+  } as const;
+  const ink = buildV4SwapTx(INK, key, true, 10n ** 16n, 1n, 1_800_000_000n);
+  const eth = buildV4SwapTx(1, key, true, 10n ** 16n, 1n, 1_800_000_000n);
+  const rh = buildV4SwapTx(4663, key, true, 10n ** 16n, 1n, 1_800_000_000n);
+  assert.equal(ink.to, dep.universalRouter);
+  assert.equal(ink.value, '0x2386f26fc10000', 'a native input rides along as value');
+  assert.equal(ink.data, eth.data, 'same calldata as mainnet, whose router is the same generation');
+  assert.notEqual(ink.data, rh.data, 'and not the newer shape Robinhood takes');
+
+  // the opt-in hosts: names read off each provider's own chain list
+  assert.ok(priceFeedSupports(INK) && !priceFeedSupports(INK_SEPOLIA));
+  assert.ok(chartUrl(INK, USDC, 7).includes('/coins/ink/contract/'));
+  assert.ok(dexChartSupports(INK) && !dexChartSupports(INK_SEPOLIA));
+  assert.ok(dexChartUrl(INK, USDC).includes('/ink/tokens/'));
 });
 
 test('chains: Robinhood WETH is bundled ahead of stale tracked metadata', async () => {

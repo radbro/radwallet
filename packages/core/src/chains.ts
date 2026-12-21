@@ -3,7 +3,7 @@
  * Each chain ships with a default public RPC pool (user-editable, as always)
  * and an explorer base URL rendered as plain text links.
  */
-import { mainnet, base, arbitrum, sepolia, baseSepolia } from 'viem/chains';
+import { mainnet, base, arbitrum, sepolia, baseSepolia, ink, inkSepolia } from 'viem/chains';
 import { defineChain, getAddress as viemGetAddress } from 'viem';
 import { VERIFIED_TOKENS } from './tokenlist.js';
 import { normalizeEndpoint } from './rpc.js';
@@ -11,7 +11,7 @@ import type { Chain } from 'viem';
 
 /**
  * Multicall3, at the same address on every chain we support — verified
- * deployed on Ethereum, Base, Arbitrum and Robinhood Chain. One call reads
+ * deployed on Ethereum, Base, Arbitrum, Robinhood Chain and Ink. One call reads
  * hundreds of balances, which is what makes scanning a long token list on
  * every chain cheap enough to do on every refresh.
  */
@@ -127,6 +127,28 @@ export const CHAINS: Record<number, ChainInfo> = {
       'https://rpc.mainnet.chain.robinhood.com',
     ],
   },
+  57073: {
+    id: 57073,
+    name: 'Ink',
+    chain: ink,
+    nativeSymbol: 'ETH',
+    // Kraken's OP-stack L2 (0xdef1). Its explorer is a Blockscout instance,
+    // so the keyless indexer covers it, and an NFT link uses that family's
+    // path. Checked live: /api/v2/stats answers on this host.
+    explorerTx: 'https://explorer.inkonchain.com/tx/',
+    explorerAddress: 'https://explorer.inkonchain.com/address/',
+    explorerKind: 'blockscout',
+    // the OP-stack predeploy, and what SwapRouter02.WETH9() returns there
+    wrappedNative: '0x4200000000000000000000000000000000000006',
+    // three operators (Gelato, QuickNode, PublicNode), each asked eth_chainId
+    // and eth_simulateV1 before it was listed. None answers a full-range
+    // eth_getLogs: the widest measured cap is 50,000 blocks.
+    defaultEndpoints: [
+      'https://rpc-gel.inkonchain.com',
+      'https://rpc-qnd.inkonchain.com',
+      'https://ink-rpc.publicnode.com',
+    ],
+  },
   11155111: {
     id: 11155111,
     name: 'Sepolia',
@@ -167,6 +189,22 @@ export const CHAINS: Record<number, ChainInfo> = {
     explorerAddress: 'https://explorer.testnet.chain.robinhood.com/address/',
     explorerKind: 'blockscout',
     defaultEndpoints: ['https://rpc.testnet.chain.robinhood.com'],
+    testnet: true,
+  },
+  763373: {
+    id: 763373,
+    name: 'Ink Sepolia',
+    chain: inkSepolia,
+    nativeSymbol: 'ETH',
+    explorerTx: 'https://explorer-sepolia.inkonchain.com/tx/',
+    explorerAddress: 'https://explorer-sepolia.inkonchain.com/address/',
+    explorerKind: 'blockscout',
+    wrappedNative: '0x4200000000000000000000000000000000000006',
+    defaultEndpoints: [
+      'https://rpc-gel-sepolia.inkonchain.com',
+      'https://rpc-qnd-sepolia.inkonchain.com',
+      'https://ink-sepolia.drpc.org',
+    ],
     testnet: true,
   },
   42161: {
@@ -379,6 +417,15 @@ export const UNISWAP_V3: Record<number, UniV3Deployment> = {
     router: '0xCaf681a66D020601342297493863E78C959E5cb2',
     quoter: '0x33e885eD0Ec9bF04EcfB19341582aADCb4c8A9E7',
   },
+  // Ink: `v3-swaprouter02-ink` and `v3-quoterv2-ink` in Uniswap's deployment
+  // feed (developers.uniswap.org/deployments.json), then read on chain: both
+  // report `factory() == 0x640887A9ba3A9C53Ed27D0F7e8246A4F933f3424` (the
+  // feed's `v3-uniswapv3factory-ink`) and `WETH9() == 0x4200…0006`, and that
+  // factory address is embedded in the bytecode of both Universal Routers.
+  57073: {
+    router: '0x177778F19E89dD1012BdBe603F144088A95C4B53',
+    quoter: '0x96b572D2d880cf2Fa2563651BD23ADE6f5516652',
+  },
 };
 
 /** Mutable only through the owner-controlled custom-chain registry above. */
@@ -387,7 +434,7 @@ export const CHAIN_IDS: number[] = Object.keys(CHAINS).map(Number);
 /**
  * Chains swept on every refresh. Every extra chain is another endpoint that
  * learns one address, so this is a deliberate list rather than "all of them" —
- * Arbitrum stays available in the switcher without being scanned unasked.
+ * Arbitrum and Ink stay available in the switcher without being scanned unasked.
  */
 export const SCAN_CHAIN_IDS = [1, 8453, 4663];
 
@@ -487,7 +534,16 @@ const CURATED: Record<number, KnownToken[]> = {
   4663: [
     { address: '0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73', symbol: 'WETH', name: 'WETH', decimals: 18 },
   ],
+  // each read back off Ink for symbol and decimals. USDT0 declares its symbol
+  // as "USD₮0"; the plain spelling is what the Uniswap list uses and what a
+  // search box can find.
+  57073: [
+    { address: '0x2D270e6886d130D724215A266106e6832161EAEd', symbol: 'USDC', name: 'USD Coin', decimals: 6 },
+    { address: '0x0200C29006150606B650577BBE7B6248F58470c1', symbol: 'USDT0', name: 'USDT0', decimals: 6 },
+    { address: '0x4200000000000000000000000000000000000006', symbol: 'WETH', name: 'Wrapped Ether', decimals: 18 },
+  ],
   46630: [],
+  763373: [],
   11155111: [],
   84532: [],
   42161: [
@@ -562,7 +618,9 @@ export const COLLECTIONS: Record<number, KnownCollection[]> = {
     { address: '0x03c4738Ee98aE44591e1A4A4F3CaB6641d95DD9a', name: 'Base, an Introduction', symbol: 'BASEINTRO' },
   ],
   4663: [],
+  57073: [],
   46630: [],
+  763373: [],
   11155111: [],
   84532: [],
   42161: [],

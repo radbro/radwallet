@@ -265,6 +265,10 @@ const USD_FOR: Record<number, { address: `0x${string}`; decimals: number }> = {
   1: { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', decimals: 6 },
   8453: { address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6 },
   42161: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', decimals: 6 },
+  // USDT0, not USDC: on Ink the v3 pool against WETH with the most in-range
+  // liquidity is USDT0's 0.30% (1.82e15 against 3.56e14 for USDC.e, read
+  // live), and native USDC has no v3 liquidity at all
+  57073: { address: '0x0200C29006150606B650577BBE7B6248F58470c1', decimals: 6 },
 };
 
 /**

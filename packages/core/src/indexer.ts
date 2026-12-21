@@ -75,6 +75,9 @@ const BLOCKSCOUT: Record<number, string> = {
   // so the one chain no keyed provider covers is covered by the keyless one
   4663: 'https://robinhoodchain.blockscout.com',
   46630: 'https://explorer.testnet.chain.robinhood.com',
+  // Ink's own explorer is Blockscout too, on both networks
+  57073: 'https://explorer.inkonchain.com',
+  763373: 'https://explorer-sepolia.inkonchain.com',
 };
 
 const ALCHEMY: Record<number, string> = {
@@ -98,11 +101,11 @@ export const INDEXER_PROVIDERS: ProviderInfo[] = [
   {
     id: 'blockscout',
     name: 'Blockscout',
-    host: 'blockscout.com',
+    host: 'blockscout.com or the chain explorer',
     needsKey: false,
     keyFrom: '',
     chains: Object.keys(BLOCKSCOUT).map(Number),
-    note: 'No API key required. Includes Robinhood Chain and its testnet.',
+    note: 'No API key required. Includes Robinhood Chain and Ink. Ink and Robinhood testnet are read from the explorer each chain runs (inkonchain.com, chain.robinhood.com).',
   },
   {
     id: 'alchemy',

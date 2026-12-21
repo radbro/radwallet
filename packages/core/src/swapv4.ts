@@ -49,6 +49,17 @@ export const UNISWAP_V4: Record<number, V4Deployment> = {
     quoter: '0x8Dc178eFB8111BB0973Dd9d722ebeFF267c98F94',
     universalRouter: '0x8876789976dEcBfCbBbe364623C63652db8C0904',
   },
+  // Ink: the manager and quoter are `v4-poolmanager-ink` and `v4-v4quoter-ink`
+  // in Uniswap's deployment feed; the quoter's `poolManager()` returns this
+  // manager. The router is the one the v4 deployment table gives for 57073,
+  // and its bytecode embeds the manager and Permit2. The feed lists NEWER
+  // routers instead (2.1.2 at 0x661E…F08d, 2.2 at 0x315e…38Ae), and 0x661E
+  // takes the OTHER swap struct; see LEGACY_V4_STRUCT before changing this.
+  57073: {
+    poolManager: '0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32',
+    quoter: '0x8928074CA1b241D8Ec02815881c1Af11E8bC5219',
+    universalRouter: '0x112908daC86e20e7241B0927479Ea3Bf935d1fa0',
+  },
 };
 
 /** Permit2 is at the same address on every chain that has it */
@@ -581,8 +592,16 @@ export async function quoteV4Best(
  *
  * Not a guess: this is the same split the neochibi frontend proved on a real
  * Robinhood mainnet fork, and our encoder is byte-compared against theirs.
+ *
+ * The shape belongs to the ROUTER, not to the chain: Ink has one of each.
+ * Measured there with a per-hop price no pool can meet: 0x1129…1fa0 (the one
+ * we use) reverts with empty data, exactly as mainnet's router does, and
+ * 0x661E…F08d reverts with a typed per-hop error, so only it reads the field.
+ * A swap whose pool has native ETH as currency0 passes under EITHER shape on
+ * either router — the misread offset lands on a zero word — so a native-pool
+ * simulation cannot tell the two apart. Test with an ERC-20 currency0.
  */
-const LEGACY_V4_STRUCT = new Set<number>([1, 8453, 84532, 31337]);
+const LEGACY_V4_STRUCT = new Set<number>([1, 8453, 84532, 31337, 57073]);
 
 export function usesLegacyV4Struct(chainId: number): boolean {
   return LEGACY_V4_STRUCT.has(chainId);

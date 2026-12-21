@@ -1,27 +1,23 @@
 [
   {
-    "path": ".claude/mastery.md",
-    "sha256": "1e171a003cd4ac47a6b54adfd79b1eaf05abfee6717ee48e6c176e7150f923b9"
-  },
-  {
     "path": ".github/workflows/ci.yml",
     "sha256": "03ee5053b37c0ac340e7a64c1b83b8a7d9e0933500698e0e8e3728a428f1e8aa"
   },
   {
     "path": ".gitignore",
-    "sha256": "8050a9e0df6312d37363daaee79883efd55e27835270af95802c7c1cf24bba58"
+    "sha256": "9e3f7b80696b3707dbd8a4897f64d2f2bb8c2c292051d7c921f4ddbcccef6b91"
   },
   {
     "path": "AGENTS.md",
-    "sha256": "f983d7fbb1dd834ad4f283879fc79ef434534cf0c8cd30129d2fcc9a5e6c348d"
+    "sha256": "9d803c7f2dceac2aaa85bb4fd0b092d70a7687516174e0c1d76eb52756770927"
+  },
+  {
+    "path": "ARCHITECTURE.md",
+    "sha256": "6f1815214352687590f0e356d9f7837553dec95e9ab9abf371dda717535d0931"
   },
   {
     "path": "ASSET-LICENSES.md",
     "sha256": "4aed5fc61178c4dc50039ad1b954d072106ac2d0ab08d8550979e357f84c82b7"
-  },
-  {
-    "path": "CLAUDE.md",
-    "sha256": "6f1815214352687590f0e356d9f7837553dec95e9ab9abf371dda717535d0931"
   },
   {
     "path": "LICENSE",
@@ -29,11 +25,11 @@
   },
   {
     "path": "README.md",
-    "sha256": "e298c9184c21979f288160873191deb5839bfe38a5c2c73badaeb60d1f04ff07"
+    "sha256": "5aeada289e41ddb0cd38488df57286930de070e633eb535742e5b0dabd563237"
   },
   {
     "path": "RELEASE-NOTES.md",
-    "sha256": "ffcab043cd8efe62265bc2de17452bd885c3586d25702063d52711e8be0e5519"
+    "sha256": "ea8d366faa62f5e4ceffa367e91da7550e7f8a4be75d94028f41e80ede0a6639"
   },
   {
     "path": "SECURITY.md",
@@ -536,10 +532,6 @@
     "sha256": "b4f1d9fee98ce8e6acc146cb025f243ac04867a8b946922651d9e6b2b3ee3a22"
   },
   {
-    "path": "design-qa.md",
-    "sha256": "b53baf854173f02c5963050f05d533f10e77c7fc0478a4a051ae97f4528bfbde"
-  },
-  {
     "path": "design/BEHAVIOR_REVIEW-2026-09-06.md",
     "sha256": "86e64898da532dea7825112cecfd1dfa5def18e490468f7870cfaa1f9c36a45d"
   },
@@ -548,8 +540,16 @@
     "sha256": "c5335d926ffb38f3e74073c80177862ede6ed19e76b4ffbc40e7b78bc6cf9683"
   },
   {
+    "path": "design/ENGINEERING_NOTES.md",
+    "sha256": "1e171a003cd4ac47a6b54adfd79b1eaf05abfee6717ee48e6c176e7150f923b9"
+  },
+  {
     "path": "design/HEADER_FIX-2026-09-06.md",
     "sha256": "98195e73dcf17c78d8a345ea3bc22189b7d6359ae7032e74098f2d22df708dfb"
+  },
+  {
+    "path": "design/INTERFACE_QA.md",
+    "sha256": "b53baf854173f02c5963050f05d533f10e77c7fc0478a4a051ae97f4528bfbde"
   },
   {
     "path": "design/MOBILE_PLAN.md",
@@ -557,7 +557,7 @@
   },
   {
     "path": "design/WALLET_DESIGN.md",
-    "sha256": "7c7aeec0c59f5cbd316dcef91cf9c57c2290fc32927f3de3f3105498a75bb0a5"
+    "sha256": "2fd818eb241691dfd6308b1516c1fdf25df7531471901a2757dc49ffaf58b27c"
   },
   {
     "path": "design/app-shots/01-welcome.png",
@@ -710,6 +710,10 @@
   {
     "path": "design/app-shots/sitebar-connected-wallet-firefox.png",
     "sha256": "695d8d494be3a85f5b4d5eed28cab1a6291fcab0e48ff381083fb90725d46fa1"
+  },
+  {
+    "path": "design/banner.png",
+    "sha256": "eadc4209d6c85c18283a30839ef7da65eb380db4def12728404322ce5aa9e4ca"
   },
   {
     "path": "design/mockup-shots/boot.png",

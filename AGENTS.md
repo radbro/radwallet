@@ -1,10 +1,11 @@
 # Working on RADWALLET
 
-Write short sentences. Use active voice. Give one instruction per sentence.
+Write documentation in short sentences. Use active voice. Give one
+instruction per sentence.
 
-Read `CLAUDE.md` for architecture and invariants. Read `.claude/mastery.md`
-for engineering notes. Read `STORE.md` for the release gate. Read
-`research/RADBRO_RESEARCH.md` for visual source material.
+Read `ARCHITECTURE.md` for architecture and invariants. Read
+`design/ENGINEERING_NOTES.md` for engineering notes. Read `STORE.md` for the
+release gate. Read `research/RADBRO_RESEARCH.md` for visual source material.
 
 This repository contains the wallet engine in `packages/core`, the Preact UI
 in `apps/wallet`, and the MV3 shell in `apps/extension`. The Android shell is
@@ -62,7 +63,7 @@ Other sessions can use the same tree. Stage explicit paths. Never use
 
 Use a sentence-case imperative commit subject. Explain why the change was
 needed. Use Git trailers for constraints, tests, and known verification gaps.
-Record reusable engineering facts in `.claude/mastery.md`.
+Record reusable engineering facts in `design/ENGINEERING_NOTES.md`.
 
 Keep `source-files.json` aligned with reviewed files. Run `lint:source` after
 builds and screenshot updates. Inspect content before updating a path or hash.

@@ -1,6 +1,12 @@
 # Release notes
 
-## v0.10.1 — public source alpha, unreleased
+## Unreleased
+
+- Add Ink (57073) and Ink Sepolia (763373).
+- Sweep Ink balances on every refresh, with Ethereum, Base and Robinhood.
+  Ink's RPC nodes now see each wallet address on every refresh.
+
+## v0.10.1 — public source alpha, released 2026-12-05
 
 > [!WARNING]
 > **No independent security audit has been completed. Use RADWALLET at your own risk.**

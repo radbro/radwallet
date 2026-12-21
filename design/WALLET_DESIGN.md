@@ -2,7 +2,7 @@
 
 The wallet uses the Radbro Webring visual style. The current product features
 are listed in [README.md](../README.md). Architecture is in
-[CLAUDE.md](../CLAUDE.md). Visual source material is in
+[ARCHITECTURE.md](../ARCHITECTURE.md). Visual source material is in
 [research/RADBRO_RESEARCH.md](../research/RADBRO_RESEARCH.md).
 
 ## Visual style

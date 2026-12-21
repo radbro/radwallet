@@ -1,6 +1,7 @@
-# RADWALLET
-
-**FINALLY A RAD WALLET.**
+<h1 align="center">
+  <img src="design/banner.png" width="100%"
+       alt="RADWALLET. Finally a rad wallet. Your keys. Your RPC. Your business.">
+</h1>
 
 A privacy-first EVM wallet from the [Radbro Webring](https://radbro.xyz/).
 Your keys. Your RPC. Your business.
@@ -59,8 +60,8 @@ Browser-store submission requires the review in [STORE.md](STORE.md).
 
 ## Install
 
-Get the Chrome or Firefox ZIP from the
-[alpha release](https://github.com/radbro/radwallet/releases/tag/v0.10.0-alpha.1).
+Get the Chrome or Firefox ZIP from the newest alpha on the
+[releases page](https://github.com/radbro/radwallet/releases).
 Compare its SHA-256 hash with the published `SHASUMS`. Extract the ZIP.
 
 | Browser | Installation |
@@ -132,9 +133,11 @@ the limit. A signer refuses a request for an address outside its authority.
 
 ## Development
 
-Use `npm run dev` for local UI work. Read [CLAUDE.md](CLAUDE.md) for architecture
-and invariants. Read [design/WALLET_DESIGN.md](design/WALLET_DESIGN.md) for
-interface guidance.
+Use `npm run dev` for local UI work. Read [ARCHITECTURE.md](ARCHITECTURE.md)
+for architecture and invariants. Read
+[design/ENGINEERING_NOTES.md](design/ENGINEERING_NOTES.md) for engineering
+notes. Read [design/WALLET_DESIGN.md](design/WALLET_DESIGN.md) for interface
+guidance. [AGENTS.md](AGENTS.md) lists the checks and rules for coding agents.
 
 `source-files.json` lists the reviewed public files and their SHA-256 hashes.
 `npm run lint:source` checks paths and content against that inventory. Review
@@ -147,7 +150,8 @@ it cannot contain its own hash.
 The CI workflow rebuilds the packages and compares their hashes.
 Reproducible hashes establish package correspondence. They do not establish safety.
 
-GitHub Pages can host the PWA and demo. The Android shell is available as
+The committed `docs/` folder can serve the PWA and demo from GitHub Pages.
+Pages is not enabled for this repository. The Android shell is available as
 source with manual build instructions. Browser-store submission requires the
 independent security review described in [STORE.md](STORE.md).
 
@@ -159,7 +163,7 @@ independent security review described in [STORE.md](STORE.md).
 | `apps/wallet` | Preact UI, sessions, PWA, and demo |
 | `apps/extension` | MV3 manifests and provider scripts |
 | `apps/mobile` | Capacitor Android shell |
-| `design` | Product guidance, mockup, and screenshots |
+| `design` | Product guidance, engineering notes, mockup, and screenshots |
 | `research` | Integration notes and visual research |
 
 ## License

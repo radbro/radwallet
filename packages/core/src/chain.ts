@@ -100,18 +100,37 @@ export async function radBalance(endpoint: string, address: `0x${string}`): Prom
   };
 }
 
+/** geth's and reth's words for a balance that cannot pay; viem knows neither */
+const CANNOT_PAY = /gas required exceeds allowance|EVM error: OutOfFunds/i;
+/** geth says the same when a call burns the node's whole gas cap, so neither is ruled out */
+export const CANNOT_PAY_TEXT = 'this wallet does not hold enough for the amount and the gas, or the call needs more gas than a node allows.';
+
+/**
+ * An HTTP failure is the provider speaking, whatever its words: a billing page
+ * may also say "insufficient funds".
+ */
+export function isHttpFailure(error: unknown): boolean {
+  for (let cur = error as { name?: string; cause?: unknown } | undefined, i = 0; cur && i < 8; i++) {
+    if (cur.name === 'HttpRequestError') return true;
+    cur = cur.cause as typeof cur;
+  }
+  return false;
+}
+
 /**
  * Did the CHAIN answer "no", or did the NODE fail to answer? viem maps a
  * revert (RPC code 3, or a node saying "execution reverted") and an
  * unaffordable transaction onto these errors, wrapped OUTSIDE whatever request
  * error carried them; a timeout, a 429 or an unsupported method is none of them.
  */
-function isChainVerdict(error: unknown): boolean {
+export function isChainVerdict(error: unknown): boolean {
+  if (isHttpFailure(error)) return false;
   let cur: unknown = error;
   for (let depth = 0; cur && typeof cur === 'object' && depth < 8; depth++) {
     const name = (cur as { name?: string }).name ?? '';
     if (name === 'ExecutionRevertedError' || name === 'ContractFunctionRevertedError'
       || name === 'RawContractError' || name === 'InsufficientFundsError') return true;
+    if (CANNOT_PAY.test((cur as { message?: string }).message ?? '')) return true;
     cur = (cur as { cause?: unknown }).cause;
   }
   return false;
@@ -197,6 +216,69 @@ function txValue(v: DappTxRequest['value']): bigint {
   return typeof v === 'bigint' ? v : BigInt(v);
 }
 
+/** The conditions a simulation has to run under to look like the real thing. */
+export interface SimConditions {
+  /** what the call offers: EIP-1559 caps, or one price on a chain with no base fee */
+  fees: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | { gasPrice: bigint };
+  /** overrides for eth_simulateV1, whose block is otherwise built with zeros */
+  block: Partial<Record<
+    'baseFeePerGas' | 'prevRandao' | 'feeRecipient' | 'blobBaseFee' | 'beaconRoot', `0x${string}`>>;
+}
+
+/**
+ * Real fees and real block values for a simulation.
+ *
+ * A node fills whatever a simulated call leaves out with ZERO: gas price 0,
+ * base fee 0, prevrandao 0, and on Ethereum blob base fee 0 and no beacon
+ * root (EIP-4788). No mined transaction looks like that, so a
+ * contract could check for it, pay out while it was being previewed, and keep
+ * the money on chain. Measured on every default endpoint that can simulate:
+ * with these set, a contract reads the live values.
+ *
+ * This removes the zeros that were found, not every possible difference, and
+ * state can still change between the preview and the block. The window says so.
+ */
+export async function simConditions(
+  request: (args: { method: string; params: unknown[] }) => Promise<unknown>,
+  chainId: number,
+): Promise<SimConditions> {
+  const [head, tipHex] = await Promise.all([
+    request({ method: 'eth_getBlockByNumber', params: ['latest', false] }) as Promise<{
+      baseFeePerGas?: `0x${string}`; mixHash?: `0x${string}`; miner?: `0x${string}`;
+      excessBlobGas?: `0x${string}`; parentBeaconBlockRoot?: `0x${string}`;
+    } | null>,
+    request({ method: 'eth_maxPriorityFeePerGas', params: [] }).catch(() => null) as Promise<`0x${string}` | null>,
+  ]);
+  if (!head || typeof head !== 'object') throw new Error('that node did not answer with a block.');
+  const block: SimConditions['block'] = {};
+  if (/^0x[0-9a-f]{64}$/i.test(head.mixHash ?? '')) block.prevRandao = head.mixHash;
+  if (/^0x[0-9a-f]{40}$/i.test(head.miner ?? '')) block.feeRecipient = head.miner;
+  if (head.parentBeaconBlockRoot) {
+    // Fresh bytes, not the head's own root: on Ethereum every block has a new
+    // root, so a copy of the previous one marks the block as simulated.
+    block.beaconRoot = `0x${[...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+  if (head.excessBlobGas) {
+    // Read with the opcode itself, as a one-line contract that returns
+    // BLOBBASEFEE: several default nodes refuse eth_blobBaseFee.
+    const fee = await request({ method: 'eth_call', params: [{ data: '0x4a60005260206000f3' }, 'latest'] });
+    block.blobBaseFee = hexQty(BigInt(fee as `0x${string}`));
+  }
+  if (!head.baseFeePerGas) {
+    // see completeDappTx: only a network its owner added can be without one
+    if (isBundledChain(chainId)) throw new Error('that node answered a block with no base fee, but this chain has one.');
+    const quoted = BigInt(await request({ method: 'eth_gasPrice', params: [] }) as `0x${string}`);
+    return { fees: { gasPrice: quoted > MAX_LEGACY_GAS_PRICE_WEI ? MAX_LEGACY_GAS_PRICE_WEI : quoted }, block };
+  }
+  block.baseFeePerGas = head.baseFeePerGas;
+  const wanted = /^0x[0-9a-f]+$/i.test(tipHex ?? '') ? BigInt(tipHex!) : FALLBACK_PRIORITY_FEE_WEI;
+  const tip = wanted > MAX_PRIORITY_FEE_WEI ? MAX_PRIORITY_FEE_WEI : wanted;
+  return {
+    fees: { maxFeePerGas: (BigInt(head.baseFeePerGas) * 12n) / 10n + tip, maxPriorityFeePerGas: tip },
+    block,
+  };
+}
+
 /** Simulate an arbitrary dapp transaction before the user signs anything. */
 export async function previewDappTx(
   endpoint: string,
@@ -206,11 +288,21 @@ export async function previewDappTx(
 ): Promise<TxPreview> {
   const c = createPublicClient({ chain: chainInfo(chainId).chain, transport: http(endpoint), ccipRead: false });
   const value = txValue(tx.value);
+  const call = { account: from, to: tx.to, value, data: tx.data };
   try {
-    // eth_call first: surfaces reverts with reasons that estimateGas hides
-    await c.call({ account: from, to: tx.to, value, data: tx.data });
-    const [gas, gasPrice] = await Promise.all([
-      c.estimateGas({ account: from, to: tx.to, value, data: tx.data }),
+    const { fees } = await simConditions((args) => c.request(args as never), chainId);
+    let gas: bigint;
+    try {
+      gas = await c.estimateGas({ ...call, ...fees } as Parameters<typeof c.estimateGas>[0]);
+    } catch (e) {
+      // eth_call surfaces reverts with reasons that estimateGas hides
+      if (isChainVerdict(e)) await c.call(call);
+      throw e;
+    }
+    // the limit it will be signed with (completeDappTx), so the balance check
+    // is the real one and not a check against a whole block of gas
+    const [, gasPrice] = await Promise.all([
+      c.call({ ...call, ...fees, gas: (gas * 12n) / 10n } as Parameters<typeof c.call>[0]),
       c.getGasPrice(),
     ]);
     const gasWei = gas * gasPrice;
@@ -226,13 +318,15 @@ export async function previewDappTx(
       ok: true,
     };
   } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
     return {
       out: [],
       in_: [],
       gasEth: '0',
       gasWei: 0n,
       ok: false,
-      error: e instanceof Error ? e.message.split('\n')[0] : String(e),
+      error: CANNOT_PAY.test(message)
+        ? CANNOT_PAY_TEXT : message.split('\n')[0],
       failure: isChainVerdict(e) ? 'revert' : 'node',
     };
   }

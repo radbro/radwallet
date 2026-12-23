@@ -34,10 +34,10 @@
  * differently when it does. The UI says so rather than presenting this as a
  * guarantee.
  */
-import { formatUnits, getAddress } from 'viem';
-import type { DappTxRequest } from './chain.js';
+import { decodeAbiParameters, formatUnits, getAddress } from 'viem';
+import { CANNOT_PAY_TEXT, isChainVerdict, isHttpFailure, simConditions, type DappTxRequest } from './chain.js';
 import { chainClient } from './tokens.js';
-import { TOKENS, normalizeContract, type KnownToken } from './chains.js';
+import { CHAINS, COLLECTIONS, TOKENS, normalizeContract, type KnownToken } from './chains.js';
 
 /** keccak256('Transfer(address,address,uint256)') */
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -45,6 +45,10 @@ const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523
 const APPROVAL = '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925';
 /** keccak256('ApprovalForAll(address,address,bool)') */
 const APPROVAL_FOR_ALL = '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31';
+/** keccak256('TransferSingle(address,address,address,uint256,uint256)') */
+const TRANSFER_SINGLE = '0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62';
+/** keccak256('TransferBatch(address,address,address,uint256[],uint256[])') */
+const TRANSFER_BATCH = '0x4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c0526c8f7fb';
 
 /**
  * The address `eth_simulateV1` reports native ETH movement under when
@@ -53,7 +57,7 @@ const APPROVAL_FOR_ALL = '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca
 const NATIVE_SENTINEL = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 
 export interface AssetMove {
-  kind: 'native' | 'erc20' | 'erc721';
+  kind: 'native' | 'erc20' | 'erc721' | 'erc1155';
   /** null for native */
   address: `0x${string}` | null;
   symbol: string;
@@ -63,8 +67,17 @@ export interface AssetMove {
   raw: bigint;
   /** formatted, unsigned — the sign is `raw` and the UI draws an arrow */
   amount: string;
-  /** for ERC-721, the ids that moved */
+  /** for ERC-721 and ERC-1155, the ids that moved, all in the direction of `raw` */
   tokenIds: string[];
+  /** for ERC-1155, how many of each id, in the order of `tokenIds` */
+  quantities?: string[];
+  /**
+   * The contract is on the wallet's bundled list. Everything else named itself:
+   * anyone can deploy a token whose symbol() is "USDC".
+   */
+  verified?: boolean;
+  /** not verified, and it carries the name of something that is */
+  lookalike?: boolean;
 }
 
 /**
@@ -74,13 +87,15 @@ export interface AssetMove {
  * effect); an event cannot, because the token itself writes it.
  */
 export interface SimApproval {
-  /** 'erc20' is a bounded or unbounded allowance; 'all' is ApprovalForAll */
-  kind: 'erc20' | 'all';
+  /** 'erc20' is an allowance; 'all' is ApprovalForAll; 'nft' is one ERC-721 token */
+  kind: 'erc20' | 'all' | 'nft';
   /** the contract that emitted the event */
   token: `0x${string}`;
   spender: `0x${string}`;
-  /** the allowance; null means everything (ApprovalForAll) */
+  /** the allowance; null means everything (ApprovalForAll), or one whole NFT */
   amount: bigint | null;
+  /** the token an 'nft' approval is for */
+  tokenId?: string;
 }
 
 export interface SimResult {
@@ -104,6 +119,7 @@ export interface NetSlot {
   raw: bigint;
   ids: Map<string, bigint>;
   erc721: boolean;
+  erc1155?: boolean;
 }
 
 const erc20Meta = [
@@ -114,33 +130,78 @@ const erc20Meta = [
 
 const addrFromTopic = (t: string): string => `0x${t.slice(-40)}`.toLowerCase();
 
+const ZERO = `0x${'0'.repeat(40)}`;
+const MASK_160 = (1n << 160n) - 1n;
+
+interface Movement { from: string; to: string; items: { id: bigint | null; amount: bigint }[] }
+
+/** One log as a movement of assets, or null when it is not one. */
+function readMovement(log: SimLog): { kind: 'erc20' | 'erc721' | 'erc1155'; move: Movement } | null {
+  const t = log.topics ?? [];
+  const topic0 = t[0]?.toLowerCase();
+  try {
+    if (topic0 === TRANSFER) {
+      // Older NFTs (CryptoKitties) index nothing: from, to and the id are all data.
+      if (t.length === 1) {
+        const [from, to, id] = decodeAbiParameters(
+          [{ type: 'uint256' }, { type: 'uint256' }, { type: 'uint256' }], log.data as `0x${string}`,
+        );
+        const addr = (w: bigint): string => `0x${(w & MASK_160).toString(16).padStart(40, '0')}`;
+        return { kind: 'erc721', move: { from: addr(from), to: addr(to), items: [{ id, amount: 1n }] } };
+      }
+      // 3 topics => ERC-20 (amount in data); 4 => ERC-721 (id indexed)
+      const from = addrFromTopic(t[1] ?? '');
+      const to = addrFromTopic(t[2] ?? '');
+      if (t.length === 4) return { kind: 'erc721', move: { from, to, items: [{ id: BigInt(t[3]), amount: 1n }] } };
+      return {
+        kind: 'erc20',
+        move: { from, to, items: [{ id: null, amount: log.data && log.data !== '0x' ? BigInt(log.data) : 0n }] },
+      };
+    }
+    // topics are operator, from, to
+    if ((topic0 === TRANSFER_SINGLE || topic0 === TRANSFER_BATCH) && t.length === 4) {
+      const from = addrFromTopic(t[2]);
+      const to = addrFromTopic(t[3]);
+      if (topic0 === TRANSFER_SINGLE) {
+        const [id, amount] = decodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], log.data as `0x${string}`);
+        return { kind: 'erc1155', move: { from, to, items: [{ id, amount }] } };
+      }
+      const [ids, amounts] = decodeAbiParameters([{ type: 'uint256[]' }, { type: 'uint256[]' }], log.data as `0x${string}`);
+      return { kind: 'erc1155', move: { from, to, items: ids.map((id, i) => ({ id, amount: amounts[i] ?? 0n })) } };
+    }
+  } catch { /* not the shape its topic claims */ }
+  return null;
+}
+
 /**
- * Net every Transfer in `logs` that touches `owner`, per asset contract.
+ * Net every transfer in `logs` that touches `owner`, per asset contract:
+ * ERC-20, ERC-721, and ERC-1155 single and batch. Keyed by contract; a contract
+ * that emits a second kind gets a second slot, `address#kind`, because an
+ * amount and a count of ids cannot share one total.
  * Canned logs test this pure calculation without a live node.
  */
 export function netTransfers(logs: SimLog[], owner: string): Map<string, NetSlot> {
   const me = owner.toLowerCase();
   const netted = new Map<string, NetSlot>();
   for (const log of logs) {
-    if (log.topics?.[0]?.toLowerCase() !== TRANSFER) continue;
-    // 3 topics => ERC-20 (amount in data); 4 => ERC-721 (id indexed)
-    const erc721 = log.topics.length === 4;
-    const from = addrFromTopic(log.topics[1] ?? '');
-    const to = addrFromTopic(log.topics[2] ?? '');
+    const read = readMovement(log);
+    if (!read) continue;
+    const { from, to, items } = read.move;
     if (from !== me && to !== me) continue;
     if (from === me && to === me) continue; // to yourself: nothing changes
 
-    const key = log.address.toLowerCase();
-    const slot = netted.get(key) ?? { raw: 0n, ids: new Map<string, bigint>(), erc721 };
-    slot.erc721 = slot.erc721 || erc721;
+    const kindOf = (s: NetSlot): string => (s.erc1155 ? 'erc1155' : s.erc721 ? 'erc721' : 'erc20');
+    let key = log.address.toLowerCase();
+    const first = netted.get(key);
+    if (first && kindOf(first) !== read.kind) key = `${key}#${read.kind}`;
+    const slot = netted.get(key) ?? {
+      raw: 0n, ids: new Map<string, bigint>(), erc721: read.kind === 'erc721',
+      ...(read.kind === 'erc1155' ? { erc1155: true } : {}),
+    };
     const sign = from === me ? -1n : 1n;
-    if (erc721) {
-      const id = BigInt(log.topics[3] ?? '0x0').toString();
-      slot.ids.set(id, (slot.ids.get(id) ?? 0n) + sign);
-      slot.raw += sign;
-    } else {
-      const amount = log.data && log.data !== '0x' ? BigInt(log.data) : 0n;
+    for (const { id, amount } of items) {
       slot.raw += sign * amount;
+      if (id !== null) slot.ids.set(id.toString(), (slot.ids.get(id.toString()) ?? 0n) + sign * amount);
     }
     netted.set(key, slot);
   }
@@ -158,8 +219,8 @@ export function netTransfers(logs: SimLog[], owner: string): Map<string, NetSlot
  * treats it, and a strict decoder here would reopen the bypass.
  *
  * Counts only: owner === wallet (case-insensitive), a nonzero ERC-20 amount, or
- * an approved ApprovalForAll. A 4-topic Approval is an ERC-721 single-token
- * approval and is a different question, so it is ignored. Order of first
+ * an approved ApprovalForAll. A 4-topic Approval is power over ONE ERC-721
+ * token, unless it approves the zero address, which clears it. Order of first
  * appearance; identical (kind, token, spender) collapse to the largest amount.
  * Pure, like `netTransfers`, so it is tested with canned logs.
  */
@@ -169,6 +230,16 @@ export function approvalsFromLogs(logs: SimLog[], owner: string): SimApproval[] 
   for (const log of logs) {
     const topic0 = log.topics?.[0]?.toLowerCase();
     if (topic0 !== APPROVAL && topic0 !== APPROVAL_FOR_ALL) continue;
+    if (topic0 === APPROVAL && log.topics.length === 4) {
+      if (addrFromTopic(log.topics[1]) !== me || addrFromTopic(log.topics[2]) === ZERO) continue;
+      try {
+        const token = getAddress(log.address);
+        const spender = getAddress(addrFromTopic(log.topics[2]));
+        const tokenId = BigInt(log.topics[3]).toString();
+        found.set(`nft:${tokenId}:${token}:${spender}`, { kind: 'nft', token, spender, amount: null, tokenId });
+      } catch { /* malformed */ }
+      continue;
+    }
     if (log.topics.length !== 3) continue;
     if (addrFromTopic(log.topics[1] ?? '') !== me) continue;
     let word: bigint;
@@ -216,23 +287,42 @@ export async function simulateTx(
   if (tx.data) call.data = tx.data;
   if (hexValue && hexValue !== '0x0' && hexValue !== '0x') call.value = hexValue;
 
+  // Run it under the fees and block values it would really meet, so a contract
+  // cannot tell this from the real thing by reading zeros (see simConditions).
+  const request = (args: { method: string; params: unknown[] }): Promise<any> => (c as any).request(args);
+  let block: Record<string, string>;
+  try {
+    const conditions = await simConditions(request, chainId);
+    block = conditions.block as Record<string, string>;
+    for (const [k, v] of Object.entries(conditions.fees)) call[k] = `0x${v.toString(16)}`;
+  } catch {
+    return null;
+  }
+  try {
+    const gas = BigInt(await request({ method: 'eth_estimateGas', params: [call] }));
+    // without a limit the node assumes a whole block of gas at that price, and
+    // almost no wallet could pay for it; this is the limit that gets signed
+    call.gas = `0x${((gas * 12n) / 10n).toString(16)}`;
+  } catch (e) {
+    return refused(e);
+  }
+
   let res: any;
   try {
     res = await (c as any).request({
       method: 'eth_simulateV1',
       params: [
         {
-          blockStateCalls: [{ calls: [call] }],
+          blockStateCalls: [{ blockOverrides: block, calls: [call] }],
           traceTransfers: true,
-          // the point is what it DOES, not whether this wallet could pay for
-          // it right now — gas is priced separately by previewDappTx
+          // no nonce or signature is supplied, so the node must not ask for one
           validation: false,
         },
         'latest',
       ],
     });
-  } catch {
-    return null; // method absent, or the node refused: caller keeps the old preview
+  } catch (e) {
+    return refused(e); // null when the method is absent: the caller keeps the old preview
   }
 
   const first = res?.[0]?.calls?.[0];
@@ -251,8 +341,15 @@ export async function simulateTx(
   const known = new Map(
     (TOKENS[chainId] ?? []).map((t) => [t.address.toLowerCase(), t]),
   );
-  const unknown = [...netted.keys()].filter(
-    (a) => a !== NATIVE_SENTINEL && !known.has(a),
+  const collections = new Map(
+    (COLLECTIONS[chainId] ?? []).map((t) => [t.address.toLowerCase(), t]),
+  );
+  const nativeSymbol = CHAINS[chainId]?.nativeSymbol ?? 'ETH';
+  const listed = new Set(
+    [nativeSymbol, ...[...known.values(), ...collections.values()].map((t) => t.symbol)].map(plainSymbol),
+  );
+  const unknown = [...new Set([...netted.keys()].map(contractOf))].filter(
+    (a) => a !== NATIVE_SENTINEL && !known.has(a) && !collections.has(a),
   );
   const fetched = new Map<string, { symbol: string; name: string; decimals: number }>();
   if (unknown.length) {
@@ -282,40 +379,43 @@ export async function simulateTx(
 
   const build = (net: Map<string, NetSlot>): AssetMove[] => {
     const moves: AssetMove[] = [];
-    for (const [address, slot] of net) {
-      if (slot.raw === 0n && !slot.erc721) continue; // in and out cancelled exactly
+    for (const [key, slot] of net) {
+      const address = contractOf(key);
       if (address === NATIVE_SENTINEL) {
+        if (slot.raw === 0n) continue; // in and out cancelled exactly
         moves.push({
-          kind: 'native', address: null, symbol: 'ETH', name: 'Ether', decimals: 18,
-          raw: slot.raw, amount: formatUnits(abs(slot.raw), 18), tokenIds: [],
+          kind: 'native', address: null, symbol: nativeSymbol, name: nativeSymbol, decimals: 18,
+          raw: slot.raw, amount: formatUnits(abs(slot.raw), 18), tokenIds: [], verified: true,
         });
         continue;
       }
+      const listing = known.get(address) ?? collections.get(address);
       const meta = known.get(address) ?? fetched.get(address);
-      const ids = [...slot.ids.entries()].filter(([, n]) => n !== 0n).map(([id]) => id);
-      if (slot.erc721) {
-        if (!ids.length) continue;
-        moves.push({
-          kind: 'erc721',
-          address: getAddress(address),
-          symbol: meta?.symbol ?? '???',
-          name: meta?.name ?? meta?.symbol ?? '???',
-          decimals: 0,
-          raw: slot.raw,
-          amount: String(ids.length),
-          tokenIds: ids,
-        });
+      const symbol = listing?.symbol ?? meta?.symbol ?? '???';
+      const identity = {
+        address: getAddress(address), symbol, name: listing?.name ?? meta?.name ?? symbol,
+        verified: Boolean(listing),
+        ...(!listing && listed.has(plainSymbol(symbol)) ? { lookalike: true } : {}),
+      };
+      if (slot.erc721 || slot.erc1155) {
+        // One id can leave while another arrives. They are two rows: a netted
+        // count of zero used to draw both as arriving.
+        for (const sign of [-1n, 1n]) {
+          const ids = [...slot.ids.entries()].filter(([, n]) => n * sign > 0n);
+          if (!ids.length) continue;
+          const total = ids.reduce((sum, [, n]) => sum + abs(n), 0n);
+          moves.push({
+            kind: slot.erc1155 ? 'erc1155' : 'erc721', ...identity, decimals: 0,
+            raw: sign * total, amount: total.toString(), tokenIds: ids.map(([id]) => id),
+            ...(slot.erc1155 ? { quantities: ids.map(([, n]) => abs(n).toString()) } : {}),
+          });
+        }
         continue;
       }
+      if (slot.raw === 0n) continue; // in and out cancelled exactly
       moves.push({
-        kind: 'erc20',
-        address: getAddress(address),
-        symbol: meta?.symbol ?? '???',
-        name: meta?.name ?? meta?.symbol ?? '???',
-        decimals: meta?.decimals ?? 18,
-        raw: slot.raw,
-        amount: formatUnits(abs(slot.raw), meta?.decimals ?? 18),
-        tokenIds: [],
+        kind: 'erc20', ...identity, decimals: meta?.decimals ?? 18,
+        raw: slot.raw, amount: formatUnits(abs(slot.raw), meta?.decimals ?? 18), tokenIds: [],
       });
     }
     // what leaves first, then what arrives: the order people read a trade in
@@ -374,6 +474,35 @@ export function mergeTrackedTokens(
     merged.push({ address, symbol, name, decimals });
   }
   return merged;
+}
+
+/** the contract part of a netTransfers key */
+const contractOf = (key: string): string => key.split('#')[0];
+
+/** a symbol reduced to what an eye compares: "U S D C" and "usdc." are USDC */
+const plainSymbol = (s: string): string => s.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '').toUpperCase();
+
+/** the node ran the call and the chain said no, as opposed to the node failing */
+function isRefusal(e: unknown): boolean {
+  if (isChainVerdict(e)) return true;
+  if (isHttpFailure(e)) return false;
+  for (let cur = e as { code?: number; message?: string; cause?: unknown } | undefined, i = 0; cur && i < 8; i++) {
+    if (cur.code === 3 || /execution reverted|insufficient funds/i.test(cur.message ?? '')) return true;
+    cur = cur.cause as typeof cur;
+  }
+  return false;
+}
+
+/** a failed simulation when the chain said no, null when the node did not answer */
+function refused(e: unknown): SimResult | null {
+  if (!isRefusal(e)) return null;
+  const { message = '', details } = e as { message?: string; details?: string };
+  const text = `${message} ${details ?? ''}`;
+  return {
+    ok: false, gasUsed: 0n, moves: [], approvals: [],
+    reverted: /insufficient funds|exceeds the balance|gas required exceeds|OutOfFunds/i.test(text)
+      ? CANNOT_PAY_TEXT : (details || message.split('\n')[0]).slice(0, 140),
+  };
 }
 
 const abs = (n: bigint): bigint => (n < 0n ? -n : n);

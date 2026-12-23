@@ -33,7 +33,7 @@
   },
   {
     "path": "RELEASE-NOTES.md",
-    "sha256": "4c41a0dd28b138fc94567f40af9088a320c2a3959facde5941fdd322e2fdd218"
+    "sha256": "dd8c7056d14ef1edd1907142d7a7f2e9eb4e825f421169e12f1ab3f1ee876722"
   },
   {
     "path": "SECURITY.md",
@@ -397,7 +397,7 @@
   },
   {
     "path": "apps/wallet/src/screens/approve.tsx",
-    "sha256": "1b66895df131877d99c3b5ea19983226c42b70e627f9e7f87e93ad86a2a42c00"
+    "sha256": "a321e4ddb5807c64c0a369d356346d71ff9a1740b74bab886c5691de47cdae3c"
   },
   {
     "path": "apps/wallet/src/screens/asset.tsx",
@@ -473,7 +473,7 @@
   },
   {
     "path": "apps/wallet/src/state.ts",
-    "sha256": "8060933c6645d800eaa4e347df948d18286f4856e2d23c98b322ad74aa55b626"
+    "sha256": "8ca34b7ebf37147dabefef43ee8cce5948429ee8cf6325961c01cda48f8c52b1"
   },
   {
     "path": "apps/wallet/src/storage.ts",
@@ -481,7 +481,7 @@
   },
   {
     "path": "apps/wallet/src/style.css",
-    "sha256": "3d121987386d77cff82bef1aa61c1f5cb2ce6db6d65d38791ba44c215ece97f6"
+    "sha256": "41a94e7b5e548dc669f6b12387fa7949ed5a204db70ac89d9bfa946387c19f83"
   },
   {
     "path": "apps/wallet/src/swaptrack.ts",
@@ -565,7 +565,7 @@
   },
   {
     "path": "design/ENGINEERING_NOTES.md",
-    "sha256": "9b368f5e50fdae12945b6f4af18c02ac6660dd1b84c46adcf513c5c0760183f5"
+    "sha256": "c70a07323faed7d8b1ce7251b71a04de19c3786a98385048c06ec63ac22aa01c"
   },
   {
     "path": "design/HEADER_FIX-2026-09-06.md",
@@ -585,67 +585,67 @@
   },
   {
     "path": "design/app-shots/01-welcome.png",
-    "sha256": "74633e07b96c9f454f396a98f384dfd7fb43eee324be71dd8cfe03f5cb6f81ee"
+    "sha256": "0ea9a24bc288c4ba926ac284563e3b08fa88570e66e94367bf3226327f0b8362"
   },
   {
     "path": "design/app-shots/02-seed.png",
-    "sha256": "c0d5f6fc2aea515d5ed428d5980d953d99e19b5b2f03b8aec3e14e962bb92dab"
+    "sha256": "d251ea624c941a8dc99c6412e4932d26fa4caa196eac4480caed667500475f47"
   },
   {
     "path": "design/app-shots/03-home.png",
-    "sha256": "f0d604f6d49065d28d932980b50e16a1b9be900d59a2491c437ed8db652a12e2"
+    "sha256": "350890277fbd1f4a87abbc1b88acf9922c70971f7b1292ec389b230b725700f5"
   },
   {
     "path": "design/app-shots/04-send-sim.png",
-    "sha256": "1e4e2e00d441721c5b1d4f14e70d3f69c824230492a414f19292f111105ff816"
+    "sha256": "8c617f53c5c4020c0361f9338cf5fc8db82e2d48e10587b02592042af7e0d063"
   },
   {
     "path": "design/app-shots/05-privacy.png",
-    "sha256": "8aa7ec9d0d6727879f2f28bfd0ac74400f0901c968b80760fbb288d226b11e64"
+    "sha256": "98b670a06fceb9ce5bc9ddb6b2a82a2e9b3d1c215e489e227563f89af9e14684"
   },
   {
     "path": "design/app-shots/05a-home-180.png",
-    "sha256": "1db9065d301d141a2942e1b6661ba9b6502b0965fe7af31dc6064feff6eb825a"
+    "sha256": "09d87e2d9f79060460d37773aa1b0113576bf84c80d75dea0b821351b5d1e68f"
   },
   {
     "path": "design/app-shots/05b-settings-index.png",
-    "sha256": "a1bdec4b590b1162f576bc3b06a40efbb3bf3502fe13692a609fc6f55efc03c8"
+    "sha256": "9818a9b8a4d83a2e0af60a09aa0eadf6518ea35d0f6bfc635078ea7064c125f4"
   },
   {
     "path": "design/app-shots/05c-settings-security.png",
-    "sha256": "eadacd522daa1b77d24a9c9998d961d505eef5b80b86714f2a87ae942d4b9425"
+    "sha256": "5e1293966c3e7bf5feded5f47d70849058cceb982229007b3c29dbebef0981e4"
   },
   {
     "path": "design/app-shots/05d-settings-privacy.png",
-    "sha256": "c7066fe33a75349941c55ee8d0f97350b7345c0fcb13945b4fc5523815df9b45"
+    "sha256": "42f7364ea88477789fc0412e06923ab41e68c7dd6def35946e862081284a90a9"
   },
   {
     "path": "design/app-shots/06-swap.png",
-    "sha256": "3f84da92601a55567a036d14699f4c3440b4b3bdd6090afb59dd9ce74aa55aca"
+    "sha256": "dbc13421d7a5623e1982af4ab4c411cb35b30535ea6c4fbc9ce2192022b519d9"
   },
   {
     "path": "design/app-shots/06b-tokenpick.png",
-    "sha256": "4fbc6c36ea78586ad24227d3c4149a40f9556f36403f5282114567a24b9a3d55"
+    "sha256": "e16681b85006a56b32005a4c8cdca498e91a37f40aa5b018322a0a6ccfc339ac"
   },
   {
     "path": "design/app-shots/08-receive-qr.png",
-    "sha256": "f1458f109c872c5036dcd47e5f763d3483cd1782a4872d7cbee2ffac982410f5"
+    "sha256": "3776dec055a3654f821639eed9411eaff4e7523dd81d9f2faa20d0dba3b07861"
   },
   {
     "path": "design/app-shots/11-ext-typed-data.png",
-    "sha256": "4c34900e59648eec89cb634c584fb4167fad5f7ae8840e0cade282e399b4ca2b"
+    "sha256": "afc6c057a0357dec0f1cc5da2e695a1074353f650c3038ca72720c0c129f17f7"
   },
   {
     "path": "design/app-shots/12-ext-allowance-rewrite.png",
-    "sha256": "c21c9bd09c1da2f97a7740106e8b40f3f68700fe70c6306283980e3a52e3ec74"
+    "sha256": "73911538a4482a98d542a52a1b090b4189155bb372d584aea0d1840be529bea3"
   },
   {
     "path": "design/app-shots/13-wallets.png",
-    "sha256": "8511076602a3d8296cfa72df4ba09859e0a1cc2207a204165b790d6876878c95"
+    "sha256": "12b70b25c162e641e3a93f8e77dc7c4922c348cbb958f97a16c89b9b8a4df2ea"
   },
   {
     "path": "design/app-shots/14-ext-privacy.png",
-    "sha256": "c1a44b51ae951a555f6dabcdab909f1376adee6cd37ecf52eb57a5b24a27c19d"
+    "sha256": "272adab6359031ef548f4898a24bf33d808ca1e8e595d341fb4026ca28ea2036"
   },
   {
     "path": "design/app-shots/addressbook-firefox-send.png",
@@ -653,87 +653,87 @@
   },
   {
     "path": "design/app-shots/addressbook-long-label.png",
-    "sha256": "7fdc48b587c59df805f8954bd8e0f4701b32573970fb1d196f72212609c801d3"
+    "sha256": "e5391cefd8f79fb99cdabda695f8ed2b13163a50479fcaca5ed447f9d2f4deee"
   },
   {
     "path": "design/app-shots/addressbook-send.png",
-    "sha256": "c95608ae534eb0f34e9877958e4b5630fd8b8df7a42d6acc49f473b93379d9ae"
+    "sha256": "437af34d2e5ea4e69229f11b11a175641c1e528b461ae3176a1f9ceb275e1938"
   },
   {
     "path": "design/app-shots/addressbook-settings.png",
-    "sha256": "8ea58c7a83494d3135aba3c1e03f9a6f347b0bf4bab0aeab60622579bb3d5dfd"
+    "sha256": "a4696c046644376eb1182cc81695335156d1a7cfbec4dc3c01bc5f3d66783e1d"
   },
   {
     "path": "design/app-shots/header-wallet-chrome-docked.png",
-    "sha256": "0975ff5e27c5c2cdb9f59cf60de73aef3f1b8d359e18edc149480c8995499b45"
+    "sha256": "199c739be9149accd2eea58a7dbf864f4c43bd0d54965f310ffb3df06c031e92"
   },
   {
     "path": "design/app-shots/header-wallet-chrome-popup.png",
-    "sha256": "31c7b5c4c38d710d2bc33e2fb59fad180c2c829dce5c8a094f2c2b55b3dad03c"
+    "sha256": "a885c562edbc2ec12d41986735f362e80ab6dc9b9961179f7a3c3d1e06e70ced"
   },
   {
     "path": "design/app-shots/header-wallet-firefox-docked.png",
-    "sha256": "cca1ba064c2db3c30036702a1064f57403327a32806e609924a3df78fc0a8a95"
+    "sha256": "07bb671eda9d81d48c2c41e862c05bb26b2ed4d187eb138f170d43e15a53cc25"
   },
   {
     "path": "design/app-shots/header-wallet-firefox-popup.png",
-    "sha256": "551054ddd65778fcd73c8101454365571082dcf4ee9bbf784509fba81a35f36e"
+    "sha256": "82c960b9189007d130d66c7d49c72bdbf43db6032eef54afcc3663c917c5e011"
   },
   {
     "path": "design/app-shots/header-wallet-pwa-docked.png",
-    "sha256": "861368ca3baebcc5925b039d4b7a89d0c0a21630d82ff7b42f86f82425a73784"
+    "sha256": "7d5281f4f76ddb1f1f660b1e407ab3232bb7b4f829305964c8f5b8df75c69a7a"
   },
   {
     "path": "design/app-shots/header-wallet-pwa-popup.png",
-    "sha256": "34e0bec856eb3685aebae17f1da2013989bdf0b5eb8b65fca76855154efb9669"
+    "sha256": "e70bc4818d7dcc9c1cb0999eb65d0b3878f70c9b2f7e70f4c5babe7786187408"
   },
   {
     "path": "design/app-shots/portfolio-firefox-docked900.png",
-    "sha256": "36b13ed2a0aff6046d7f5cd69e6e04195de67436536ea41809a713d6b1bf165b"
+    "sha256": "c32f1c00710f1a7083f87e4b803e7ee11a156e8eaad8de90d903837cb63626fe"
   },
   {
     "path": "design/app-shots/portfolio-firefox-filters.png",
-    "sha256": "8407e1ee0756b55c302f12f1ffac45a1fc1afb0fe9f60e9f9da332345d839581"
+    "sha256": "6122f3038f70feb7f5ba8ec07af0f7c1997c67347a23a5ef71e47a235f5d646d"
   },
   {
     "path": "design/app-shots/portfolio-firefox-popup-eth.png",
-    "sha256": "7a09b83711e96724831c3c3ace1489148d769f72447f1eb4dc4f7b273d4da11b"
+    "sha256": "a20d645653df2df52ba491cd4bed29e8b05b8edd3147e981f12031ac1258425c"
   },
   {
     "path": "design/app-shots/portfolio-firefox-popup-usd.png",
-    "sha256": "85c2e4bde3c8ebcdebb29de0a7691727c9dbd9f5b493e31ceaa710ac852642b0"
+    "sha256": "ef9563e524f9db18b79cd075c59280e937f937d49809ca1d184831a7ca33ad5e"
   },
   {
     "path": "design/app-shots/portfolio-pwa-180.png",
-    "sha256": "c614139debd1d64bd87dca4faee5208db232ddbc33eaa39bb0a6f53e2113a28c"
+    "sha256": "7f8dcc431f0edf289e5871725894925c3c42b1cf82b60c536b89e9824d5556df"
   },
   {
     "path": "design/app-shots/portfolio-pwa-default.png",
-    "sha256": "f77a6373e9b12945ee67a6ca4a100e048267cc5eb45738a5bc32a2cc769f4dbe"
+    "sha256": "a32c5992fa9f51b93b7199dbb25d4e57903fab91124d6ed73f6d64db37391c2a"
   },
   {
     "path": "design/app-shots/portfolio-pwa-docked.png",
-    "sha256": "4019ff59efc4e9fab2c2d8f2f81587a4f66875a0bf07709f4d4569e76ef895a1"
+    "sha256": "d653b880498b96284d258e5f27a240114794009edca37347eebdbbf8577e7f12"
   },
   {
     "path": "design/app-shots/portfolio-pwa-eth.png",
-    "sha256": "22142668a43617855b7310e4a2fb10ed4afd2c78ff5274133c2e08df00358fa3"
+    "sha256": "11dc0d5ac56b0c80d1a029dec6d623b2c8b742d615712c3ef089ca5cc26a06a1"
   },
   {
     "path": "design/app-shots/portfolio-pwa-filters.png",
-    "sha256": "6cb5bfbeb932979cc442b8c804faf8a28c7165625e1b9a02ae6eebdf85c8bbe6"
+    "sha256": "9cd6801a5d3a5ae5043bd795cc79b1e2fe52d8a068eec15770e595d69f0d1430"
   },
   {
     "path": "design/app-shots/portfolio-pwa-usd.png",
-    "sha256": "6f9423226fbc2598219fb1b3bed49c74c858b2ebcee82a653ecb164fb85b46e0"
+    "sha256": "a32c5992fa9f51b93b7199dbb25d4e57903fab91124d6ed73f6d64db37391c2a"
   },
   {
     "path": "design/app-shots/sitebar-connected-wallet-chrome.png",
-    "sha256": "de9b661545618deb70ca5f33347190ed64eeb9638052f054fba2f6a6d55d3ecb"
+    "sha256": "4a120ed06b487532938e14c1ccd4e731b06e214da7497bca293521b9deec89f3"
   },
   {
     "path": "design/app-shots/sitebar-connected-wallet-firefox.png",
-    "sha256": "695d8d494be3a85f5b4d5eed28cab1a6291fcab0e48ff381083fb90725d46fa1"
+    "sha256": "073e79ebd2cf93c8043bd78055a21556a2e294e28a3bd0127545d6880b52b3ec"
   },
   {
     "path": "design/banner.png",
@@ -768,24 +768,24 @@
     "sha256": "aebe5049ad530c04b76bf4b0128723c276aba8a77d69bd0cb475a06040b742ec"
   },
   {
-    "path": "docs/assets/ccip-C6XXO-j6.js",
-    "sha256": "e88b98c87f38639ec91176d21fa3c0f7495e43510492a9c8b3b5aa04d2b68550"
+    "path": "docs/assets/ccip-BMqoPy8L.js",
+    "sha256": "4fbc5ce4f1238144daf544bfb18b1c7b3ae169101cc77f586fdbcd7a3bfb0b64"
   },
   {
-    "path": "docs/assets/index-DupRPUiG.js",
-    "sha256": "fd48106661206efcc0acd515c0091692c1f0a732c9720c4a5d94c12431978042"
+    "path": "docs/assets/index-BKPcgQVO.js",
+    "sha256": "1c61caf9dc35b9a036b1d637914fbff8568202e14d418c39b2764ad8ec6ed14b"
   },
   {
-    "path": "docs/assets/index-kAMxvLLk.css",
-    "sha256": "89d909e189e03a87738f7378eeee6b1dc145900c29ea263c381a56398cd61d1f"
+    "path": "docs/assets/index-DLhpidU5.css",
+    "sha256": "ca58321219f6cb62a2d06d12995effa32d127a3608244c540ba7ac94c30b413e"
   },
   {
-    "path": "docs/assets/web-CT6LJ357.js",
-    "sha256": "8bc57763745238585747aaf2b6274f289c8cc95b5ef7ae2d623e5ebc8fcd48e6"
+    "path": "docs/assets/web-CHiDY58R.js",
+    "sha256": "32bfa9d07d05759831c53d0ebaf678467fa558856fbc27e72d8795f3cb219eb5"
   },
   {
-    "path": "docs/assets/web-DmkVBoyA.js",
-    "sha256": "5cf0a08e86d121497b337ef1ed50244647f2ca564cd0fcd29b3b9204b941bca0"
+    "path": "docs/assets/web-CXrnVPQL.js",
+    "sha256": "29af0b7f4a84b0e2fc06040636f5cd5bc54f3ec87d1589b2dc7b3fc5a9e6cd36"
   },
   {
     "path": "docs/demo/icons/icon-192.png",
@@ -797,7 +797,7 @@
   },
   {
     "path": "docs/demo/index.html",
-    "sha256": "1c48fb79f69c9257a22f049841d527045784eb40e0dcd33453ce7fa70fc66a1d"
+    "sha256": "b58001e4d70ca2351ea3a9649ddd7f553ac45b84fcfcb86d352363dd0224759f"
   },
   {
     "path": "docs/demo/manifest.webmanifest",
@@ -817,7 +817,7 @@
   },
   {
     "path": "docs/index.html",
-    "sha256": "b7ee4cf0401fbd6fefb68cf33f12851da1d6470413c79706fb891ebbd390aa17"
+    "sha256": "ec3101bb4c92a94ab18a75a84a59c81624c8cffbc71f87de02ff00fdfc6c59ed"
   },
   {
     "path": "docs/manifest.webmanifest",
@@ -825,7 +825,7 @@
   },
   {
     "path": "docs/sw.js",
-    "sha256": "d4466d7cac2fb5d67ced16e07bcbf91dbf6b9032281699ab39ae4564e7cbb338"
+    "sha256": "3a9b24587d81ca1ff616706ba512ef2e461de7c50dd99787e95f550796ddd605"
   },
   {
     "path": "package-lock.json",
@@ -845,7 +845,7 @@
   },
   {
     "path": "packages/core/src/allowance.ts",
-    "sha256": "87b0a07c54cbd7e6b20f2b1330cd89ad3fa11bff215196f12e603cf58d428607"
+    "sha256": "9d53d1ddca51fc3af8bbd21a6ae777822201f569787393e89f85aa14b2d326fc"
   },
   {
     "path": "packages/core/src/amounts.ts",
@@ -853,7 +853,7 @@
   },
   {
     "path": "packages/core/src/chain.ts",
-    "sha256": "a4b509f69fc1c826004730f82efa5ca9eb6e3a02e0d842da8f23b13569b78565"
+    "sha256": "f55eee7d6124c4e17744d32714c4c6db3b9e7e430d314ac0982349d323ac82e4"
   },
   {
     "path": "packages/core/src/chains.ts",
@@ -869,7 +869,7 @@
   },
   {
     "path": "packages/core/src/index.ts",
-    "sha256": "f41354540b6cb2d5d2f6c8657aa9f190b9a8b759714a3ca4060fe9acf71d206d"
+    "sha256": "4da9d1ece2c02fab93ba3e7b095e784e9d69e2e5b0f0f2ed536061cbe2670363"
   },
   {
     "path": "packages/core/src/indexer.ts",
@@ -886,6 +886,10 @@
   {
     "path": "packages/core/src/nfts.ts",
     "sha256": "8ba3f017bf4ddc332a2d88e8ca83153057ac7a4b44a0f32f7ffda9376c9c32ed"
+  },
+  {
+    "path": "packages/core/src/notices.ts",
+    "sha256": "3ea88bea7a5a512d8c9c46d220ffb86d7a984125ac6169636474245fb202e567"
   },
   {
     "path": "packages/core/src/pons.ts",
@@ -913,7 +917,7 @@
   },
   {
     "path": "packages/core/src/request.ts",
-    "sha256": "0651bf7e1c7751dc7fbf284293c08ffda199fc549064e78d1030fb1cb8d4d429"
+    "sha256": "5595687980259e2190fdb53d60f3bf4d8e16b51fbbe33f8b1bdfb6951aaf4b1e"
   },
   {
     "path": "packages/core/src/router.ts",
@@ -925,7 +929,7 @@
   },
   {
     "path": "packages/core/src/simulate.ts",
-    "sha256": "a8c8fb3cde1e2bf98ba2a9802dde4c1aa0a0bc07a2067da10c26429575b82418"
+    "sha256": "127335a49e8bc0a0c553a12c67383b64cc7f5a0383b3af2cf7f3519d9237f76e"
   },
   {
     "path": "packages/core/src/stealth.ts",
@@ -969,7 +973,7 @@
   },
   {
     "path": "packages/core/test/core.test.ts",
-    "sha256": "bfc8252017b863927deabd2d6bd6bbe2d9591efff0f79b4a2ee75b8c2c4479bb"
+    "sha256": "d81e27af7d404f871202e00b2a7da402230e1ba23f841b136601971330b26dd8"
   },
   {
     "path": "packages/core/test/fees.test.ts",
@@ -977,7 +981,7 @@
   },
   {
     "path": "packages/core/test/grants.test.ts",
-    "sha256": "2ef2a791a65eb69dca4d3c97531cf1e1421350334c7f9bbef5f424a417bfd2f6"
+    "sha256": "bb37bbdd5c62d973898c82c1500b25efcfe583cf84825eb1173c2d89de34cfd5"
   },
   {
     "path": "packages/core/test/legacy.test.ts",
@@ -1005,7 +1009,7 @@
   },
   {
     "path": "packages/core/test/preview.test.ts",
-    "sha256": "a0febb0a55d4a16cbd3b595ef3bf37671884cfe170b9ae250038401ce3584f59"
+    "sha256": "6a1f3fb32375f82a8aab6d4774a7d603fb545aa7aa188edebf5103cb4280c405"
   },
   {
     "path": "packages/core/test/probe.test.ts",
@@ -1013,11 +1017,11 @@
   },
   {
     "path": "packages/core/test/quantities.test.ts",
-    "sha256": "892b16f84b3d76decc44589dd8f983d3e814b8db8b800089c39af102488a7c8e"
+    "sha256": "a764bd3a9585bb67980d5c4d40c7d57be127a658bb4bb25b0e3d991bcca5cc08"
   },
   {
     "path": "packages/core/test/request.test.ts",
-    "sha256": "4cd3cfb935b7cbf1caeb79b7ab6a5d5682006cd1178c0bc400338fac80f9b278"
+    "sha256": "d52b27540dc14dd11e29da3bfe492421f241dd9fd40f68d873c9f20efa996b18"
   },
   {
     "path": "packages/core/test/sent.test.ts",
@@ -1025,7 +1029,7 @@
   },
   {
     "path": "packages/core/test/simulate-approvals.test.ts",
-    "sha256": "78a9588d6a76d658299ce21d012aa950b3069e44241c0907b03b967cb4f5cdfb"
+    "sha256": "110727b05c80fca3a65eb2d6b7ba3d35831c8b4405670700ee0a834402b34079"
   },
   {
     "path": "research/KYBERSWAP_INTEGRATION.md",
@@ -1141,7 +1145,7 @@
   },
   {
     "path": "scripts/e2e/allowance.e2e.cjs",
-    "sha256": "04c585305aafd35e9b668bfdf393dd9772fd31e07264d4407d976c7800d77f34"
+    "sha256": "ffd317c3a3c7b8d2038d1933e1a30ab6d72fef53e69766bd0c1fe17783cdd56f"
   },
   {
     "path": "scripts/e2e/amounts.e2e.mjs",

@@ -1245,11 +1245,15 @@ export async function simulateMoves(
   tx: Parameters<typeof simulateTx>[3],
   requestChainId = chainId.value,
 ): Promise<Awaited<ReturnType<typeof simulateTx>>> {
+  // A node behind the others can revert what the rest would run, so a revert
+  // is only the answer once nobody in the pool disagrees.
+  let reverted: Awaited<ReturnType<typeof simulateTx>> = null;
   for (const ep of endpointsForChain(requestChainId)) {
     const r = await simulateTx(ep, requestChainId, owner, tx).catch(() => null);
-    if (r) return r;
+    if (r?.ok) return r;
+    reverted ??= r;
   }
-  return null;
+  return reverted;
 }
 
 

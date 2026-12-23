@@ -2747,6 +2747,12 @@ test('swap tracking: unknown ERC-20 metadata keeps its onchain name and decimals
             };
           }),
         });
+      } else if (rpc.method === 'eth_getBlockByNumber') {
+        result = { number: '0x1', baseFeePerGas: '0x64', transactions: [] };
+      } else if (rpc.method === 'eth_maxPriorityFeePerGas') {
+        result = '0x1';
+      } else if (rpc.method === 'eth_estimateGas') {
+        result = '0x5208';
       } else {
         throw new Error(`unexpected RPC method ${rpc.method}`);
       }

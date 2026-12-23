@@ -125,6 +125,11 @@ export function canonicalizePersonalSign(message: unknown): string {
  *     the domain makes the window show a verifyingContract that is not in the
  *     digest. The declared type is otherwise left alone, because rewriting it
  *     changes the digest the site expects and the signature is rejected.
+ *
+ * The MESSAGE gets the same treatment (see canonicalStruct): it is rebuilt from
+ * the fields its types declare, because the digest covers those and nothing
+ * else. A site could otherwise add `details: { amount: 0 }` to an unlimited
+ * Permit: the signer ignored it and the window's warning was read from it.
  */
 const DOMAIN_FIELDS = new Set(['name', 'version', 'chainId', 'verifyingContract', 'salt']);
 
@@ -134,6 +139,100 @@ function domainChainId(c: unknown): bigint {
     if (typeof c === 'string' && /^(0[xX][0-9a-fA-F]+|[0-9]+)$/.test(c)) return BigInt(c);
   } catch { /* fall through */ }
   throw new InvalidRequest('the typed data domain has an unreadable chainId. refused.');
+}
+
+interface TypedField { name: string; type: string }
+
+const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+
+/** names Solidity already uses; a struct with one would be read two ways */
+const RESERVED_TYPE = /^(address|bool|string|function|bytes\d*|u?int\d*)$/;
+/** characters that have a meaning in the encoded type string */
+const TYPE_SYNTAX = /[\s,()[\]]/;
+const NAME_SYNTAX = /[,()[\]]/;
+const MAX_TYPED_DEPTH = 32;
+
+/** The `types` section, checked: plain names, no duplicates, nothing reserved. */
+function canonicalTypes(raw: unknown): Record<string, TypedField[]> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new InvalidRequest('the typed data has no types. refused.');
+  }
+  const out: Record<string, TypedField[]> = {};
+  for (const [name, fields] of Object.entries(raw)) {
+    if (!name || name === '__proto__' || TYPE_SYNTAX.test(name) || RESERVED_TYPE.test(name)) {
+      throw new InvalidRequest(`the typed data has an unusable type name ${JSON.stringify(name)}. refused.`);
+    }
+    if (!Array.isArray(fields)) throw new InvalidRequest(`the typed data type ${name} is not a list of fields. refused.`);
+    const seen = new Set<string>();
+    out[name] = fields.map((f) => {
+      const field = f as { name?: unknown; type?: unknown } | null;
+      if (typeof field?.name !== 'string' || typeof field.type !== 'string' || !field.name
+        || field.name === '__proto__' || NAME_SYNTAX.test(field.name) || seen.has(field.name)) {
+        throw new InvalidRequest(`the typed data type ${name} has an unreadable field. refused.`);
+      }
+      seen.add(field.name);
+      return { name: field.name, type: field.type };
+    });
+  }
+  return out;
+}
+
+/** One value, read exactly as its declared type says, or refused. */
+function canonicalValue(
+  types: Record<string, TypedField[]>, type: string, v: unknown, path: string, depth: number,
+): unknown {
+  if (depth > MAX_TYPED_DEPTH) throw new InvalidRequest('the typed data is nested too deeply. refused.');
+  const bad = (): never => {
+    throw new InvalidRequest(`the typed data field ${path} is not a valid ${type}. refused.`);
+  };
+  const array = /^(.+)\[(\d*)\]$/.exec(type);
+  if (array) {
+    if (!Array.isArray(v) || (array[2] !== '' && v.length !== Number(array[2]))) return bad();
+    return v.map((item, i) => canonicalValue(types, array[1], item, `${path}[${i}]`, depth + 1));
+  }
+  if (type === 'string') return typeof v === 'string' ? v : bad();
+  if (type === 'bool') return typeof v === 'boolean' ? v : bad();
+  if (type === 'address') return typeof v === 'string' && ADDRESS.test(v) ? v : bad();
+  if (type === 'bytes') return typeof v === 'string' && /^0x(?:[0-9a-fA-F]{2})*$/.test(v) ? v : bad();
+  const fixed = /^bytes([1-9]|[12]\d|3[0-2])$/.exec(type);
+  if (fixed) {
+    return typeof v === 'string' && /^0x[0-9a-fA-F]*$/.test(v) && v.length === 2 + Number(fixed[1]) * 2 ? v : bad();
+  }
+  const integer = /^(u?)int(\d+)$/.exec(type);
+  if (integer) {
+    const bits = Number(integer[2]);
+    if (bits < 8 || bits > 256 || bits % 8 !== 0) return bad();
+    if (typeof v === 'number' ? !Number.isInteger(v)
+      : !(typeof v === 'string' && /^(-?\d+|0x[0-9a-fA-F]+)$/.test(v))) return bad();
+    const n = BigInt(v as string | number);
+    const [min, max] = integer[1]
+      ? [0n, (1n << BigInt(bits)) - 1n]
+      : [-(1n << BigInt(bits - 1)), (1n << BigInt(bits - 1)) - 1n];
+    // one spelling: what the window prints is the number that is signed
+    return n < min || n > max ? bad() : n.toString();
+  }
+  if (own(types, type)) return canonicalStruct(types, type, v, path, depth + 1);
+  throw new InvalidRequest(`the typed data field ${path} has an unknown type ${JSON.stringify(type)}. refused.`);
+}
+
+/**
+ * A struct rebuilt from its DECLARED fields. Undeclared ones are dropped: the
+ * digest does not cover them, so the signature is the same without them, and
+ * nothing may be shown (or read by a warning) that is not signed.
+ */
+function canonicalStruct(
+  types: Record<string, TypedField[]>, type: string, v: unknown, path: string, depth: number,
+): Record<string, unknown> {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) {
+    throw new InvalidRequest(`the typed data ${path} is not an object. refused.`);
+  }
+  const out: Record<string, unknown> = {};
+  for (const field of types[type]) {
+    const at = path === 'message' ? field.name : `${path}.${field.name}`;
+    if (!own(v, field.name)) throw new InvalidRequest(`the typed data field ${at} is missing. refused.`);
+    out[field.name] = canonicalValue(types, field.type, (v as Record<string, unknown>)[field.name], at, depth);
+  }
+  return out;
 }
 
 export function canonicalizeTypedData(raw: unknown, requestChainId: number): string {
@@ -146,7 +245,7 @@ export function canonicalizeTypedData(raw: unknown, requestChainId: number): str
   if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new InvalidRequest('the typed data is not an object. refused.');
   }
-  const d = doc as { domain?: unknown; types?: Record<string, unknown> };
+  const d = doc as { domain?: unknown; types?: unknown; primaryType?: unknown; message?: unknown };
   if (d.domain !== undefined && (d.domain === null || typeof d.domain !== 'object' || Array.isArray(d.domain))) {
     throw new InvalidRequest('the typed data domain is not an object. refused.');
   }
@@ -173,19 +272,21 @@ export function canonicalizeTypedData(raw: unknown, requestChainId: number): str
     }
     domain.chainId = Number(named);
   }
-  if (d.types && typeof d.types === 'object' && d.types.EIP712Domain !== undefined) {
-    const declared = d.types.EIP712Domain;
-    const names = Array.isArray(declared) ? declared.map((f) => (f as { name?: unknown })?.name) : null;
-    if (!names || names.some((n) => typeof n !== 'string')) {
-      throw new InvalidRequest('the typed data has an unreadable EIP712Domain type. refused.');
-    }
-    const declaredSet = new Set(names as string[]);
-    const same = declaredSet.size === names.length
-      && declaredSet.size === present.length
+  const types = canonicalTypes(d.types);
+  if (own(types, 'EIP712Domain')) {
+    const declaredSet = new Set(types.EIP712Domain.map((f) => f.name));
+    const same = declaredSet.size === present.length
       && present.every((k) => declaredSet.has(k));
     if (!same) {
       throw new InvalidRequest('the typed data declares a domain type that does not match its domain, so what the window shows would not be what is signed. refused.');
     }
   }
-  return JSON.stringify({ ...d, domain });
+  const { primaryType } = d;
+  // EIP712Domain as the primary type signs the domain alone, whatever the
+  // message says, so the window would show a message nobody signed
+  if (typeof primaryType !== 'string' || primaryType === 'EIP712Domain' || !own(types, primaryType)) {
+    throw new InvalidRequest('the typed data does not name a type for its message. refused.');
+  }
+  const message = canonicalStruct(types, primaryType, d.message, 'message', 0);
+  return JSON.stringify({ types, primaryType, domain, message });
 }

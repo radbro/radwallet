@@ -198,3 +198,76 @@ test('personal_sign: a 0x message must be whole bytes, anything else is literal 
     assert.throws(() => canonicalizePersonalSign(bad), InvalidRequest);
   }
 });
+
+const nestedDoc = {
+  types: {
+    Order: [
+      { name: 'maker', type: 'Party' }, { name: 'legs', type: 'Leg[]' }, { name: 'pair', type: 'int64[2]' },
+      { name: 'ok', type: 'bool' }, { name: 'memo', type: 'string' }, { name: 'blob', type: 'bytes' }, { name: 'tag', type: 'bytes4' },
+    ],
+    Party: [{ name: 'wallet', type: 'address' }],
+    Leg: [{ name: 'amount', type: 'uint256' }, { name: 'grid', type: 'uint8[][]' }],
+  },
+  primaryType: 'Order',
+  domain: { name: 'X', version: '1', chainId: 1 },
+  message: {
+    maker: { wallet: FROM }, legs: [{ amount: '0xff', grid: [[1, 2], []] }, { amount: 1e21, grid: [] }],
+    pair: [-5, '7'], ok: true, memo: 'hi', blob: '0x', tag: '0x12345678',
+  },
+};
+
+test('typed data: rebuilding the message from its types never changes the digest', () => {
+  for (const [doc, chain] of [[nestedDoc, 1], [PERMIT, 8453]] as const) {
+    const out = JSON.parse(canonicalizeTypedData(JSON.stringify(doc), chain));
+    assert.equal(digest(out), digest(doc));
+  }
+  const out = JSON.parse(canonicalizeTypedData(nestedDoc, 1));
+  assert.equal(out.message.legs[0].amount, '255', 'an integer is shown as the number that is signed');
+  assert.equal(out.message.legs[1].amount, '1000000000000000000000');
+});
+
+test('typed data: fields the types do not declare are dropped at every level, with the digest unchanged', () => {
+  const doc = {
+    ...nestedDoc, extra: 1,
+    message: { ...nestedDoc.message, details: { amount: '0' }, maker: { wallet: FROM, spender: TO }, legs: nestedDoc.message.legs.map((l) => ({ ...l, note: 'free' })) },
+  };
+  const out = canonicalizeTypedData(JSON.stringify(doc), 1);
+  assert.equal(out, canonicalizeTypedData(JSON.stringify(nestedDoc), 1));
+  assert.equal(digest(JSON.parse(out)), digest(doc));
+});
+
+test('typed data: a value that does not fit its declared type is refused', () => {
+  const set = (patch: object) => () => canonicalizeTypedData({ ...nestedDoc, message: { ...nestedDoc.message, ...patch } }, 1);
+  assert.doesNotThrow(set({}));
+  for (const patch of [
+    { maker: [{ wallet: FROM }] }, { maker: null }, { maker: { wallet: [FROM] } }, { maker: { wallet: '0x12' } },
+    { legs: {} }, { legs: [{ amount: ['1'], grid: [] }] }, { legs: [{ amount: true, grid: [] }] }, { legs: [{ amount: ' 1', grid: [] }] },
+    { legs: [{ amount: '', grid: [] }] }, { legs: [{ amount: -1, grid: [] }] }, { legs: [{ amount: 1.5, grid: [] }] }, { legs: [{ amount: null, grid: [] }] },
+    { legs: [{ amount: 1, grid: [[256]] }] }, { pair: [1] }, { pair: [1, 2, 3] }, { ok: 'false' }, { ok: 0 }, { memo: 5 },
+    { blob: 'hi' }, { blob: '0x1' }, { tag: '0x12' }, { memo: undefined },
+  ]) assert.throws(set(patch), InvalidRequest, JSON.stringify(patch));
+  const { memo, ...missing } = nestedDoc.message;
+  void memo;
+  assert.throws(() => canonicalizeTypedData({ ...nestedDoc, message: missing }, 1), /memo is missing/);
+});
+
+test('typed data: types that could be read two ways are refused', () => {
+  const doc = (types: unknown, primaryType: unknown = 'M', message: unknown = { a: '1' }) => () =>
+    canonicalizeTypedData({ types, primaryType, domain: { name: 'X' }, message }, 1);
+  assert.doesNotThrow(doc({ M: [{ name: 'a', type: 'uint256' }] }));
+  assert.doesNotThrow(doc({ 'App:Send': [{ name: 'a', type: 'uint256' }] }, 'App:Send'), 'a colon is used by real apps');
+  for (const bad of [
+    doc({ M: [{ name: 'a', type: 'uint256' }], uint256: [] }),
+    doc({ M: [{ name: 'a', type: 'uint256[]' }], 'uint256[]': [] }),
+    doc({ M: [{ name: 'a,address spender', type: 'uint256' }] }, 'M', { 'a,address spender': '1' }),
+    doc({ M: [{ name: 'a', type: 'uint256' }, { name: 'a', type: 'uint256' }] }),
+    doc({ M: [{ name: 'a', type: 'constructor' }] }),
+    doc({ M: [{ name: 'a', type: 'uint' }] }), doc({ M: [{ name: 'a', type: 'uint7' }] }), doc({ M: [{ name: 'a', type: 'Nope' }] }),
+    doc({ M: 'x' }), doc({ M: [null] }), doc(undefined), doc([]),
+    doc({ M: [{ name: 'a', type: 'uint256' }] }, 'toString'), doc({ M: [] }, null), doc({ M: [{ name: 'a', type: 'uint256' }] }, 'M', null),
+    doc({ M: [], EIP712Domain: [{ name: 'name', type: 'string' }] }, 'EIP712Domain'),
+  ]) assert.throws(bad, InvalidRequest);
+  let deep: unknown = {};
+  for (let i = 0; i < 50; i++) deep = { n: [deep] };
+  assert.throws(doc({ M: [{ name: 'n', type: 'M[]' }] }, 'M', deep), /nested too deeply/);
+});

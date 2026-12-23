@@ -113,6 +113,38 @@ The extension icons in `apps/extension/static/icons/` use the head from
 16 px transparent margin that the Chrome Web Store asks for. `lint:firefox`
 checks each icon's real size and the 132-character description limit.
 
+## What the approval window can trust
+
+Read typed data only after `canonicalizeTypedData`. It rebuilds the message
+from the declared types. viem ignores an undeclared field when it signs, so a
+site could use one to change a warning. Dropping it keeps the digest.
+
+An amount that cannot be read counts as unlimited. A shape that is not
+recognised says so. Do not add a cap to the list of permissions. A site can
+fill the visible part with harmless ones.
+
+`approve(address,uint256)` is an amount on a token and an id on an NFT. Only
+the event tells them apart. An ERC-721 `Approval` has four topics.
+
+A node fills omitted fields with zero. `eth_simulateV1` then runs with base
+fee, gas price and prevrandao at 0, and `eth_call` with the first two at 0.
+On Ethereum the blob base fee and the beacon root are also 0 in
+`eth_simulateV1`.
+`simConditions` supplies the live values. Measured on 2026-12-23: PublicNode,
+dRPC, Base, Arbitrum, Robinhood and Ink nodes accept `baseFeePerGas`,
+`prevRandao`, `feeRecipient`, `blobBaseFee` and `beaconRoot` as block
+overrides. Sepolia rejects the name `parentBeaconBlockRoot`.
+Send fresh random bytes as the beacon root. On Ethereum each block has a new
+root, so a copy of the previous one also marks a simulation. Flashbots serves neither
+call. Send a gas limit with the fees. Without one, a node checks the balance
+against a whole block of gas and reports insufficient funds.
+
+Some nodes report an unpayable call as `EVM error: OutOfFunds`, code -32003.
+viem does not map it. `isChainVerdict` does.
+
+A contract can still act differently on chain, because state can change after
+the preview. Keep the sentence that says so.
+
 ## Privacy and evidence
 
 Optional external services require consent and disclose their shared data.

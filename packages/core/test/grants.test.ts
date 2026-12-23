@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeFunctionData, parseAbi, maxUint160, maxUint256 } from 'viem';
-import { decodeGrant, describeTypedGrant, decodeApprove } from '../src/allowance.js';
+import { decodeGrant, describeTypedGrant, decodeApprove, readTypedData, scanGrants } from '../src/allowance.js';
+import { grantNotices } from '../src/notices.js';
+import { canonicalizeTypedData } from '../src/request.js';
 
 const TOKEN = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' as const;
 const BAYC = '0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D' as const;
@@ -250,12 +252,13 @@ for (const shape of shapes) {
     assert.equal(decodeGrant(TOKEN, wrap(shape, [])), null);
   });
 
-  test(`grant: a multicall (${shape}) nested inside a multicall is NOT searched`, () => {
+  test(`grant: a multicall (${shape}) nested inside a multicall IS searched`, () => {
     const inner = wrap(shape, [approveData(maxUint256)]);
-    assert.equal(decodeGrant(TOKEN, wrap(shape, [inner])), null);
-    assert.equal(decodeGrant(BAYC, wrap('plain', [wrap(shape, [sfaData(true)])])), null);
-    // a grant beside the nested wrapper is still found: only the wrapper is skipped
-    assert.equal(decodeGrant(TOKEN, wrap(shape, [inner, approveData(7n)]))!.amount, 7n);
+    assert.equal(decodeGrant(TOKEN, wrap(shape, [inner]))!.amount, maxUint256);
+    assert.equal(decodeGrant(BAYC, wrap('plain', [wrap(shape, [sfaData(true)])]))!.kind, 'setApprovalForAll');
+    // a small grant beside the nested wrapper does not stand in for the large one
+    assert.equal(decodeGrant(TOKEN, wrap(shape, [approveData(7n), inner]))!.amount, maxUint256);
+    assert.equal(scanGrants(TOKEN, wrap(shape, [approveData(7n), inner])).grants.length, 2);
   });
 }
 
@@ -345,4 +348,140 @@ test('typed grant: ordinary typed data stays null (Mail, an Order between maker 
   }), null);
   assert.equal(describeTypedGrant({ primaryType: 'Vote', message: { proposal: '12', support: true } }), null);
   assert.equal(describeTypedGrant({ primaryType: 'Greeting', message: { note: 'spender', value: '1' } }), null);
+});
+
+test('grant scan: what it cannot read it says it did not read', () => {
+  let deep = approveData(maxUint256);
+  for (let i = 0; i < 7; i++) deep = wrap('plain', [deep]);
+  assert.deepEqual(scanGrants(TOKEN, deep), { grants: [], unread: true });
+  assert.equal(scanGrants(TOKEN, '0xac9650d8deadbeef').unread, true);
+  assert.equal(scanGrants(TOKEN, wrap('plain', Array(600).fill('0x12345678'))).unread, true);
+  assert.equal(scanGrants(TOKEN, wrap('plain', [transferData])).unread, false);
+});
+
+test('notices: a small approve in a batch does not hide a larger one to the same spender', () => {
+  const scan = scanGrants(TOKEN, wrap('plain', [approveData(1n), approveData(maxUint256)]));
+  const fromCalldata = grantNotices(scan, [], null);
+  assert.equal(fromCalldata.length, 1);
+  assert.match(fromCalldata[0].what, /ANY AMOUNT/);
+  // and when only the small one is in calldata, the event is what counts
+  const small = scanGrants(TOKEN, wrap('plain', [approveData(1n)]));
+  const fromEvent = grantNotices(small, [{ kind: 'erc20', token: TOKEN, spender: SPENDER, amount: maxUint256 }], null);
+  assert.deepEqual(fromEvent.map((n) => n.what), ['SPEND ANY AMOUNT OF THIS TOKEN']);
+});
+
+test('notices: one NFT is named by its id, and is not called an amount', () => {
+  const scan = scanGrants(BAYC, wrap('plain', [wrap('plain', [approveData(874n)])]));
+  const nft = { kind: 'nft' as const, token: BAYC, spender: SPENDER, amount: null, tokenId: '874' };
+  assert.deepEqual(grantNotices(scan, [nft], null).map((n) => n.what), ['MOVE NFT #874']);
+  // with no simulation both readings of approve(address,uint256) are given
+  assert.match(grantNotices(scan, [], null)[0].what, /SPEND 874 .* OR MOVE NFT #874/);
+});
+
+test('notices: a handled approve hides its own event and nothing more', () => {
+  const handled = { token: TOKEN, spender: SPENDER, amount: 100n };
+  const none = { grants: [], unread: false };
+  const event = (amount: bigint) => ({ kind: 'erc20' as const, token: TOKEN, spender: SPENDER, amount });
+  assert.deepEqual(grantNotices(none, [event(100n)], handled), []);
+  assert.equal(grantNotices(none, [event(101n)], handled).length, 1);
+  assert.equal(grantNotices(none, [{ kind: 'all', token: TOKEN, spender: SPENDER, amount: null }], handled).length, 1);
+});
+
+const A = 'address'; const U = 'uint256';
+const f = (type: string, name: string) => ({ type, name });
+const DOMAIN = { name: 'USD Coin', version: '2', chainId: 1, verifyingContract: TOKEN };
+/** what the window reads: the document after canonicalization */
+const read = (types: object, primaryType: string, message: object) =>
+  readTypedData(JSON.parse(canonicalizeTypedData({ types, primaryType, domain: DOMAIN, message }, 1)));
+
+const PERMIT_TYPES = { Permit: [f(A, 'owner'), f(A, 'spender'), f(U, 'value'), f(U, 'nonce'), f(U, 'deadline')] };
+const UNLIMITED_PERMIT = { owner: OWNER, spender: SPENDER, value: maxUint256.toString(), nonce: 0, deadline: 9 };
+
+test('typed reading: undeclared fields cannot change or remove the permit warning', () => {
+  const honest = read(PERMIT_TYPES, 'Permit', UNLIMITED_PERMIT);
+  assert.equal(honest.risks[0].kind, 'grant');
+  for (const decoy of [
+    { details: { token: BAYC, amount: '0' } },
+    { allowed: false }, { approved: false },
+    { permitted: [{ token: BAYC, amount: '1' }] },
+    { operator: OWNER },
+  ]) {
+    assert.deepEqual(read(PERMIT_TYPES, 'Permit', { ...UNLIMITED_PERMIT, ...decoy }), honest, JSON.stringify(decoy));
+  }
+  // an amount hidden in an array is not a uint256, so there is nothing to sign
+  assert.throws(() => read(PERMIT_TYPES, 'Permit', { ...UNLIMITED_PERMIT, value: [maxUint256.toString()], allowed: false }), /value is not a valid uint256/);
+});
+
+test('typed reading: an amount that cannot be read counts as unlimited, not as nothing', () => {
+  const g = describeTypedGrant({ primaryType: 'Permit', message: { spender: SPENDER, value: ['5'], allowed: false } })!;
+  assert.equal(g.amount, null);
+});
+
+test('typed reading: every token of a Permit2 batch is listed', () => {
+  const r = read({
+    PermitBatch: [f('PermitDetails[]', 'details'), f(A, 'spender'), f(U, 'sigDeadline')],
+    PermitDetails: [f(A, 'token'), f('uint160', 'amount'), f('uint48', 'expiration'), f('uint48', 'nonce')],
+  }, 'PermitBatch', {
+    spender: SPENDER, sigDeadline: 9,
+    details: [
+      { token: BAYC, amount: '1', expiration: 9, nonce: 0 },
+      { token: TOKEN, amount: maxUint160.toString(), expiration: 9, nonce: 0 },
+    ],
+  });
+  const [risk] = r.risks;
+  assert.ok(risk.kind === 'grant');
+  assert.deepEqual(risk.grant.items, [{ token: BAYC, amount: 1n }, { token: TOKEN, amount: maxUint160 }]);
+  assert.equal(risk.grant.token, TOKEN, 'the widest item leads');
+  assert.equal(risk.grant.unlimited, true);
+});
+
+test('typed reading: an EIP-3009 authorization is a transfer to a named address', () => {
+  for (const name of ['TransferWithAuthorization', 'ReceiveWithAuthorization']) {
+    const r = read({ [name]: [f(A, 'from'), f(A, 'to'), f(U, 'value'), f(U, 'validAfter'), f(U, 'validBefore'), f('bytes32', 'nonce')] },
+      name, { from: OWNER, to: SPENDER, value: '5000000', validAfter: 0, validBefore: 9, nonce: R });
+    assert.deepEqual(r, { risks: [{ kind: 'transfer', to: SPENDER, token: undefined, amount: 5_000_000n }], unknown: false });
+  }
+});
+
+test('typed reading: marketplace orders and relayed calls are named, also when nested', () => {
+  const seaport = {
+    OrderComponents: [f(A, 'offerer'), f('Item[]', 'offer'), f('Item[]', 'consideration')],
+    Item: [f(A, 'token'), f(U, 'startAmount')],
+  };
+  const order = { offerer: OWNER, offer: [{ token: BAYC, startAmount: 1 }], consideration: [] };
+  assert.deepEqual(read(seaport, 'OrderComponents', order).risks, [{ kind: 'order' }]);
+  assert.deepEqual(read({ ...seaport, BulkOrder: [f('OrderComponents[2]', 'tree')] }, 'BulkOrder', { tree: [order, order] }).risks, [{ kind: 'order' }]);
+  assert.deepEqual(read({ Order: [f(A, 'sellToken'), f(A, 'buyToken')] }, 'Order', { sellToken: TOKEN, buyToken: BAYC }).risks, [{ kind: 'order' }]);
+  assert.deepEqual(read({ ForwardRequest: [f(A, 'from'), f(A, 'to'), f(U, 'value'), f('bytes', 'data')] }, 'ForwardRequest',
+    { from: OWNER, to: TOKEN, value: 0, data: '0x1234' }).risks, [{ kind: 'call', to: TOKEN }]);
+});
+
+test('typed reading: a message it does not know is reported as unknown, never as harmless', () => {
+  assert.deepEqual(read({ Mail: [f('string', 'contents')] }, 'Mail', { contents: 'hi' }), { risks: [], unknown: true });
+});
+
+test('grant scan: thousands of offsets at one large element are not copied', () => {
+  const w = (n: number) => n.toString(16).padStart(64, '0');
+  const bomb = (count: number) => `0xac9650d8${w(32)}${w(count)}${w(count * 32).repeat(count)}${w(131072)}${'00'.repeat(131072)}` as `0x${string}`;
+  const started = Date.now();
+  assert.equal(scanGrants(TOKEN, bomb(4000)).unread, true);
+  assert.equal(scanGrants(TOKEN, bomb(400)).unread, true);
+  assert.ok(Date.now() - started < 1500);
+});
+
+test('notices: the widest permission comes first', () => {
+  const other = '0x5555555555555555555555555555555555555555' as const;
+  const small = encodeFunctionData({ abi: parseAbi(['function approve(address,uint256)']), functionName: 'approve', args: [other, 1n] });
+  const [first] = grantNotices(scanGrants(TOKEN, wrap('plain', [small, approveData(maxUint256)])), [], null);
+  assert.equal(first.spender, SPENDER);
+});
+
+test('grant scan: a DAI permit is read when its switch is any nonzero word', () => {
+  const abi = parseAbi(['function permit(address,address,uint256,uint256,bool,uint8,bytes32,bytes32)']);
+  const zero = `0x${'0'.repeat(64)}` as const;
+  const make = (on: boolean) => encodeFunctionData({ abi, functionName: 'permit', args: [SPENDER, SPENDER, 0n, 0n, on, 27, zero, zero] });
+  const at = 10 + 64 * 5;
+  const two = `${make(true).slice(0, at - 1)}2${make(true).slice(at)}` as `0x${string}`;
+  assert.equal(scanGrants(TOKEN, two).grants[0]?.kind, 'daiPermit');
+  assert.equal(scanGrants(TOKEN, make(false)).grants.length, 0);
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { getAddress, maxUint256 } from 'viem';
-import { approvalsFromLogs, simulateTx, type SimLog } from '../src/simulate.js';
+import { approvalsFromLogs, netTransfers, simulateTx, type SimLog } from '../src/simulate.js';
 
 const APPROVAL = '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925';
 const APPROVAL_FOR_ALL = '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31';
@@ -30,22 +30,32 @@ const nftApproval = (token: string, owner: string, approved: string, id: bigint)
   address: token.toLowerCase(), topics: [APPROVAL, topic(owner), topic(approved), word(id)], data: '0x',
 });
 
+const HEAD = {
+  number: '0x10', baseFeePerGas: '0x64', mixHash: word(77n), miner: OTHER.toLowerCase(), transactions: [],
+};
+
 /** a node that answers every eth_simulateV1 with the one call result it is given */
 async function withNode<T>(
   call: { status: string; gasUsed?: string; logs: SimLog[]; returnData?: string },
   run: (endpoint: string) => Promise<T>,
+  seen: { method: string; params: any[] }[] = [],
+  replies: Record<string, unknown> = {},
 ): Promise<T> {
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', () => {
-      const rpc = JSON.parse(body) as { id: number; method: string };
-      assert.equal(rpc.method, 'eth_simulateV1', 'no log here names a token that needs a metadata read');
+      const rpc = JSON.parse(body) as { id: number; method: string; params: any[] };
+      seen.push(rpc);
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({
-        jsonrpc: '2.0', id: rpc.id,
-        result: [{ calls: [{ gasUsed: '0x5208', ...call }] }],
-      }));
+      const known: Record<string, unknown> = {
+        eth_getBlockByNumber: HEAD, eth_maxPriorityFeePerGas: '0x5', eth_estimateGas: '0xc350',
+        eth_simulateV1: [{ calls: [{ gasUsed: '0x5208', ...call }] }], ...replies,
+      };
+      const reply = known[rpc.method];
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, ...(reply === undefined
+        ? { error: { code: -32601, message: 'no such method' } }
+        : (reply as any)?.error ? { error: (reply as any).error } : { result: reply }) }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -108,9 +118,13 @@ test('approvals: the owner match is case-insensitive in both directions', async 
   assert.equal(lower?.approvals[0].amount, 9n);
 });
 
-test('approvals: a 4-topic ERC-721 single-token Approval is ignored', async () => {
-  const r = await simulate([nftApproval(NFT, WALLET, SPENDER, 874n)]);
-  assert.deepEqual(r?.approvals, []);
+test('approvals: a 4-topic ERC-721 Approval is power over that one token', async () => {
+  const r = await simulate([
+    nftApproval(NFT, WALLET, SPENDER, 874n),
+    nftApproval(NFT, WALLET, `0x${'0'.repeat(40)}`, 875n), // cleared, as every transfer does
+    nftApproval(NFT, OTHER, SPENDER, 876n),
+  ]);
+  assert.deepEqual(r?.approvals, [{ kind: 'nft', token: NFT, spender: SPENDER, amount: null, tokenId: '874' }]);
 });
 
 test('approvals: duplicates collapse to the largest amount, in order of first appearance', async () => {
@@ -181,4 +195,107 @@ test('approvalsFromLogs: unrelated and malformed logs are skipped without throwi
   ];
   assert.deepEqual(approvalsFromLogs(logs, WALLET), []);
   assert.deepEqual(approvalsFromLogs([approval(TOKEN, WALLET, SPENDER, 1n)], WALLET).length, 1);
+});
+
+const SINGLE = '0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62';
+const BATCH = '0x4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c0526c8f7fb';
+const words = (...ns: bigint[]): string => `0x${ns.map((n) => word(n).slice(2)).join('')}`;
+const single = (from: string, to: string, id: bigint, n: bigint): SimLog => ({
+  address: NFT, topics: [SINGLE, topic(SPENDER), topic(from), topic(to)], data: words(id, n),
+});
+
+test('simulation: ERC-1155 single and batch transfers are movements', async () => {
+  const batch: SimLog = {
+    address: NFT, topics: [BATCH, topic(SPENDER), topic(WALLET), topic(OTHER)],
+    data: words(64n, 160n, 2n, 7n, 8n, 2n, 3n, 4n),
+  };
+  const r = await simulate([single(WALLET, OTHER, 7n, 5n), batch, single(OTHER, WALLET, 9n, 1n), single(OTHER, SPENDER, 1n, 1n)]);
+  assert.deepEqual(r?.moves.map((m) => [m.kind, m.raw, m.tokenIds, m.quantities]), [
+    ['erc1155', -12n, ['7', '8'], ['8', '4']],
+    ['erc1155', 1n, ['9'], ['1']],
+  ]);
+});
+
+test('simulation: an NFT that leaves and one that arrives are separate rows', async () => {
+  const nft = (from: string, to: string, id: bigint): SimLog => ({ address: NFT, topics: [TRANSFER, topic(from), topic(to), word(id)], data: '0x' });
+  const r = await simulate([nft(WALLET, OTHER, 1n), nft(OTHER, WALLET, 2n)]);
+  assert.deepEqual(r?.moves.map((m) => [m.raw, m.tokenIds]), [[-1n, ['1']], [1n, ['2']]]);
+});
+
+test('netTransfers: an old NFT that indexes nothing counts, malformed logs do not throw', () => {
+  const kitty: SimLog = { address: NFT, topics: [TRANSFER], data: words(BigInt(WALLET), BigInt(OTHER), 42n) };
+  assert.deepEqual([...netTransfers([kitty], WALLET).values()][0].ids, new Map([['42', -1n]]));
+  assert.equal(netTransfers([
+    { address: NFT, topics: [SINGLE, topic(OTHER), topic(WALLET), topic(OTHER)], data: '0x' },
+    { address: NFT, topics: [BATCH, topic(OTHER), topic(WALLET), topic(OTHER)], data: '0xzz' },
+    { address: NFT, topics: [TRANSFER], data: '0x' },
+  ], WALLET).size, 0);
+});
+
+test('simulation: a token off the bundled list is unverified, and one with a listed name is a lookalike', async () => {
+  const { TOKENS } = await import('../src/chains.js');
+  const { encodeFunctionResult, erc20Abi, multicall3Abi } = await import('viem');
+  const usdc = TOKENS[1].find((t) => t.symbol === 'USDC')!;
+  const pay = (token: string): SimLog => ({ address: token, topics: [TRANSFER, topic(OTHER), topic(WALLET)], data: word(5_000_000n) });
+  const run = (symbol: string) => {
+    const text = encodeFunctionResult({ abi: erc20Abi, functionName: 'symbol', result: symbol });
+    const metadata = encodeFunctionResult({
+      abi: multicall3Abi, functionName: 'aggregate3',
+      result: [text, text, word(6n) as `0x${string}`].map((returnData) => ({ success: true, returnData })),
+    });
+    return withNode({ status: '0x1', logs: [pay(usdc.address), pay(TOKEN)] },
+      (ep) => simulateTx(ep, 1, WALLET, { from: WALLET, to: TOKEN }), [], { eth_call: metadata });
+  };
+  for (const [symbol, lookalike] of [['USDC', true], ['u s.d-c', true], ['ETH', true], ['JUNKCOIN', undefined]] as const) {
+    const r = await run(symbol);
+    const [real, fake] = [usdc.address, TOKEN].map((a) => r!.moves.find((m) => m.address!.toLowerCase() === a.toLowerCase())!);
+    assert.equal(real.verified, true);
+    assert.equal(fake.verified, false);
+    assert.equal(fake.symbol, symbol);
+    assert.equal(fake.lookalike, lookalike, symbol);
+  }
+});
+
+test('simulation: it runs with real fees and block values, not the zeros a contract could look for', async () => {
+  const seen: { method: string; params: any[] }[] = [];
+  await withNode({ status: '0x1', logs: [] }, (ep) => simulateTx(ep, 4663, WALLET, { from: WALLET, to: TOKEN }), seen);
+  const [{ blockStateCalls: [block] }] = seen.find((c) => c.method === 'eth_simulateV1')!.params;
+  assert.deepEqual(block.blockOverrides, { baseFeePerGas: '0x64', prevRandao: word(77n), feeRecipient: OTHER.toLowerCase() });
+  // Ethereum also has a blob base fee and a beacon root, both zero if left out
+  const eth: { method: string; params: any[] }[] = [];
+  await withNode({ status: '0x1', logs: [] }, (ep) => simulateTx(ep, 1, WALLET, { from: WALLET, to: TOKEN }), eth, {
+    eth_getBlockByNumber: { ...HEAD, excessBlobGas: '0x0', parentBeaconBlockRoot: word(88n) }, eth_call: word(1234n),
+  });
+  const overrides = eth.find((c) => c.method === 'eth_simulateV1')!.params[0].blockStateCalls[0].blockOverrides;
+  assert.equal(overrides.blobBaseFee, '0x4d2');
+  assert.match(overrides.beaconRoot, /^0x[0-9a-f]{64}$/);
+  assert.notEqual(overrides.beaconRoot, word(88n), 'a copy of the head\'s root gives the simulation away');
+  assert.notEqual(BigInt(overrides.beaconRoot), 0n);
+  assert.deepEqual(block.calls[0], {
+    from: WALLET, to: TOKEN, maxFeePerGas: '0x7d', maxPriorityFeePerGas: '0x5', gas: '0xea60',
+  });
+});
+
+test('simulation: no base fee, or no block, is a node that cannot answer', async () => {
+  for (const eth_getBlockByNumber of [{ number: '0x1' }, null]) {
+    assert.equal(await withNode({ status: '0x1', logs: [] },
+      (ep) => simulateTx(ep, 4663, WALLET, { from: WALLET, to: TOKEN }), [], { eth_getBlockByNumber }), null);
+  }
+});
+
+test('simulation: a revert found while estimating is a failed simulation, a dead method is no answer', async () => {
+  const run = (error: object) => withNode({ status: '0x1', logs: [] },
+    (ep) => simulateTx(ep, 4663, WALLET, { from: WALLET, to: TOKEN }), [], { eth_estimateGas: { error } });
+  const reverted = await run({ code: 3, message: 'execution reverted: nope', data: '0x' });
+  assert.equal(reverted?.ok, false);
+  assert.equal(await run({ code: -32601, message: 'no such method' }), null);
+});
+
+test('simulation: a wallet that cannot pay is a failed simulation with that reason', async () => {
+  for (const method of ['eth_estimateGas', 'eth_simulateV1']) {
+    const r = await withNode({ status: '0x1', logs: [] }, (ep) => simulateTx(ep, 4663, WALLET, { from: WALLET, to: TOKEN }), [],
+      { [method]: { error: { code: -38014, message: 'insufficient funds for gas * price + value: have 0 want 4' } } });
+    assert.equal(r?.ok, false, method);
+    assert.match(r!.reverted!, /does not hold enough/);
+  }
 });

@@ -84,11 +84,6 @@ const GRANT_ABI = parseAbi([
 ]);
 
 /** The three multicall shapes in use: Multicall, SwapRouter02, and V3 periphery. */
-const MULTICALL_ABI = parseAbi([
-  'function multicall(bytes[] data)',
-  'function multicall(uint256 deadline, bytes[] data)',
-  'function multicall(bytes32 previousBlockhash, bytes[] data)',
-]);
 const MULTICALL_SELECTORS = new Set(['0xac9650d8', '0x5ae401dc', '0x1f0464d1']);
 const SET_APPROVAL_FOR_ALL_SELECTOR = '0xa22cb465';
 
@@ -134,8 +129,16 @@ function decodeSetApprovalForAll(to: `0x${string}`, data: string): Grant | null 
 }
 
 /** One call, no wrappers. ERC-20 approve is deliberately absent: it is decodeApprove's. */
+/** permit(holder, spender, nonce, expiry, allowed, v, r, s), and where `allowed` sits */
+const DAI_PERMIT_SELECTOR = '0x8fcbaf0c';
+const ALLOWED_WORD = 10 + 64 * 4;
+
 function decodeDirectGrant(to: `0x${string}`, data: string): Grant | null {
   if (data.startsWith(SET_APPROVAL_FOR_ALL_SELECTOR)) return decodeSetApprovalForAll(to, data);
+  if (data.startsWith(DAI_PERMIT_SELECTOR) && /[1-9a-f]/.test(data.slice(ALLOWED_WORD, ALLOWED_WORD + 64))) {
+    // any nonzero word is "true" to an older contract, and viem refuses all but 1
+    data = `${data.slice(0, ALLOWED_WORD)}${'1'.padStart(64, '0')}${data.slice(ALLOWED_WORD + 64)}`;
+  }
   let decoded: { functionName: string; args?: readonly unknown[] };
   try {
     decoded = decodeFunctionData({ abi: GRANT_ABI, data: data as `0x${string}` }) as typeof decoded;
@@ -168,56 +171,125 @@ function decodeDirectGrant(to: `0x${string}`, data: string): Grant | null {
   }
 }
 
-/** The calls inside a multicall(...) wrapper, or null when `data` is not one. */
-function multicallInner(data: string): `0x${string}`[] | null {
-  if (!MULTICALL_SELECTORS.has(data.slice(0, 10))) return null;
-  try {
-    const { args } = decodeFunctionData({ abi: MULTICALL_ABI, data: data as `0x${string}` });
-    const calls = args?.[args.length - 1];
-    return Array.isArray(calls) ? (calls as `0x${string}`[]) : null;
-  } catch {
-    return null;
+/**
+ * The calls inside a multicall(...) wrapper, or null when they cannot be read.
+ *
+ * Read by hand, as slices of the calldata. A decoder that copies each element
+ * can be made to exhaust memory: thousands of offsets may all point at one
+ * large element, and the site chooses them.
+ */
+function multicallInner(data: string): string[] | null {
+  const word = (at: number): number | null => {
+    const hex = data.slice(at, at + 64);
+    if (!/^[0-9a-f]{64}$/.test(hex)) return null;
+    const n = BigInt(`0x${hex}`);
+    return n > BigInt(data.length) ? null : Number(n);
+  };
+  const head = 10;
+  // bytes[] is the only argument, or the second one
+  const offset = word(data.startsWith('0xac9650d8') ? head : head + 64);
+  if (offset === null) return null;
+  const list = head + offset * 2;
+  const count = word(list);
+  if (count === null || count > MAX_MULTICALL_CALLS) return null;
+  const calls: string[] = [];
+  let total = 0;
+  for (let i = 0; i < count; i++) {
+    const at = word(list + 64 + i * 64);
+    if (at === null) return null;
+    const start = list + 64 + at * 2;
+    const size = word(start);
+    if (size === null || start + 64 + size * 2 > data.length) return null;
+    // elements that overlap add up to more than the calldata that holds them
+    total += size * 2;
+    if (total > data.length) return null;
+    calls.push(`0x${data.slice(start + 64, start + 64 + size * 2)}`);
   }
+  return calls;
+}
+
+/** a real batch is one or two levels deep; past this the window says it did not look */
+const MAX_MULTICALL_DEPTH = 6;
+const MAX_MULTICALL_CALLS = 500;
+
+export interface GrantScan {
+  /** every grant found, in call order; the same spender can appear more than once */
+  grants: Grant[];
+  /** part of a multicall was not read: too deep, too long, or not decodable */
+  unread: boolean;
 }
 
 /**
- * Decode calldata as a grant of spending power other than a bare ERC-20
- * approve(), or null. Looks through ONE multicall wrapper (the router sends
- * the inner calls to itself), where an ERC-20 approve also counts as a grant;
- * a multicall inside a multicall is not searched.
+ * Every grant of spending power in calldata, other than a bare ERC-20
+ * approve(). Looks through multicalls inside multicalls (the router sends the
+ * inner calls to itself), where an ERC-20 approve also counts. It returns ALL
+ * of them, because stopping at the first let approve(S, 1) stand in front of
+ * approve(S, MAX) in the same batch.
  */
+export function scanGrants(
+  to: `0x${string}` | undefined,
+  data: `0x${string}` | undefined,
+): GrantScan {
+  const scan: GrantScan = { grants: [], unread: false };
+  if (!to || !data || data.length < 10) return scan;
+  let calls = 0;
+  const visit = (hex: string, depth: number): void => {
+    if (++calls > MAX_MULTICALL_CALLS) { scan.unread = true; return; }
+    // no grant shape has more than eight words, so nothing longer is decoded
+    const call = hex.slice(0, 10 + 64 * 8);
+    const direct = decodeDirectGrant(to, call);
+    if (direct) { scan.grants.push(direct); return; }
+    if (MULTICALL_SELECTORS.has(hex.slice(0, 10))) {
+      const inner = depth < MAX_MULTICALL_DEPTH ? multicallInner(hex) : null;
+      if (!inner) { scan.unread = true; return; }
+      for (const one of inner) visit(one, depth + 1);
+      return;
+    }
+    if (depth === 0) return; // a bare approve is decodeApprove's
+    const approve = decodeApprove(to, call as `0x${string}`);
+    // approve(spender, 0) is a revoke and gives nobody anything
+    if (approve && approve.amount > 0n) {
+      scan.grants.push({
+        kind: 'approve', contract: to, spender: approve.spender, token: to,
+        amount: approve.amount, unlimited: approve.amount >= UNLIMITED_RAW,
+      });
+    }
+  };
+  visit(data.toLowerCase(), 0);
+  return scan;
+}
+
+/** The widest single grant in the calldata, or null. */
 export function decodeGrant(
   to: `0x${string}` | undefined,
   data: `0x${string}` | undefined,
 ): Grant | null {
-  if (!to || !data || data.length < 10) return null;
-  const hex = data.toLowerCase();
-  const direct = decodeDirectGrant(to, hex);
-  if (direct) return direct;
-  for (const call of multicallInner(hex) ?? []) {
-    const inner = call.toLowerCase();
-    const grant = decodeDirectGrant(to, inner);
-    if (grant) return grant;
-    const approve = decodeApprove(to, inner as `0x${string}`);
-    // approve(spender, 0) is a revoke and gives nobody anything
-    if (approve && approve.amount > 0n) {
-      return {
-        kind: 'approve', contract: to, spender: approve.spender, token: to,
-        amount: approve.amount, unlimited: approve.amount >= UNLIMITED_RAW,
-      };
-    }
+  let widest: Grant | null = null;
+  for (const g of scanGrants(to, data).grants) {
+    if (!widest || (widest.amount !== null && (g.amount === null || g.amount > widest.amount))) widest = g;
   }
-  return null;
+  return widest;
+}
+
+export interface TypedGrantItem {
+  /** the token, when the message names one; otherwise it is the domain's contract */
+  token?: `0x${string}`;
+  /** null when no amount limits it */
+  amount: bigint | null;
 }
 
 export interface TypedGrant {
   primaryType: string;
   spender: `0x${string}`;
-  /** the token named in the message, when it names one */
+  /** the token of the widest item, when the message names one */
   token?: `0x${string}`;
-  /** null when the message gives no amount (DAI-style allowed=true) */
+  /** the largest amount; null when nothing limits it (DAI-style allowed=true) */
   amount: bigint | null;
   unlimited: boolean;
+  /** everything the signature covers: a Permit2 batch has one item per token */
+  items: TypedGrantItem[];
+  /** a permit for one NFT names it instead of an amount */
+  tokenId?: string;
 }
 
 function asBig(v: unknown): bigint | null {
@@ -269,36 +341,101 @@ export function describeTypedGrant(typed: unknown): TypedGrant | null {
   }
   if (!spender) return null;
 
-  // Permit2 PermitSingle / PermitBatch: details is one entry or a list
-  const detailList = Array.isArray(m.details) ? m.details : m.details ? [m.details] : [];
-  // Permit2 signature transfers: permitted is one entry or a list
-  const permittedList = Array.isArray(m.permitted) ? m.permitted : m.permitted ? [m.permitted] : [];
-  const entries = [...detailList, ...permittedList] as Array<Record<string, unknown>>;
-  const hasAmount = entries.length > 0
-    || AMOUNT_FIELDS.some((f) => m[f] !== undefined && m[f] !== null)
-    || m.allowed === true || m.approved === true;
-  if (!hasAmount && !GRANT_TYPE_RE.test(primaryType)) return null;
-
+  // Permit2 PermitSingle / PermitBatch `details`, and signature transfers'
+  // `permitted`: one entry or a list
+  const listOf = (v: unknown): unknown[] => (Array.isArray(v) ? v : v ? [v] : []);
+  const entries = [...listOf(m.details), ...listOf(m.permitted)] as Array<Record<string, unknown> | null>;
+  const amounts = AMOUNT_FIELDS.filter((f) => m[f] !== undefined && m[f] !== null).map((f) => asBig(m[f]));
   // DAI-style `allowed` and ApprovalForAll-style `approved` are switches for
   // the whole balance. Only an ON switch is decisive: an OFF one beside a real
   // amount must not cancel it, because a contract that ignores the flag would
   // still spend the amount.
-  if (m.allowed === true || m.approved === true) {
-    return { primaryType, spender, amount: null, unlimited: true };
+  const switchedOn = m.allowed === true || m.approved === true;
+  const tokenId = asBig(m.tokenId);
+  if (!switchedOn && !entries.length && !amounts.length) {
+    if (!GRANT_TYPE_RE.test(primaryType)) return null;
+    // switched off and nothing to spend: a revoke, which grants nobody anything
+    if (tokenId === null && ('allowed' in m || 'approved' in m)) return null;
   }
-  if (entries.length > 0) {
-    let best: bigint | null = null;
-    for (const e of entries) {
-      const amt = asBig(e?.amount);
-      if (amt !== null && (best === null || amt > best)) best = amt;
-    }
-    return {
-      primaryType, spender, token: asAddress(entries[0]?.token),
-      amount: best, unlimited: best !== null && best >= UNLIMITED_RAW,
-    };
-  }
-  const amount = asBig(m.value ?? m.amount ?? m.allowance);
-  // switched off and nothing to spend: a revoke, which grants nobody anything
-  if (amount === null && ('allowed' in m || 'approved' in m)) return null;
-  return { primaryType, spender, amount, unlimited: amount !== null && amount >= UNLIMITED_RAW };
+  // An amount that is present and cannot be read counts as no limit at all:
+  // this decides a warning, so what it cannot read it has to assume the worst of.
+  const items: TypedGrantItem[] = entries.map((e) => ({ token: asAddress(e?.token), amount: asBig(e?.amount) }));
+  for (const amount of amounts) items.push({ amount });
+  if (switchedOn || items.length === 0) items.push({ amount: null });
+  const widest = items.reduce((a, b) => (a.amount === null || (b.amount !== null && b.amount <= a.amount) ? a : b));
+  return {
+    primaryType, spender, token: widest.token, amount: widest.amount,
+    unlimited: switchedOn || (widest.amount !== null && widest.amount >= UNLIMITED_RAW),
+    items,
+    ...(tokenId !== null && !amounts.length && !entries.length && !switchedOn ? { tokenId: tokenId.toString() } : {}),
+  };
+}
+
+export type TypedRisk =
+  | { kind: 'grant'; grant: TypedGrant }
+  /** EIP-3009 and its relatives: the signature IS the transfer */
+  | { kind: 'transfer'; to: `0x${string}`; token?: `0x${string}`; amount: bigint | null }
+  /** a relayer sends this call as the signer (forwarders, meta-transactions, Safe) */
+  | { kind: 'call'; to?: `0x${string}` }
+  /** a marketplace or exchange order: whoever holds it can fill it */
+  | { kind: 'order' };
+
+export interface TypedReading {
+  risks: TypedRisk[];
+  /** nothing recognised, or not all of it read: the window has to say so */
+  unknown: boolean;
+}
+
+const isBytes = (v: unknown): boolean => typeof v === 'string' && /^0x(?:[0-9a-fA-F]{2})*$/.test(v);
+
+function describeTransfer(primaryType: string, m: Record<string, unknown>): TypedRisk | null {
+  const to = asAddress(m.to);
+  if (!to || !asAddress(m.from)) return null;
+  const amount = m.value ?? m.amount;
+  if (amount === undefined) return null;
+  if (!('validBefore' in m || 'validAfter' in m) && !/transfer|authoriz/i.test(primaryType)) return null;
+  return { kind: 'transfer', to, token: asAddress(m.token), amount: asBig(amount) };
+}
+
+function describeCall(m: Record<string, unknown>): TypedRisk | null {
+  if (isBytes(m.functionSignature)) return { kind: 'call' };
+  const to = asAddress(m.to) ?? asAddress(m.target);
+  return to && (isBytes(m.data) || isBytes(m.callData)) ? { kind: 'call', to } : null;
+}
+
+function describeOrder(m: Record<string, unknown>): TypedRisk | null {
+  const has = (...keys: string[]): boolean => keys.some((k) => k in m);
+  const order = (has('offerer') && has('offer', 'consideration'))
+    || (has('sellToken') && has('buyToken'))
+    || (has('maker', 'signer', 'trader') && has(
+      'collection', 'makerAsset', 'makerToken', 'makerAmount', 'makerAssetAmount', 'makingAmount',
+      'makerAssetData', 'takerAsset', 'takerToken', 'takerAmount', 'takerAssetAmount', 'takingAmount',
+    ));
+  return order ? { kind: 'order' } : null;
+}
+
+/**
+ * What a typed signature hands over, for the shapes in use. Reads nested
+ * structs too, because an order can sit inside a bulk-order tree and a permit
+ * inside a wrapper. Pass a document from canonicalizeTypedData: only there is
+ * every field a signed one.
+ */
+export function readTypedData(typed: unknown): TypedReading {
+  const doc = typed as { primaryType?: unknown; message?: unknown } | null;
+  const risks: TypedRisk[] = [];
+  let nodes = 0;
+  let cut = false;
+  const visit = (v: unknown, primaryType: string, depth: number): void => {
+    if (!v || typeof v !== 'object') return;
+    if (depth > 40 || ++nodes > 5_000) { cut = true; return; }
+    if (Array.isArray(v)) { for (const item of v) visit(item, '', depth + 1); return; }
+    const m = v as Record<string, unknown>;
+    const grant = describeTypedGrant({ primaryType, message: m });
+    const risk = grant ? { kind: 'grant' as const, grant }
+      : describeTransfer(primaryType, m) ?? describeOrder(m) ?? describeCall(m);
+    if (risk && !(risk.kind === 'order' && risks.some((r) => r.kind === 'order'))) risks.push(risk);
+    for (const item of Object.values(m)) visit(item, '', depth + 1);
+  };
+  visit(doc?.message, typeof doc?.primaryType === 'string' ? doc.primaryType : '', 0);
+  return { risks, unknown: cut || risks.length === 0 };
 }

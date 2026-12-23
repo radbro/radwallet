@@ -11,6 +11,20 @@
   gas apply.
 - Add extension icons from 16 to 128 px that show on light and dark toolbars.
 - Add a privacy policy and link it from SETTINGS → ABOUT.
+- Fix eight faults in the site approval window. An AI-assisted review found
+  them. It was not an independent audit. The window now:
+  - ignores typed-data fields that the signature does not cover, and refuses
+    values that do not fit their declared type;
+  - shows ERC-1155 transfers, and separates NFTs that leave from NFTs that arrive;
+  - finds permissions inside nested multicalls, and names single-NFT approvals;
+  - marks a token as unverified, with its address, when it is not on the
+    wallet's list;
+  - simulates with real fees and block values, so a contract cannot find the
+    simulation by reading zeros;
+  - names a failed asset simulation and keeps SIGN off;
+  - warns about signed transfers, trade orders and relayed calls, lists every
+    token in a batch, and says when it does not recognise a signature;
+  - shows the largest permission for each address, and shows every permission.
 
 ## v0.10.1 — public source alpha, released 2026-12-05
 

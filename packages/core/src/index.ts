@@ -14,6 +14,7 @@ export * from './amounts.js';
 export * from './allowance.js';
 export * from './chains.js';
 export * from './simulate.js';
+export * from './notices.js';
 export * from './tokens.js';
 export * from './stealth.js';
 export * from './nfts.js';

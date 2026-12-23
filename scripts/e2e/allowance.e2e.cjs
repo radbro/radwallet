@@ -7,7 +7,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = (() => { try { return require('playwright'); } catch { return require('playwright-core'); } })();
-const { decodeFunctionData, encodeFunctionData, erc20Abi, maxUint256, parseUnits } = require('viem');
+const {
+  decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, erc20Abi, maxUint160, maxUint256,
+  multicall3Abi, pad, parseAbi, parseUnits, toEventSelector, toHex,
+} = require('viem');
 
 const dist = process.env.ALLOWANCE_DIST_DIR
   ? path.resolve(process.env.ALLOWANCE_DIST_DIR)
@@ -34,18 +37,18 @@ async function openApproval(browser, decimals, options = {}) {
   const heldPreview = deferred();
   const request = {
     id: `allowance-${decimals}`, origin: 'https://allowance-fixture.invalid',
-    method: 'eth_sendTransaction',
-    params: [options.transaction ?? { from: owner, to: token, data: approve(options.requestedAmount ?? maxUint256) }],
+    method: options.typed ? 'eth_signTypedData_v4' : 'eth_sendTransaction',
+    params: options.typed ? [owner, options.typed] : [options.transaction ?? { from: owner, to: token, data: approve(options.requestedAmount ?? maxUint256) }],
     // The selected wallet remains on Ethereum; token units must come from
     // the approval's Base endpoint, never the selected network's endpoint.
     chainId: 8453, endpoint: `${origin}/request-rpc`,
   };
-  await context.addInitScript(({ request, owner, origin }) => {
+  await context.addInitScript(({ request, owner, origin, secondNode }) => {
     const storage = {
       chainId: '1',
       pools: JSON.stringify({
         1: { endpoints: [`${origin}/selected-rpc`], epoch: 0 },
-        8453: { endpoints: [`${origin}/approval-pool-rpc`], epoch: 0 },
+        8453: { endpoints: [`${origin}/approval-pool-rpc`, ...(secondNode ? [`${origin}/second-pool-rpc`] : [])], epoch: 0 },
       }),
     };
     const status = { locked: false, accounts: [{
@@ -75,7 +78,7 @@ async function openApproval(browser, decimals, options = {}) {
       set(items, callback) { Object.assign(storage, items); callback?.(); },
     } };
     window.chrome = chrome;
-  }, { request, owner, origin });
+  }, { request, owner, origin, secondNode: Boolean(options.secondNode) });
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) {
@@ -104,6 +107,13 @@ async function openApproval(browser, decimals, options = {}) {
         if (options.holdAmount !== undefined && body.params[0].data === approve(options.holdAmount)) {
           await heldPreview.promise;
           error = { code: 3, message: 'execution reverted: stale preview' };
+        } else if (options.symbol && body.params[0].data.startsWith('0x82ad56cb')) {
+          // aggregate3: the unknown token answers symbol, name, decimals
+          const text = encodeFunctionResult({ abi: erc20Abi, functionName: 'symbol', result: options.symbol });
+          result = encodeFunctionResult({
+            abi: multicall3Abi, functionName: 'aggregate3',
+            result: [text, text, pad('0x6')].map((returnData) => ({ success: true, returnData })),
+          });
         } else result = '0x';
       } else if (body.method === 'eth_estimateGas') result = '0xc350';
       else if (body.method === 'eth_gasPrice') result = '0x3b9aca00';
@@ -111,7 +121,11 @@ async function openApproval(browser, decimals, options = {}) {
       else if (body.method === 'eth_getTransactionCount') result = '0x0';
       else if (body.method === 'eth_getBlockByNumber') result = { number: '0x123', baseFeePerGas: '0x3b9aca00', transactions: [] };
       else if (body.method === 'eth_maxPriorityFeePerGas') result = '0x1';
-      else if (body.method === 'eth_simulateV1') result = [{ calls: [{ status: '0x1', gasUsed: '0xc350', logs: [] }] }];
+      else if (body.method === 'eth_simulateV1') {
+        const sim = options.sim ?? {};
+        if (sim.unsupported) error = { code: -32601, message: 'the method eth_simulateV1 does not exist' };
+        else result = [{ calls: [{ status: url.pathname === '/second-pool-rpc' ? '0x1' : sim.status ?? '0x1', gasUsed: '0xc350', logs: sim.logs ?? [] }] }];
+      }
       else {
         unexpected.push(body.method);
         error = { code: -32601, message: 'Fixture has no signing or broadcast method' };
@@ -157,6 +171,137 @@ async function waitEnabled(page, button) {
   await button.waitFor();
   await page.waitForFunction((element) => !element.disabled, await button.elementHandle());
   assert.equal(await button.isEnabled(), true);
+}
+
+/**
+ * The eight approval-window findings of the 2026-12 security review, each as
+ * the page a user would see. Typed requests go through the background's own
+ * canonicalizer first, exactly as background-entry.ts does.
+ */
+async function approvalWindowFindings(browser) {
+  const load = (p) => require('tsx/cjs/api').require(p, __filename);
+  const { canonicalizeTypedData } = load('../../packages/core/src/request.ts');
+  const other = '0x5555555555555555555555555555555555555555';
+  const topic = (a) => pad(a);
+  const uints = (...ns) => encodeAbiParameters(ns.map(() => ({ type: 'uint256' })), ns);
+  const abi = parseAbi(['function multicall(bytes[])', 'function safeTransferFrom(address,address,uint256,uint256,bytes)']);
+  const multicall = (...calls) => encodeFunctionData({ abi, functionName: 'multicall', args: [calls] });
+  const transferTopic = toEventSelector('Transfer(address,address,uint256)');
+  const approvalTopic = toEventSelector('Approval(address,address,uint256)');
+  const call = (data) => ({ from: owner, to: token, data });
+  const show = async (options, check) => {
+    const w = await openApproval(browser, 6, { finite: true, ...options });
+    try {
+      const text = async () => (await w.page.textContent('.content')).replace(/\s+/g, ' ');
+      if (options.typed) await w.page.getByText('TYPED DATA', { exact: false }).waitFor();
+      else await w.page.waitForFunction(() => !document.body.textContent.includes('SIMULATION INTENSIFIES'));
+      await check(await text(), w, text);
+    } finally { await w.close(); }
+  };
+
+  // 1. undeclared fields beside an unlimited permit
+  const permit = (extra) => canonicalizeTypedData({
+    types: { Permit: ['owner', 'spender'].map((name) => ({ name, type: 'address' })).concat(['value', 'nonce', 'deadline'].map((name) => ({ name, type: 'uint256' }))) },
+    primaryType: 'Permit',
+    domain: { name: 'USD Coin', version: '2', chainId: 8453, verifyingContract: token },
+    message: { owner, spender, value: maxUint256.toString(), nonce: 0, deadline: 9, ...extra },
+  }, 8453);
+  for (const extra of [{}, { details: { token: other, amount: '0' } }, { allowed: false }]) {
+    await show({ typed: permit(extra) }, (body) => {
+      assert.ok(body.includes(`THIS SIGNATURE LETS ${spender} SPEND ANY AMOUNT OF ${token}`), body);
+      assert.equal(body.includes('SPEND 0'), false);
+      assert.equal(body.includes(other), false, 'a field nobody signs must not be shown');
+    });
+  }
+  console.log('PASS finding 1: undeclared permit fields change nothing in the window');
+
+  // 2. ERC-1155
+  await show({
+    transaction: call(encodeFunctionData({ abi, functionName: 'safeTransferFrom', args: [owner, other, 7n, 5n, '0x'] })),
+    symbol: 'ITEMS',
+    sim: { logs: [{ address: token, topics: [toEventSelector('TransferSingle(address,address,address,uint256,uint256)'), topic(owner), topic(owner), topic(other)], data: uints(7n, 5n) }] },
+  }, (body) => {
+    assert.match(body, /− OUTITEMS 5 × #7/);
+    assert.equal(body.includes('no transfer'), false);
+  });
+  console.log('PASS finding 2: an ERC-1155 transfer is shown leaving');
+
+  // 3. an NFT approval two multicalls deep
+  await show({
+    transaction: call(multicall(multicall(approve(874n)))),
+    sim: { logs: [{ address: token, topics: [approvalTopic, topic(owner), topic(spender), toHex(874n, { size: 32 })], data: '0x' }] },
+  }, (body) => assert.ok(body.includes(`THIS CALL LETS ${spender} MOVE NFT #874`), body));
+  console.log('PASS finding 3: an NFT approval inside nested multicalls is named');
+
+  // 4. a token that calls itself USDC
+  await show({
+    transaction: call('0x12345678'), symbol: 'USDC',
+    sim: { logs: [{ address: other, topics: [transferTopic, topic(spender), topic(owner)], data: uints(5_000_000_000n) }] },
+  }, async (body, w) => {
+    assert.match(body, /\+ IN5000 USDC/);
+    assert.ok(body.includes('UNVERIFIED: USES THE NAME OF A KNOWN ASSET') && body.includes(other), body);
+    await w.page.screenshot({ path: process.env.FINDINGS_SHOT || path.join(require('node:os').tmpdir(), 'radwallet-unverified.png'), fullPage: true });
+  });
+  console.log('PASS finding 4: a token with a listed name is marked unverified, with its address');
+
+  // 5. the simulation runs with real fees and block values
+  await show({ transaction: call('0x12345678') }, (_body, w) => {
+    const sent = w.rpc.find((c) => c.method === 'eth_simulateV1').params[0].blockStateCalls[0];
+    assert.equal(sent.blockOverrides.baseFeePerGas, '0x3b9aca00');
+    assert.ok(BigInt(sent.calls[0].maxFeePerGas) > 0n);
+    const plain = w.rpc.find((c) => c.method === 'eth_call' && c.params[0].data === '0x12345678');
+    assert.ok(BigInt(plain.params[0].maxFeePerGas) > 0n);
+  });
+  console.log('PASS finding 5: no simulated call runs at gas price zero');
+
+  // 6. the asset simulation reverts, or cannot run
+  const failing = { transaction: call('0x12345678'), sim: { status: '0x0' } };
+  await show(failing, async (body, w, text) => {
+    assert.ok(body.includes('THE ASSET SIMULATION FAILED'), body);
+    assert.equal(await w.sign.isEnabled(), false, 'SIGN stays off');
+    failing.sim.status = '0x1';
+    await w.page.getByRole('button', { name: 'TRY AGAIN', exact: true }).click();
+    await waitEnabled(w.page, w.sign);
+    assert.equal((await text()).includes('THE ASSET SIMULATION FAILED'), false);
+  });
+  await show({ transaction: call('0x12345678'), sim: { status: '0x0' }, secondNode: true }, async (body, w) => {
+    assert.equal(body.includes('THE ASSET SIMULATION FAILED'), false, 'one node behind the others must not decide');
+    await waitEnabled(w.page, w.sign);
+  });
+  await show({ transaction: call('0x12345678'), sim: { unsupported: true } }, async (body, w) => {
+    assert.ok(body.includes('WHAT MOVES IS UNKNOWN'), body);
+    await waitEnabled(w.page, w.sign);
+  });
+  console.log('PASS finding 6: a failed asset simulation is named and keeps SIGN off');
+
+  // 7. signatures that move assets
+  const typed = (types, primaryType, message) => canonicalizeTypedData({
+    types, primaryType, domain: { name: 'X', chainId: 8453, verifyingContract: token }, message,
+  }, 8453);
+  const f = (type, name) => ({ type, name });
+  await show({ typed: typed({ TransferWithAuthorization: [f('address', 'from'), f('address', 'to'), f('uint256', 'value'), f('uint256', 'validBefore')] },
+    'TransferWithAuthorization', { from: owner, to: other, value: 5, validBefore: 9 }) },
+  (body) => assert.ok(body.includes(`THIS SIGNATURE SENDS 5 (raw units) OF ${token} TO ${other}`), body));
+  await show({ typed: typed({ PermitBatch: [f('D[]', 'details'), f('address', 'spender')], D: [f('address', 'token'), f('uint160', 'amount')] },
+    'PermitBatch', { spender, details: [{ token: other, amount: 1 }, { token: replacementToken, amount: maxUint160.toString() }] }) },
+  (body) => assert.ok(body.includes(`1 (raw units) OF ${other}`) && body.includes(`ANY AMOUNT OF ${replacementToken}`), body));
+  await show({ typed: typed({ OrderComponents: [f('address', 'offerer'), f('uint256[]', 'offer')] }, 'OrderComponents', { offerer: owner, offer: [1] }) },
+    (body) => assert.ok(body.includes('THIS SIGNATURE IS A TRADE ORDER'), body));
+  await show({ typed: typed({ Mail: [f('string', 'contents')] }, 'Mail', { contents: 'hi\u202Eevil' }) }, (body) => {
+    assert.ok(body.includes('does not recognise this signature'), body);
+    assert.ok(body.includes('<U+202E>'), 'hidden characters in a typed message are spelled out');
+  });
+  console.log('PASS finding 7: transfers, batches, orders and unknown signatures are named');
+
+  // 8. a small approve in front of a large one, and many in front of one
+  await show({ transaction: call(multicall(approve(1n), approve(maxUint256))) }, (body) => {
+    assert.ok(body.includes(`THIS CALL LETS ${spender} SPEND ANY AMOUNT`), body);
+    assert.equal(body.includes('SPEND 1 '), false);
+  });
+  const crowd = [1n, 2n, 3n, 4n].map((n) => encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [pad(toHex(n), { size: 20 }), 1n] }));
+  await show({ transaction: call(multicall(...crowd, approve(maxUint256))) },
+    (body) => assert.ok(body.includes(`THIS CALL LETS ${spender} SPEND ANY AMOUNT`), 'no permission may be folded away'));
+  console.log('PASS finding 8: the largest permission is the one shown');
 }
 
 (async () => {
@@ -327,5 +472,6 @@ async function waitEnabled(page, button) {
       console.log('PASS large finite allowance: six-decimal threshold normalized before rewriting');
     } finally { await largeFinite.close(); }
 
+  await approvalWindowFindings(browser);
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -79,7 +79,8 @@ test('transaction preview: one wei of value or gas never displays as zero', asyn
     for await (const chunk of request) json += chunk;
     const body = JSON.parse(json);
     response.setHeader('content-type', 'application/json');
-    response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: body.method === 'eth_call' ? '0x' : '0x1' }));
+    response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: body.method === 'eth_call' ? '0x'
+      : body.method === 'eth_getBlockByNumber' ? { number: '0x1', baseFeePerGas: '0x1', transactions: [] } : '0x1' }));
   });
   await new Promise<void>((resolve) => rpc.listen(0, '127.0.0.1', resolve));
   try {

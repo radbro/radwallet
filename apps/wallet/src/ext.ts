@@ -7,8 +7,8 @@
  *      `chrome` for compatibility, but that alias is callback-only — a bare
  *      `chrome.storage.local.get(k).then(...)` works in Chrome and explodes in
  *      Firefox. `call()` below turns either dialect into a promise.
- *   2. The promise-style `browser` namespace exists ONLY in Firefox, so it
- *      doubles as our engine sniff (`IS_FIREFOX`).
+ *   2. `browser` existing says NOTHING about the engine: Chrome 148+ defines
+ *      it too. `runtime.getBrowserInfo` is the Firefox-only sniff (`IS_FIREFOX`).
  *   3. Anything genuinely divergent (today: the proxy API used for Tor
  *      routing) gets an explicit fork here, not at the call site.
  *
@@ -21,8 +21,10 @@ const g = globalThis as any;
 /** callback-style extension namespace, present in both browsers */
 export const ext: any = typeof chrome !== 'undefined' ? chrome : undefined;
 
-/** promise-style namespace — Firefox only */
-const gecko: any = g.browser?.runtime?.id ? g.browser : undefined;
+/** promise-style namespace, set on Firefox only — see rule 2 above */
+const gecko: any = g.browser?.runtime?.id && typeof g.browser.runtime.getBrowserInfo === 'function'
+  ? g.browser
+  : undefined;
 
 /** true when we are running inside the extension (not the PWA/demo build) */
 export const IS_EXTENSION = !!(ext?.runtime?.id && ext?.storage?.local);

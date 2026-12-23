@@ -56,6 +56,9 @@ price history, and GeckoTerminal charts have separate disclosures.
 KyberSwap receives the pair, amount, wallet address, and IP when enabled.
 The wallet requests no platform or referral fee.
 
+Use `https://github.com/radbro/radwallet/blob/main/PRIVACY.md` as the privacy
+policy URL. Update `PRIVACY.md` when a default RPC host or a service changes.
+
 Store copy must state no telemetry, no wallet server, and 0% added wallet swap
 fee. State that gas and venue fees still apply. Link the GPL-3.0 source and
 published reproducible-build hashes. Validate the actual upload package with

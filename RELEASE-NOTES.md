@@ -5,6 +5,12 @@
 - Add Ink (57073) and Ink Sepolia (763373).
 - Sweep Ink balances on every refresh, with Ethereum, Base and Robinhood.
   Ink's RPC nodes now see each wallet address on every refresh.
+- Fix Tor routing on Chrome 148 and later. The switch failed there because the
+  wallet took Chrome for Firefox.
+- Replace the extension description. It claimed "no fees", but pool fees and
+  gas apply.
+- Add extension icons from 16 to 128 px that show on light and dark toolbars.
+- Add a privacy policy and link it from SETTINGS → ABOUT.
 
 ## v0.10.1 — public source alpha, released 2026-12-05
 

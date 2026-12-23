@@ -3,14 +3,23 @@
   "name": "RADWALLET — the Radbro Privacy Wallet",
   "short_name": "RADWALLET",
   "version": "0.10.1",
-  "description": "The best and only wallet on the World Wide Web. No accounts. No tracking. No fees. Just check the chain.",
+  "description": "Privacy-first EVM wallet. No telemetry, no wallet server, no added swap fee. Public alpha, not yet audited.",
   "icons": {
-    "192": "icons/icon-192.png",
-    "512": "icons/icon-512.png"
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "64": "icons/icon-64.png",
+    "128": "icons/icon-128.png"
   },
   "action": {
     "default_popup": "index.html",
-    "default_title": "RADWALLET"
+    "default_title": "RADWALLET",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "64": "icons/icon-64.png"
+    }
   },
   "background": { "service_worker": "background.js", "type": "module" },
   "side_panel": { "default_path": "index.html?panel=1" },

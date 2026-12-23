@@ -108,6 +108,29 @@ function checkPair(pair) {
       extraInChrome.length ? ` (+${extraInChrome.join(',')} on chrome, UI-only)` : ''}`);
   }
 
+  // ---- store metadata: both stores refuse or mangle a package without it ----
+  // A PNG's IHDR holds its width and height at bytes 16 and 20.
+  for (const [dist, m] of [[chromeDist, chromeManifest], [firefoxDist, ffManifest]]) {
+    const name = relative(root, dist);
+    for (const size of ['16', '32', '48', '128']) {
+      if (!m.icons?.[size]) fail(`${name}: manifest icons need a ${size}px entry (Chrome requires 128)`);
+    }
+    for (const set of [m.icons, m.action?.default_icon, m.sidebar_action?.default_icon]) {
+      for (const [size, file] of Object.entries(set ?? {})) {
+        const p = join(dist, file);
+        if (!existsSync(p)) { fail(`${name}: ${file} is missing`); continue; }
+        const png = readFileSync(p);
+        if (png.readUInt32BE(16) !== Number(size) || png.readUInt32BE(20) !== Number(size)) {
+          fail(`${name}: ${file} is ${png.readUInt32BE(16)}x${png.readUInt32BE(20)}, declared ${size}px`);
+        }
+      }
+    }
+    if (!m.description || m.description.length > 132) {
+      fail(`${name}: description must be 1-132 characters (Chrome), got ${m.description?.length ?? 0}`);
+    }
+  }
+  pass(`${tag} icon sizes and description length fit both stores`);
+
   // ---- docking: each browser gets its own key, pointed at the same page ----
   const chromePanel = chromeManifest.side_panel?.default_path;
   const ffPanel = ffManifest.sidebar_action?.default_panel;

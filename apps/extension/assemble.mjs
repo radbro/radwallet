@@ -43,7 +43,7 @@ function firefoxManifest(chromeManifest) {
   m.sidebar_action = {
     default_panel: panelPath,
     default_title: m.short_name,
-    default_icon: { 192: 'icons/icon-192.png' },
+    default_icon: m.action.default_icon,
     open_at_install: false,
   };
   // AMO needs a stable id. The floor is 140 desktop / 142 Android: that is

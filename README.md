@@ -119,6 +119,8 @@ routing needs a local SOCKS5 service. It routes approved RPC hosts through
 that service. Stealth receiving uses fresh addresses. Transactions and
 announcements remain public.
 
+Read [PRIVACY.md](PRIVACY.md) for the full list of stored data and contacted hosts.
+
 Transactions require a preview before signing. Unlimited ERC-20 allowances
 are rewritten to a bounded amount by default. Users can inspect and change
 the limit. A signer refuses a request for an address outside its authority.

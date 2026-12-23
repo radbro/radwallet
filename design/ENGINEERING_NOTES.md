@@ -100,6 +100,19 @@ and third-party behavior before changing an integration.
 - The indexer settings rows wrap at words. The Moralis row used to push a
   372px popup to 410px.
 
+## Browser detection
+
+Chrome 148 and later define `browser` next to `chrome`. The presence of
+`browser` does not identify Firefox. `ext.ts` checks for
+`browser.runtime.getBrowserInfo`, which only Firefox has. The old check sent
+Chrome a Firefox proxy request, so the Tor switch failed. The Chrome extension
+suite now drives the switch and reads the proxy setting back from the browser.
+
+The extension icons in `apps/extension/static/icons/` use the head from
+`icon-512.png`, brightened, on a `#FFE000` square. The 128 px file keeps the
+16 px transparent margin that the Chrome Web Store asks for. `lint:firefox`
+checks each icon's real size and the 132-character description limit.
+
 ## Privacy and evidence
 
 Optional external services require consent and disclose their shared data.

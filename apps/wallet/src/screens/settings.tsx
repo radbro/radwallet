@@ -837,6 +837,8 @@ export function Settings() {
               <tr><td>version</td><td class="white">v{__APP_VERSION__}</td></tr>
               <tr><td>source code</td><td class="white"><a href="https://github.com/radbro/radwallet"
                 target="_blank" rel="noreferrer">GitHub ↗</a></td></tr>
+              <tr><td>privacy policy</td><td class="white"><a href="https://github.com/radbro/radwallet/blob/main/PRIVACY.md"
+                target="_blank" rel="noreferrer">PRIVACY.md ↗</a></td></tr>
             </table>
             <div class="note">RPC assignments are not a request log. Failover can contact other endpoints.</div>
           </div>

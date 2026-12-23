@@ -92,6 +92,41 @@ async function stopExtensionWorker(ctx, pg, extId) {
   await popup.waitForSelector('.balance .big', { timeout: 20000 });
   console.log('1. WALLET CREATED');
 
+  // Chrome 148+ defines `browser` as well as `chrome`, so the wallet once took
+  // Chrome for Firefox and sent Chrome a Firefox proxy request. Drive the real
+  // switch and read the setting back from the browser, not from the checkbox.
+  const proxyMode = () => sw.evaluate(() => new Promise((resolve) => {
+    chrome.proxy.settings.get({}, (d) => resolve({
+      mode: d.value.mode, level: d.levelOfControl, pac: d.value.pacScript?.data ?? '',
+    }));
+  }));
+  const torPage = await ctx.newPage();
+  const openTor = async () => {
+    await torPage.goto(`chrome-extension://${extId}/index.html`);
+    await torPage.click('.tabbar .tab:has-text("SETTINGS")');
+    await torPage.click('text=NETWORKS');
+    const box = torPage.locator('label.row', { hasText: 'Tor/SOCKS routing' }).locator('input');
+    await box.waitFor();
+    return box;
+  };
+  const hasBrowserNamespace = await sw.evaluate(() => !!globalThis.browser?.runtime?.id);
+  assert((await proxyMode()).mode !== 'pac_script', 'a fresh profile already has a PAC proxy');
+  await (await openTor()).click();
+  await torPage.waitForSelector('text=Tor routing enabled for', { timeout: 10000 });
+  const torSet = await proxyMode();
+  assert(torSet.mode === 'pac_script' && torSet.level === 'controlled_by_this_extension'
+    && torSet.pac.includes('127.0.0.1:9050'), `Tor switch did not set the proxy: ${JSON.stringify(torSet)}`);
+  const torBox = await openTor();
+  await torPage.waitForFunction(() => [...document.querySelectorAll('label.row')]
+    .find((l) => l.textContent.includes('Tor/SOCKS routing'))?.querySelector('input').checked,
+  null, { timeout: 10000 });
+  await torBox.click();
+  await torPage.waitForSelector('text=Tor routing turned off', { timeout: 10000 });
+  const torCleared = await proxyMode();
+  assert(torCleared.mode !== 'pac_script', `Tor switch did not clear the proxy: ${JSON.stringify(torCleared)}`);
+  await torPage.close();
+  console.log('1-. TOR SWITCH: sets, survives a reload, clears; browser namespace present:', hasBrowserNamespace);
+
   const dapp = await ctx.newPage();
   await dapp.goto('http://127.0.0.1:18926/');
 

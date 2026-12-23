@@ -1,7 +1,7 @@
 {
   "name": "RADWALLET",
   "short_name": "RADWALLET",
-  "description": "The best and only wallet on the World Wide Web. No accounts. No tracking. No fees.",
+  "description": "Privacy-first EVM wallet. No telemetry, no wallet server, no added swap fee. Public alpha, not yet audited.",
   "start_url": ".",
   "display": "standalone",
   "background_color": "#000000",

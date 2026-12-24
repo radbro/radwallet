@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## v0.11.0 — public source alpha, not released yet
 
 - Add Ink (57073) and Ink Sepolia (763373).
 - Sweep Ink balances on every refresh, with Ethereum, Base and Robinhood.
@@ -65,6 +65,9 @@
   - Sending: the wallet warns when an ENS name gives an Ethereum address and you
     send on another network.
 - Correct the privacy policy to match this behavior.
+- Correct the approval window for a plain token approval. It said that the
+  simulation saw no approval. It now says that the request sets a spending limit.
+- Stop breaking words in the middle in the transaction panels.
 
 ## v0.10.1 — public source alpha, released 2026-12-05
 

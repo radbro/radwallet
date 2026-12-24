@@ -226,6 +226,18 @@ async function approvalWindowFindings(browser) {
   });
   console.log('PASS finding 2: an ERC-1155 transfer is shown leaving');
 
+  // a plain approval moves nothing, but it must not be described as nothing
+  const plain = await openApproval(browser, 6, {
+    finite: true, transaction: call(approve(5_000_000n)),
+    sim: { logs: [{ address: token, topics: [approvalTopic, topic(owner), topic(spender)], data: uints(5_000_000n) }] },
+  });
+  try {
+    plain.metadata.resolve();
+    await plain.page.getByText('this request sets the token spending limit below').waitFor();
+    assert.equal((await plain.page.textContent('.content')).includes('no transfer or approval'), false);
+  } finally { await plain.close(); }
+  console.log('PASS a plain approval is not described as no approval');
+
   // 3. an NFT approval two multicalls deep
   await show({
     transaction: call(multicall(multicall(approve(874n)))),

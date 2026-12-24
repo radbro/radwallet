@@ -519,7 +519,7 @@ label.row input:disabled + span{color:#9c9c9c}
 .simrow{display:flex; gap:8px; font-size:14px; padding:6px 4px; border-bottom:1px dashed #333}
 .simrow .dir{width:52px; font-weight:bold}
 .simrow.out .dir{color:var(--red)} .simrow.in .dir{color:var(--grn)}
-.simrow .what{color:#fff; word-break:break-all}
+.simrow .what{color:#fff; min-width:0; overflow-wrap:anywhere}
 .simrow .unverified{display:block; font-size:11px; color:var(--red); word-break:normal; overflow-wrap:anywhere}
 
 .seedbox{border:1px dashed var(--yl); padding:10px; margin:10px 0; font-size:15px; color:#fff;

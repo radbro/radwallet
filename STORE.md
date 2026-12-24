@@ -59,6 +59,10 @@ The wallet requests no platform or referral fee.
 Use `https://github.com/radbro/radwallet/blob/main/PRIVACY.md` as the privacy
 policy URL. Update `PRIVACY.md` when a default RPC host or a service changes.
 
+The store screenshots are in `design/store/`, 1280x800, for both stores. After a
+screen changes, run `npm run build && node scripts/store-shots.cjs`. It needs
+`anvil` and network, and it uses a throwaway wallet on a local mainnet fork.
+
 Store copy must state no telemetry, no wallet server, and 0% added wallet swap
 fee. State that gas and venue fees still apply. Link the GPL-3.0 source and
 published reproducible-build hashes. Validate the actual upload package with

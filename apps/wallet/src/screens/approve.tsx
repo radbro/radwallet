@@ -473,7 +473,9 @@ export function Approve() {
             <div class="simrow"><span class="what dim">
               {notices.length > 0
                 ? 'no ETH or token transfer happens now. the permission above is what you are signing.'
-                : hasCalldata
+                : decodedApprove
+                  ? 'no ETH or token transfer happens now. this request sets the token spending limit below.'
+                  : hasCalldata
                   ? 'the simulation saw no transfer or approval for this wallet. a contract can change other things that leave no record here.'
                   : 'the simulation found no ETH or token transfers for this wallet'}
             </span></div>

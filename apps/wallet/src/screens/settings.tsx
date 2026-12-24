@@ -222,17 +222,17 @@ export function Settings() {
   const host = (() => { try { return new URL(endpoint.value).host; } catch { return endpoint.value; } })();
 
   function setFeed(next: typeof p.priceFeed) {
-    prefs.value = { ...p, priceFeed: next };
+    prefs.value = { ...prefs.value, priceFeed: next };
     void persistPrefs();
   }
 
   function setIndexer(next: typeof p.indexer) {
-    prefs.value = { ...p, indexer: next };
+    prefs.value = { ...prefs.value, indexer: next };
     void persistPrefs();
   }
 
   function toggle(key: 'testnets' | 'loadArt') {
-    prefs.value = { ...p, [key]: !p[key] };
+    prefs.value = { ...prefs.value, [key]: !p[key] };
     void persistPrefs();
     // turning testnets on changes which chains get swept, and nobody should
     // have to find the refresh button to see the switch take effect
@@ -618,7 +618,7 @@ export function Settings() {
               <input
                 type="checkbox" checked={p.dexChart?.enabled === true}
                 onChange={() => {
-                  prefs.value = { ...p, dexChart: { enabled: !p.dexChart?.enabled } };
+                  prefs.value = { ...prefs.value, dexChart: { enabled: !p.dexChart?.enabled } };
                   void persistPrefs();
                 }}
               />
@@ -637,7 +637,7 @@ export function Settings() {
             <label class="row">
               <input type="checkbox" checked={p.aggregator?.enabled === true}
                 onChange={() => {
-                  prefs.value = { ...p, aggregator: { enabled: !p.aggregator?.enabled } };
+                  prefs.value = { ...prefs.value, aggregator: { enabled: !p.aggregator?.enabled } };
                   void persistPrefs();
                 }} />
               <span>Compare swaps with KyberSwap
@@ -708,7 +708,7 @@ export function Settings() {
               aria-label="text size"
               onInput={(e) => {
                 const v = Number((e.target as HTMLInputElement).value) / 100;
-                prefs.value = { ...p, uiScale: v };
+                prefs.value = { ...prefs.value, uiScale: v };
               }}
               onChange={() => void persistPrefs()}
             />
@@ -716,7 +716,7 @@ export function Settings() {
             {(p.uiScale ?? 1) !== 1 && (
               <button
                 class="act"
-                onClick={() => { prefs.value = { ...p, uiScale: 1 }; void persistPrefs(); }}
+                onClick={() => { prefs.value = { ...prefs.value, uiScale: 1 }; void persistPrefs(); }}
               >reset</button>
             )}
           </div>

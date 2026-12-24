@@ -54,6 +54,7 @@ import { statusOf, secretFrom, scanStealthWire, findStealthWire, STEALTH_REFUSAL
 import { ext, call, store, showBrowserNotification } from './ext.js';
 import { writeVault, readVault, openStoredVault, sealedVaultOnDisk, VAULT_EXISTS } from './storage.js';
 import { rememberSent } from './sent.js';
+import { withWindowLock } from './shared.js';
 import {
   confirmationWatchKey,
   mergeConfirmationWatches,
@@ -762,7 +763,7 @@ async function rememberTrackedTokens(chainId: number, raw: unknown): Promise<Kno
     : [];
   if (!candidates.length) return [];
   let added: KnownToken[] = [];
-  const write = trackedTokenWrite.then(async () => {
+  const write = trackedTokenWrite.then(() => withWindowLock('radwallet:customTokens', async () => {
     const stored = await store.get<string>('customTokens');
     let all: Record<number, KnownToken[]> = {};
     try { all = stored ? JSON.parse(stored) : {}; } catch { /* start from a valid map */ }
@@ -772,7 +773,7 @@ async function rememberTrackedTokens(chainId: number, raw: unknown): Promise<Kno
     added = next.slice(have.length);
     all = { ...all, [chainId]: next };
     await store.set({ customTokens: JSON.stringify(all) });
-  });
+  }));
   trackedTokenWrite = write.catch(() => {});
   await write;
   if (added.length) {

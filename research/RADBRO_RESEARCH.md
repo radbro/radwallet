@@ -229,8 +229,8 @@ research/assets/
 Provenance: screenshots taken with headless Chromium; NFT images resolved from the
 live V2/Radcats contracts (`tokenURI` → `radbro.xyz/api/.../metadata/{id}` → IPFS).
 Radbro artwork and branding are CC0, derive from the CC0 Milady ecosystem, and are
-used here with authorization from Radbro Webring Corporation, which develops
-RADWALLET and holds the Radbro IP rights. Screenshots of third-party interfaces
+used here with authorization from Radbro Webring Corporation, which holds the
+Radbro IP rights. Screenshots of third-party interfaces
 remain documentary design references rather than a claim over those interfaces.
 
 ---

@@ -67,7 +67,7 @@ import {
   openVault,
 } from '@radwallet/core';
 import {
-  session, onRemoteLocked, type SessionStatus, type SessionWrite, type VaultInit,
+  session, onRemoteLocked, SESSION_IS_REMOTE, type SessionStatus, type SessionWrite, type VaultInit,
 } from './session.js';
 import {
   IS_EXTENSION, HAS_SIDEBAR, CAN_REBIND_ACTION,
@@ -75,6 +75,7 @@ import {
 } from './ext.js';
 import { mergePools, parsePools, type Pools } from './pools.js';
 import { mergeNetworks, parseNetworks } from './networks.js';
+import { mergeAdded, mergeFields, parseAdded, sharedValue } from './shared.js';
 import { kv, readVault, requestPersistence, VAULT_EXISTS } from './storage.js';
 import { savedContacts, loadAddressBook, saveContact, type AddressBookContact } from './addressbook.js';
 import { loadWalletList, forgetWalletGroupLayout, resetWalletList } from './wallet-list.js';
@@ -215,21 +216,13 @@ export { CHAINS };
  * total just because a development node happened to be selected.
  */
 export const customNetworks = signal<CustomChainConfig[]>([]);
-/** the list as this window last read or wrote it (see mergeNetworks) */
-let networksBase: CustomChainConfig[] = [];
-const networkChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('radwallet:networks');
-(networkChannel as unknown as { unref?: () => void } | null)?.unref?.();
-
 /**
  * Take a list that another window changed, and bring the chain registry in line.
  * An approval window keeps the chains it opened with, because its request names
  * one of them. The background checks the stored list again before it signs.
  */
-function adoptNetworks(next: CustomChainConfig[], base: CustomChainConfig[]): void {
-  if (approveMode) return;
-  networksBase = base;
+function adoptNetworks(next: CustomChainConfig[]): void {
   const old = customNetworks.value;
-  if (JSON.stringify(next) === JSON.stringify(old)) return;
   const nextPools = { ...poolsAll.value };
   for (const network of old) {
     const now = next.find((n) => n.id === network.id);
@@ -248,35 +241,10 @@ function adoptNetworks(next: CustomChainConfig[], base: CustomChainConfig[]): vo
   void refresh();
 }
 
-/** Store this window's network changes, and take the ones other windows stored. */
-let networkWrite: Promise<unknown> = Promise.resolve();
-function saveNetworks(): Promise<void> {
-  const run = networkWrite.then(() => withWindowLock('radwallet:networks', async () => {
-    const raw = await storage.get('customNetworks');
-    const next = mergeNetworks(customNetworks.value, networksBase, parseNetworks(raw));
-    const text = JSON.stringify(next);
-    const changed = text !== (raw ?? '[]');
-    if (changed) await storage.set('customNetworks', text);
-    // an edit made during the write is still this window's own, and is saved next
-    const mine = mergeNetworks(customNetworks.value, networksBase, next);
-    adoptNetworks(mine, next);
-    if (changed) networkChannel?.postMessage('changed');
-  }));
-  networkWrite = run.catch(() => undefined);
-  return run;
-}
-
-/** another window stored a change: list its networks, and stop using ones it removed */
-if (networkChannel) {
-  networkChannel.onmessage = () => {
-    networkWrite = networkWrite.then(async () => {
-      const disk = parseNetworks(await storage.get('customNetworks'));
-      const mine = mergeNetworks(customNetworks.value, networksBase, disk);
-      adoptNetworks(mine, disk);
-    }).catch(() => undefined);
-  };
-  (networkChannel as unknown as { unref?: () => void }).unref?.();
-}
+const sharedNetworks = sharedValue<CustomChainConfig[]>('customNetworks', storage, {
+  base: [], parse: parseNetworks, mine: () => customNetworks.value, merge: mergeNetworks,
+  adopt: adoptNetworks, follows: !approveMode,
+});
 
 export async function addCustomNetwork(raw: unknown): Promise<CustomChainConfig> {
   // a switched-off network is out of the registry, so registering would not
@@ -379,53 +347,10 @@ function defaultPools(): Record<number, RpcPoolState> {
   return out;
 }
 export const poolsAll = signal<Record<number, RpcPoolState>>(defaultPools());
-/** the pools as this window last read or wrote them (see mergePools) */
-let poolsBase: Pools = poolsAll.value;
-const poolChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('radwallet:pools');
-(poolChannel as unknown as { unref?: () => void } | null)?.unref?.();
-
-function adoptPools(next: Pools): void {
-  poolsBase = next;
-  if (JSON.stringify(next) !== JSON.stringify(poolsAll.value)) poolsAll.value = next;
-}
-
-/** one window at a time reads, merges and writes */
-function withWindowLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
-  const locks = typeof navigator === 'undefined' ? undefined : (navigator as unknown as {
-    locks?: { request<R>(name: string, run: () => Promise<R>): Promise<R> };
-  }).locks;
-  return locks?.request ? locks.request(name, fn) : fn();
-}
-
-/** Store this window's pool changes, and take the ones other windows stored. */
-let poolWrite: Promise<unknown> = Promise.resolve();
-function savePools(): Promise<void> {
-  const run = poolWrite.then(() => withWindowLock('radwallet:pools', async () => {
-    const disk = parsePools(await storage.get('pools'));
-    const next = mergePools(poolsAll.value, poolsBase, disk);
-    const changed = JSON.stringify(next) !== JSON.stringify(disk);
-    if (changed) await storage.set('pools', JSON.stringify(next));
-    // an edit made during the write is still this window's own, and is saved next
-    adoptPools(mergePools(poolsAll.value, poolsBase, next));
-    poolsBase = next;
-    if (changed) poolChannel?.postMessage('changed');
-  }));
-  poolWrite = run.catch(() => undefined);
-  return run;
-}
-
-/** another window stored a change: use its nodes, and stop using ones it removed */
-if (poolChannel) {
-  poolChannel.onmessage = () => {
-    poolWrite = poolWrite.then(async () => {
-      const disk = parsePools(await storage.get('pools'));
-      const mine = mergePools(poolsAll.value, poolsBase, disk);
-      adoptPools(mine);
-      poolsBase = disk;
-    }).catch(() => undefined);
-  };
-  (poolChannel as unknown as { unref?: () => void }).unref?.();
-}
+const sharedPools = sharedValue<Pools>('pools', storage, {
+  base: poolsAll.value, parse: parsePools, mine: () => poolsAll.value, merge: mergePools,
+  adopt: (next) => { poolsAll.value = next; },
+});
 export const pool = computed<RpcPoolState>(
   () => poolsAll.value[chainId.value] ?? { endpoints: [...CHAINS[chainId.value].defaultEndpoints], epoch: 0 },
 );
@@ -517,6 +442,18 @@ let portfolioEpoch = 0;
 /** extra scan targets learned from swaps or pasted by the user; always on-device */
 export const customTokens = signal<Record<number, KnownToken[]>>({});
 export const customCollections = signal<Record<number, KnownCollection[]>>({});
+/** another window added these: scan for them here too */
+function adoptAdded(): void {
+  if (!approveMode && unlocked.value) void refresh();
+}
+const sharedTokens = sharedValue('customTokens', storage, {
+  base: customTokens.value, parse: parseAdded<KnownToken>, mine: () => customTokens.value,
+  merge: mergeAdded<KnownToken>, adopt: (next) => { customTokens.value = next; adoptAdded(); },
+});
+const sharedCollections = sharedValue('customCollections', storage, {
+  base: customCollections.value, parse: parseAdded<KnownCollection>, mine: () => customCollections.value,
+  merge: mergeAdded<KnownCollection>, adopt: (next) => { customCollections.value = next; adoptAdded(); },
+});
 export const blockNumber = signal<bigint>(0n);
 export const busy = signal<string | null>(null);
 export const toast = signal<string | null>(null);
@@ -548,6 +485,53 @@ export const prefs = signal({
    * three more endpoints learning your address for money that isn't money.
    */
   testnets: false,
+});
+/**
+ * Prefs written by an older build. The indexer used to be ONE provider with one
+ * key (`{ provider, key }`); it is now a rotated list, and a stored key must
+ * survive the upgrade rather than silently switching itself off.
+ */
+function migratePrefs(raw: unknown): Record<string, unknown> {
+  const p = { ...(raw as Record<string, unknown>) };
+  if (typeof p.autoLockMin !== 'number' || !Number.isInteger(p.autoLockMin)
+    || p.autoLockMin < 1 || p.autoLockMin > 240) p.autoLockMin = 15;
+  const idx = p.indexer as (Partial<IndexerConfig> & { provider?: string; key?: string }) | undefined;
+  if (idx && !Array.isArray(idx.entries)) {
+    const provider = idx.provider === 'moralis' || idx.provider === 'blockscout'
+      ? idx.provider
+      : 'alchemy';
+    p.indexer = {
+      enabled: idx.enabled === true,
+      entries: idx.key ? [{ provider, key: idx.key }] : [],
+    } satisfies IndexerConfig;
+  }
+  return p;
+}
+
+type Prefs = typeof prefs.value;
+const DEFAULT_PREFS: Prefs = prefs.value;
+
+function parsePrefs(raw: string | null): Prefs {
+  try {
+    const saved: unknown = JSON.parse(raw ?? '{}');
+    return migratePrefs({ ...DEFAULT_PREFS, ...(saved as object) }) as Prefs;
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+const sharedPrefs = sharedValue<Prefs>('prefs', storage, {
+  base: DEFAULT_PREFS, parse: parsePrefs, mine: () => prefs.value, merge: mergeFields,
+  adopt: (next) => {
+    const before = prefs.value;
+    prefs.value = next;
+    if (approveMode || !unlocked.value) return;
+    // the web app keeps one timer per tab, and this tab now shows the new time
+    if (next.autoLockMin !== before.autoLockMin && !SESSION_IS_REMOTE) {
+      void session.setAutoLock(next.autoLockMin).catch(() => undefined);
+    }
+    if (next.testnets !== before.testnets) void refresh();
+  },
 });
 
 export const account = computed<WalletAccount | null>(
@@ -873,28 +857,6 @@ export function boot(): Promise<void> {
 
 async function readStoredState(): Promise<void> {
 /**
- * Prefs written by an older build. The indexer used to be ONE provider with one
- * key (`{ provider, key }`); it is now a rotated list, and a stored key must
- * survive the upgrade rather than silently switching itself off.
- */
-function migratePrefs(raw: unknown): Record<string, unknown> {
-  const p = { ...(raw as Record<string, unknown>) };
-  if (typeof p.autoLockMin !== 'number' || !Number.isInteger(p.autoLockMin)
-    || p.autoLockMin < 1 || p.autoLockMin > 240) p.autoLockMin = 15;
-  const idx = p.indexer as (Partial<IndexerConfig> & { provider?: string; key?: string }) | undefined;
-  if (idx && !Array.isArray(idx.entries)) {
-    const provider = idx.provider === 'moralis' || idx.provider === 'blockscout'
-      ? idx.provider
-      : 'alchemy';
-    p.indexer = {
-      enabled: idx.enabled === true,
-      entries: idx.key ? [{ provider, key: idx.key }] : [],
-    } satisfies IndexerConfig;
-  }
-  return p;
-}
-
-/**
  * ArrowRPC's Robinhood tunnel now answers every JSON-RPC method with
  * Cloudflare 530/1033. Remove it from saved pools as well as new defaults,
  * while leaving every user-added endpoint untouched.
@@ -928,12 +890,12 @@ function migratePools(raw: unknown): Record<number, RpcPoolState> {
   ]);
   // read BEFORE applyStatus, which is what turns it back into an index
   wantedAddress = (sel ?? '').toLowerCase();
-  try { if (ct) customTokens.value = JSON.parse(ct); } catch { /* keep defaults */ }
-  try { if (cc) customCollections.value = JSON.parse(cc); } catch { /* keep defaults */ }
+  customTokens.value = parseAdded<KnownToken>(ct);
+  customCollections.value = parseAdded<KnownCollection>(cc);
   let customNetworkConfigs: CustomChainConfig[] = [];
   try { customNetworkConfigs = replaceCustomChains(cn ? JSON.parse(cn) : []); } catch { /* discard malformed local network data */ }
   customNetworks.value = customNetworkConfigs;
-  networksBase = customNetworkConfigs;
+  sharedNetworks.setBase(customNetworkConfigs);
   const savedPools = p ? migratePools(JSON.parse(p)) : {};
   const customPools = Object.fromEntries(customNetworkConfigs.map((network) => [
     network.id,
@@ -942,14 +904,17 @@ function migratePools(raw: unknown): Record<number, RpcPoolState> {
       : { endpoints: [network.endpoint], epoch: 0 },
   ]));
   poolsAll.value = { ...poolsAll.value, ...savedPools, ...customPools };
-  poolsBase = p ? parsePools(p) : p === null && !cn ? poolsAll.value : {};
+  sharedPools.setBase(p ? parsePools(p) : p === null && !cn ? poolsAll.value : {});
   await beforeRequests();
   // never awaited, and never fatal: storage that refuses a write must not keep
   // someone out of their wallet. The pools in memory are already right.
-  if (p || cn) void savePools().catch(() => undefined);
+  if (p || cn) void sharedPools.save().catch(() => undefined);
   // reads the list again, because another window can have changed it since
-  void saveNetworks().catch(() => undefined);
-  if (pr) prefs.value = { ...prefs.value, ...migratePrefs(JSON.parse(pr)) };
+  void sharedNetworks.save().catch(() => undefined);
+  prefs.value = parsePrefs(pr);
+  sharedPrefs.setBase(prefs.value);
+  // these read storage again too, and write only if this window holds more
+  void Promise.all([sharedPrefs.save(), sharedTokens.save(), sharedCollections.save()]).catch(() => undefined);
   if (portfolio) {
     try { portfolioSettings.value = cleanPortfolioSettings(JSON.parse(portfolio)); } catch { /* keep defaults */ }
   }
@@ -1019,11 +984,9 @@ export function undock(): void {
 }
 
 export async function persistPrefs(): Promise<void> {
-  await storage.set('prefs', JSON.stringify(prefs.value));
-  await storage.set('customTokens', JSON.stringify(customTokens.value));
-  await storage.set('customCollections', JSON.stringify(customCollections.value));
-  await saveNetworks();
-  await savePools();
+  await sharedPrefs.save();
+  await Promise.all([sharedTokens.save(), sharedCollections.save(), sharedNetworks.save()]);
+  await sharedPools.save();
   await storage.set('chainId', String(chainId.value));
   await storage.set('selectedAddress', accounts.value[selected.value]?.address ?? '');
   // legacy key some background paths read for the active chain's endpoint
@@ -1052,7 +1015,7 @@ export function adoptChain(id: number): void {
   if (id === chainId.value) return;
   if (!CHAIN_IDS.includes(id)) {
     // another window can add a network and select it before this one has read it
-    void saveNetworks().then(() => { if (CHAIN_IDS.includes(id)) adoptChain(id); }).catch(() => undefined);
+    void sharedNetworks.save().then(() => { if (CHAIN_IDS.includes(id)) adoptChain(id); }).catch(() => undefined);
     return;
   }
   chainId.value = id;
@@ -1893,7 +1856,7 @@ export async function trackSwapTokens(
     if (next.length === have.length) return;
     added = next.slice(have.length);
     customTokens.value = { ...customTokens.value, [chainIdIn]: next };
-    await storage.set('customTokens', JSON.stringify(customTokens.value));
+    await sharedTokens.save();
   });
   trackedTokenWrite = write.catch(() => {});
   await write;

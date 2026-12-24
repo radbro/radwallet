@@ -17,7 +17,7 @@
   },
   {
     "path": "ASSET-LICENSES.md",
-    "sha256": "4aed5fc61178c4dc50039ad1b954d072106ac2d0ab08d8550979e357f84c82b7"
+    "sha256": "2772e11c0cbcadde54094e8c5fb5b8f3ab0e62d861f2b65adcfda31badfe9239"
   },
   {
     "path": "LICENSE",
@@ -25,7 +25,7 @@
   },
   {
     "path": "PRIVACY.md",
-    "sha256": "432c8cd9513fdf6fb56d872e081bc8a0c83c1a75d44daa3350a4006ad8a6f8bd"
+    "sha256": "ce1bf65209a6e309f62fc7d241f246b0a9689ab49662c756ea8203fcf8fd8e16"
   },
   {
     "path": "README.md",
@@ -33,7 +33,7 @@
   },
   {
     "path": "RELEASE-NOTES.md",
-    "sha256": "be256c9f204ec1f05ce884b221d1f92bd4d14ade2c19d19f24784bdb9c438043"
+    "sha256": "0f1dca7bfe97dadedd543df3797128a705e37d2a80a901b3fdb985e302d4644c"
   },
   {
     "path": "SECURITY.md",
@@ -365,7 +365,7 @@
   },
   {
     "path": "apps/wallet/src/background-entry.ts",
-    "sha256": "3f11c0d36e8cd3882a46b0b0f78a1c4b33d88dc9b98a6afd73ee95e85972675a"
+    "sha256": "6ac98899fe21eaa6a814c9078066875daf07d7eaf022d86617fc564c0be82380"
   },
   {
     "path": "apps/wallet/src/balancecache.ts",
@@ -437,7 +437,7 @@
   },
   {
     "path": "apps/wallet/src/screens/settings.tsx",
-    "sha256": "07dd1d993b67612f6938584dbd1f9144e6af95b57feaabbee98e4def0c736617"
+    "sha256": "2449b500339cb5cd69afda386d650f7c1ced699e2192845b2d4b265ac5411d66"
   },
   {
     "path": "apps/wallet/src/screens/site.tsx",
@@ -476,8 +476,12 @@
     "sha256": "e9a1492a5cb430a5ab0df0c4b8706e4c4a0eea31df72800718ce4ff20e758504"
   },
   {
+    "path": "apps/wallet/src/shared.ts",
+    "sha256": "edb56adb84f086e93d40c9d1fde688715ca97ed1057afb0e0d23c1229691f241"
+  },
+  {
     "path": "apps/wallet/src/state.ts",
-    "sha256": "7b2c27ef1bc41473865ffdd35628b9599dba0cc86488a6518f95e8cf13837a80"
+    "sha256": "5381b0de265bcf9640aecb460cb330ce68c473a1373cb15689c4c29cf86ba270"
   },
   {
     "path": "apps/wallet/src/stealthflow.ts",
@@ -552,6 +556,10 @@
     "sha256": "b7f0fd71452e425864a4f37c4c6b8280f48d291b0f41d1aeef1badb0ec654f7d"
   },
   {
+    "path": "apps/wallet/test/shared.test.ts",
+    "sha256": "fca4caad2686fc509b35ead9915168b64400b3b2262286577d97c08609d42c99"
+  },
+  {
     "path": "apps/wallet/test/stealthflow.test.ts",
     "sha256": "a017624da4ed38364b44108ac9dadca1fe0454e826d6b291cec8a32c7b02c727"
   },
@@ -605,7 +613,7 @@
   },
   {
     "path": "design/ENGINEERING_NOTES.md",
-    "sha256": "9d4ceed5f06f5955fa698baebba285e9d7e0513c123f4743a207dffdb2a50758"
+    "sha256": "11db15e4873df72d324d59a98b40dcc91c13fbf2fad09df07d8ad2818e6b0f6f"
   },
   {
     "path": "design/HEADER_FIX-2026-09-06.md",
@@ -808,24 +816,24 @@
     "sha256": "aebe5049ad530c04b76bf4b0128723c276aba8a77d69bd0cb475a06040b742ec"
   },
   {
-    "path": "docs/assets/ccip-DwfbJDNe.js",
-    "sha256": "8220e4610073de7adb386d6cd1ede0b12a34f7f5437374586665283748c18e6c"
+    "path": "docs/assets/ccip-DjyVCzPM.js",
+    "sha256": "40a28f47de8a46adf1960e1b9c34016abcbefe791c409d8db5b407a9561e1659"
   },
   {
     "path": "docs/assets/index-DLhpidU5.css",
     "sha256": "ca58321219f6cb62a2d06d12995effa32d127a3608244c540ba7ac94c30b413e"
   },
   {
-    "path": "docs/assets/index-Uq9GtHrg.js",
-    "sha256": "548dfd7ed2f9951af5a058471a424349b733f7675e5d071315f0da0103a986bb"
+    "path": "docs/assets/index-DMXPcGMn.js",
+    "sha256": "d735883bef4a61eeac23b8aeed91058624f944df574226650480536caf2f5793"
   },
   {
-    "path": "docs/assets/web-CW_Q2Oxx.js",
-    "sha256": "095eb0aee1812d45d903dcc0db31fcd6d0bbf92303da28174517c64eadc2aba4"
+    "path": "docs/assets/web-CGPypKUG.js",
+    "sha256": "aa3584458986e873c0ebd064789a5ff6f6d2a4c74077007ba952fc9235109d06"
   },
   {
-    "path": "docs/assets/web-CwdDd9u9.js",
-    "sha256": "876a8eaf7e5316cf2e7251cda5edd848f6308c30652b5f4c0aa20305300d296b"
+    "path": "docs/assets/web-Cj3gJwe2.js",
+    "sha256": "ff546487c3d536fa7bbec56f0826ee4e4d5497b9a8b427fedd8d257af4e6bdc8"
   },
   {
     "path": "docs/demo/icons/icon-192.png",
@@ -837,7 +845,7 @@
   },
   {
     "path": "docs/demo/index.html",
-    "sha256": "60edc2583d6c61cc63e5d28a61733bdef583019e1f7aad1ee017559fccb43cd7"
+    "sha256": "0f72cff0454138cc9e101959344ddfae1dca72c795e237352d81b200f1f46ed8"
   },
   {
     "path": "docs/demo/manifest.webmanifest",
@@ -857,7 +865,7 @@
   },
   {
     "path": "docs/index.html",
-    "sha256": "34b4550c8a0c495f605b3a643f61157c35a2458a15d9a54c3f5c12b520475f52"
+    "sha256": "22d0d47fb6392bf3429c4152b2dc819a992460723ebf4be34fbe2a6dba164717"
   },
   {
     "path": "docs/manifest.webmanifest",
@@ -865,7 +873,7 @@
   },
   {
     "path": "docs/sw.js",
-    "sha256": "20a891f50ffab38ac782e6548c01b3a2f827d87b70386c17fb55dcd1919a3cef"
+    "sha256": "0e165446a906c30c2a31090ce5d416d87dce6e81b9f2587129b12887c2ef28a1"
   },
   {
     "path": "package-lock.json",
@@ -873,7 +881,7 @@
   },
   {
     "path": "package.json",
-    "sha256": "a97f654223e853753bc0a863d81dccae26abf68847fe4eee2ebec98d09d31fe0"
+    "sha256": "e59799d38f0ba6f5b0fd72bc3ba90f72aa167a4ca6cffede39da4ef1f8bc48c4"
   },
   {
     "path": "packages/core/package.json",
@@ -1081,7 +1089,7 @@
   },
   {
     "path": "research/RADBRO_RESEARCH.md",
-    "sha256": "534746d465245a7620dedc4bd29f335576ed198c3cd4db161874f1706ddc655b"
+    "sha256": "635207d22dc3618478985b0fc63f40b03984705820f29eda86f870b5e0509881"
   },
   {
     "path": "research/assets/nft-samples/radbro-1.png",
@@ -1213,7 +1221,7 @@
   },
   {
     "path": "scripts/e2e/custom-network.e2e.cjs",
-    "sha256": "8b547c2e100e0de91edc70d21acc992e6f07e62ce02fc368208111fe33c01a67"
+    "sha256": "e018977417b9a159b8f54ad9a5a189be953ae2114746318cdaa6ae1e9234e3d2"
   },
   {
     "path": "scripts/e2e/extension.e2e.cjs",
@@ -1221,7 +1229,7 @@
   },
   {
     "path": "scripts/e2e/firefox.e2e.cjs",
-    "sha256": "d987a9215438f6868de04b2be00c15c1070a12a8a08fb5c41ebd0babc5e5bcfb"
+    "sha256": "5af77ed8bb58bc749b9e3376787100b2c62fb68deb0ae11825eaba7f5d6d5faf"
   },
   {
     "path": "scripts/e2e/fixtures/custom-assets/.gitignore",

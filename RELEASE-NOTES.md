@@ -49,6 +49,9 @@
   - Tor: the proxy rule follows changes to your nodes. The embedded chart and
     artwork from other hosts do not load while Tor routing is on. Wallet windows
     share node changes, so one window no longer erases a node added in another.
+  - Settings: a second wallet window no longer switches an optional service back
+    on after you switched it off, or drops a token or collection you added.
+    Open windows follow each other's settings.
   - Custom networks: a second wallet window no longer brings back a network you
     removed, switches one back on, or erases one you added. ACTIVITY opens when
     it lists a transaction on a removed network.

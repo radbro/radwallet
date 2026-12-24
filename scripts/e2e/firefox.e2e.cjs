@@ -1163,6 +1163,43 @@ async function gotoExtensionPage(url) {
       await waitFor(() => $('.walletrow.sel'), 'selected wallet after expansion');
       check('firefox reorder preserves the selected address',
         (await ui('return document.querySelector(".walletrow.sel .addr").firstChild.textContent.trim()')) === selectedAddress);
+
+      // two wallet windows, one stored set of preferences
+      const storedPrefs = async () => JSON.parse(await wd('POST', `${S()}/execute/async`, {
+        script: 'const done = arguments[0]; chrome.storage.local.get("prefs", r => done(r.prefs || "{}"));', args: [],
+      }));
+      const boxIs = (text) => ui('return [...document.querySelectorAll("label")].find(l => l.textContent.includes(arguments[0])).querySelector("input").checked', [text]);
+      const flip = (text) => ui('[...document.querySelectorAll("label")].find(l => l.textContent.includes(arguments[0])).querySelector("input").click()', [text]);
+      const openPrivacy = async () => {
+        await gotoExtensionPage(popup);
+        await waitFor(() => $('.tabbar .tab'), 'the tab bar');
+        await clickText('SETTINGS', '.tab');
+        await clickText('PRIVACY', '.setrowlink');
+        await waitFor(() => ui('return document.body.innerText.includes("Always load NFT artwork")'), 'the privacy settings');
+      };
+      const [ART, KYBER] = ['Always load NFT artwork', 'Compare swaps with KyberSwap'];
+      const firstWindow = await wd('GET', `${S()}/window`);
+      await openPrivacy();
+      if (await boxIs(ART)) throw new Error('artwork should start off');
+      const secondWindow = (await wd('POST', `${S()}/window/new`, { type: 'tab' })).handle;
+      await wd('POST', `${S()}/window`, { handle: secondWindow });
+      await openPrivacy();
+      const kyberBefore = await boxIs(KYBER);
+      await wd('POST', `${S()}/window`, { handle: firstWindow });
+      await flip(ART);
+      await waitFor(async () => (await storedPrefs()).loadArt === true, 'the first window to save');
+      await wd('POST', `${S()}/window`, { handle: secondWindow });
+      await waitFor(() => boxIs(ART), 'the second window to follow');
+      await wd('POST', `${S()}/window`, { handle: firstWindow });
+      await flip(ART);
+      await waitFor(async () => (await storedPrefs()).loadArt === false, 'the first window to switch it off');
+      await wd('POST', `${S()}/window`, { handle: secondWindow });
+      await flip(KYBER);
+      await waitFor(async () => (await storedPrefs()).aggregator?.enabled === !kyberBefore, 'the second window to save');
+      check('firefox: a service switched off in one window stays off when a second window saves',
+        (await storedPrefs()).loadArt === false && !(await boxIs(ART)));
+      await wd('DELETE', `${S()}/window`);
+      await wd('POST', `${S()}/window`, { handle: firstWindow });
     }
 
     void caps;

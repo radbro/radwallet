@@ -2,8 +2,8 @@
 
 Last updated: 2026-12-23.
 
-RADWALLET is a self-custody wallet for EVM blockchains. Radbro Webring
-Corporation develops it. The source is public under GPL-3.0 at
+RADWALLET is a self-custody wallet for EVM blockchains. 10xdegen, an individual
+developer, develops it. The source is public under GPL-3.0 at
 <https://github.com/radbro/radwallet>. This policy covers the Chrome and
 Firefox extension. The installable web app and the Android build use the same
 wallet engine and contact the same services.

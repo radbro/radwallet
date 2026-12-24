@@ -371,6 +371,58 @@ function deployFixture(contract) {
     check('a network added in one window is listed in the second and survives its next save',
       listed === 1 && now.networks === `${CHAIN_ID}:true` && now.pool === NODE_URL && now.chainId === String(CHAIN_ID),
       JSON.stringify({ listed, ...now }));
+
+    // the same for preferences and added tokens
+    const storedPrefs = async () => JSON.parse((await worker.evaluate(() => new Promise((resolve) =>
+      chrome.storage.local.get('prefs', resolve)))).prefs || '{}');
+    const openPrivacy = async (page) => {
+      await page.click('.tabbar .tab >> text=HOME');
+      await page.click('.tabbar .tab >> text=SETTINGS');
+      await page.click('.setrowlink:has-text("PRIVACY")');
+      await page.waitForSelector('text=Always load NFT artwork', { timeout: 20_000 });
+    };
+    const box = (page, text) => page.locator(`label:has-text("${text}") input[type=checkbox]`);
+    const until = async (test) => {
+      for (let i = 0; i < 60; i++) { if (await test()) return true; await sleep(50); }
+      return false;
+    };
+    await openPrivacy(popup);
+    await openPrivacy(second);
+    await box(popup, 'Always load NFT artwork').click();
+    const artShown = await until(() => box(second, 'Always load NFT artwork').isChecked());
+    await until(async () => (await storedPrefs()).loadArt === true);
+    await box(popup, 'Always load NFT artwork').click();
+    await until(async () => (await storedPrefs()).loadArt === false);
+    await box(second, 'Compare swaps with KyberSwap').click();
+    await until(async () => (await storedPrefs()).aggregator?.enabled === true);
+    await sleep(300);
+    const kept = await storedPrefs();
+    check('a service switched off in one window stays off when a second window saves its own choice',
+      artShown && kept.loadArt === false && kept.aggregator.enabled === true
+        && !await box(second, 'Always load NFT artwork').isChecked()
+        && await until(() => box(popup, 'Compare swaps with KyberSwap').isChecked()),
+      JSON.stringify({ artShown, loadArt: kept.loadArt, aggregator: kept.aggregator }));
+
+    const lateToken = deployFixture('LocalAnvilToken').toLowerCase();
+    const storedToken = async () => (JSON.parse((await worker.evaluate(() => new Promise((resolve) =>
+      chrome.storage.local.get('customTokens', resolve)))).customTokens || '{}')[CHAIN_ID] ?? [])
+      .some((token) => token.address.toLowerCase() === lateToken);
+    await popup.click('.tabbar .tab >> text=HOME');
+    await popup.getByLabel('add a token or collection by address').click();
+    const lateList = popup.getByRole('dialog', { name: 'token list' });
+    await lateList.getByRole('button', { name: 'Local Anvil', exact: true }).click();
+    await lateList.getByPlaceholder('0x… token or NFT contract').fill(lateToken);
+    await lateList.getByRole('button', { name: 'ADD IT', exact: true }).click();
+    const tokenSaved = await until(storedToken);
+    await box(second, 'Compare swaps with KyberSwap').click();
+    await until(async () => (await storedPrefs()).aggregator?.enabled === false);
+    await sleep(300);
+    const tokenKept = await storedToken();
+    await second.click('.tabbar .tab >> text=HOME');
+    const tokenRows = second.getByTitle('Local Anvil Token details');
+    const bothShown = await until(async () => await tokenRows.count() === 2);
+    check('a token added in one window survives a save in a second, which lists it too',
+      tokenSaved && tokenKept && bothShown, JSON.stringify({ tokenSaved, tokenKept, bothShown }));
     check('neither window crashed', crashes.length === 0, crashes.join(' | '));
   } finally {
     if (context) await context.close();

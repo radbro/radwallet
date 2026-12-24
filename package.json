@@ -38,7 +38,7 @@
     "test:sent": "tsx --test apps/wallet/test/sent.test.ts",
     "test:links": "tsx --test apps/wallet/test/links.test.ts",
     "test:sw": "tsx --test apps/wallet/test/sw-stamp.test.ts apps/wallet/test/sw-logic.test.ts",
-    "test:session": "tsx --test apps/wallet/test/session.test.ts apps/wallet/test/stealthflow.test.ts apps/wallet/test/swapflow.test.ts apps/wallet/test/tor.test.ts apps/wallet/test/pools.test.ts apps/wallet/test/networks.test.ts"
+    "test:session": "tsx --test apps/wallet/test/session.test.ts apps/wallet/test/stealthflow.test.ts apps/wallet/test/swapflow.test.ts apps/wallet/test/tor.test.ts apps/wallet/test/pools.test.ts apps/wallet/test/networks.test.ts apps/wallet/test/shared.test.ts"
   },
   "devDependencies": {
     "playwright-core": "^1.62.1"

@@ -336,6 +336,18 @@ export function unregisterCustomChain(id: number): boolean {
   return true;
 }
 
+/** Valid stored custom networks, one per chain id, without touching the registry. */
+export function parseCustomChains(raw: unknown): CustomChainConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const accepted: CustomChainConfig[] = [];
+  for (const value of raw) {
+    const config = normalizeCustomChain(value);
+    if (!config || BUILTIN_CHAIN_IDS.has(config.id) || accepted.some((n) => n.id === config.id)) continue;
+    accepted.push(config);
+  }
+  return accepted;
+}
+
 /**
  * Replace the runtime custom registry with valid, owner-persisted entries.
  * Switched-off entries are validated and returned, so a caller that persists
@@ -343,17 +355,7 @@ export function unregisterCustomChain(id: number): boolean {
  */
 export function replaceCustomChains(raw: unknown): CustomChainConfig[] {
   for (const id of [...customChainIds]) unregisterCustomChain(id);
-  if (!Array.isArray(raw)) return [];
-  const accepted: CustomChainConfig[] = [];
-  const seen = new Set<number>();
-  for (const value of raw) {
-    const config = normalizeCustomChain(value);
-    if (!config || seen.has(config.id) || BUILTIN_CHAIN_IDS.has(config.id)) continue;
-    if (config.enabled !== false && !registerCustomChain(config)) continue;
-    seen.add(config.id);
-    accepted.push(config);
-  }
-  return accepted;
+  return parseCustomChains(raw).filter((config) => config.enabled === false || registerCustomChain(config));
 }
 
 /**
@@ -454,21 +456,24 @@ export const TESTNET_CHAIN_IDS: number[] = Object.values(CHAINS)
 
 export const isTestnet = (id: number): boolean => !!CHAINS[id]?.testnet;
 
-/** where to look up one transaction on the chain that accepted it */
+/**
+ * Where to look up one transaction on the chain that accepted it. Null too for
+ * a custom network that has been removed: its transactions stay in history.
+ */
 export function explorerTxUrl(chainId: number, hash: string): string | null {
-  const prefix = chainInfo(chainId).explorerTx;
+  const prefix = CHAINS[chainId]?.explorerTx;
   return prefix ? `${prefix}${hash}` : null;
 }
 
 /** where to look this address up, on the chain you are looking at */
 export function explorerAddressUrl(chainId: number, address: string): string | null {
-  const prefix = chainInfo(chainId).explorerAddress;
+  const prefix = CHAINS[chainId]?.explorerAddress;
   return prefix ? `${prefix}${address}` : null;
 }
 
 /** the explorer's origin, derived rather than stored a third time */
 function explorerBase(chainId: number): string | null {
-  const address = chainInfo(chainId).explorerAddress;
+  const address = CHAINS[chainId]?.explorerAddress;
   return address ? new URL(address).origin : null;
 }
 

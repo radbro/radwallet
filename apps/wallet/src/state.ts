@@ -74,6 +74,7 @@ import {
   primeSidebar, openSidebar, closeSidebar, setActionOpensSidebar, publishWalletChainSelection,
 } from './ext.js';
 import { mergePools, parsePools, type Pools } from './pools.js';
+import { mergeNetworks, parseNetworks } from './networks.js';
 import { kv, readVault, requestPersistence, VAULT_EXISTS } from './storage.js';
 import { savedContacts, loadAddressBook, saveContact, type AddressBookContact } from './addressbook.js';
 import { loadWalletList, forgetWalletGroupLayout, resetWalletList } from './wallet-list.js';
@@ -214,6 +215,68 @@ export { CHAINS };
  * total just because a development node happened to be selected.
  */
 export const customNetworks = signal<CustomChainConfig[]>([]);
+/** the list as this window last read or wrote it (see mergeNetworks) */
+let networksBase: CustomChainConfig[] = [];
+const networkChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('radwallet:networks');
+(networkChannel as unknown as { unref?: () => void } | null)?.unref?.();
+
+/**
+ * Take a list that another window changed, and bring the chain registry in line.
+ * An approval window keeps the chains it opened with, because its request names
+ * one of them. The background checks the stored list again before it signs.
+ */
+function adoptNetworks(next: CustomChainConfig[], base: CustomChainConfig[]): void {
+  if (approveMode) return;
+  networksBase = base;
+  const old = customNetworks.value;
+  if (JSON.stringify(next) === JSON.stringify(old)) return;
+  const nextPools = { ...poolsAll.value };
+  for (const network of old) {
+    const now = next.find((n) => n.id === network.id);
+    if (!now) delete nextPools[network.id];
+    if (network.enabled === false || JSON.stringify(now) === JSON.stringify(network)) continue;
+    if (!now || now.enabled === false) leaveChain(network.id);
+    unregisterCustomChain(network.id);
+  }
+  for (const network of next) {
+    if (network.enabled !== false && !CHAINS[network.id]) registerCustomChain(network);
+  }
+  poolsAll.value = nextPools;
+  customNetworks.value = next;
+  if (!unlocked.value) return;
+  tickBlocks();
+  void refresh();
+}
+
+/** Store this window's network changes, and take the ones other windows stored. */
+let networkWrite: Promise<unknown> = Promise.resolve();
+function saveNetworks(): Promise<void> {
+  const run = networkWrite.then(() => withWindowLock('radwallet:networks', async () => {
+    const raw = await storage.get('customNetworks');
+    const next = mergeNetworks(customNetworks.value, networksBase, parseNetworks(raw));
+    const text = JSON.stringify(next);
+    const changed = text !== (raw ?? '[]');
+    if (changed) await storage.set('customNetworks', text);
+    // an edit made during the write is still this window's own, and is saved next
+    const mine = mergeNetworks(customNetworks.value, networksBase, next);
+    adoptNetworks(mine, next);
+    if (changed) networkChannel?.postMessage('changed');
+  }));
+  networkWrite = run.catch(() => undefined);
+  return run;
+}
+
+/** another window stored a change: list its networks, and stop using ones it removed */
+if (networkChannel) {
+  networkChannel.onmessage = () => {
+    networkWrite = networkWrite.then(async () => {
+      const disk = parseNetworks(await storage.get('customNetworks'));
+      const mine = mergeNetworks(customNetworks.value, networksBase, disk);
+      adoptNetworks(mine, disk);
+    }).catch(() => undefined);
+  };
+  (networkChannel as unknown as { unref?: () => void }).unref?.();
+}
 
 export async function addCustomNetwork(raw: unknown): Promise<CustomChainConfig> {
   // a switched-off network is out of the registry, so registering would not
@@ -247,9 +310,17 @@ export async function addCustomNetwork(raw: unknown): Promise<CustomChainConfig>
 /**
  * Point everything that named a chain somewhere else once that chain has left
  * the registry: the asset filter goes back to every network, and a wallet
- * signing on it goes back to Ethereum. True when the signing chain moved.
+ * signing on it goes back to Ethereum. Rows and sheets for it go too, because
+ * another window can remove the chain while they are open here. True when the
+ * signing chain moved.
  */
 function leaveChain(id: number): boolean {
+  if (openAsset.value?.chainId === id) openAsset.value = null;
+  if (openNft.value?.chainId === id) openNft.value = null;
+  if (sendIntent.value?.chainId === id) sendIntent.value = null;
+  if (swapIntent.value?.chainId === id) swapIntent.value = null;
+  balances.value = balances.value.filter((b) => b.chainId !== id);
+  nfts.value = nfts.value.filter((n) => n.chainId !== id);
   if (viewChain.value === id) viewChain.value = null;
   if (chainId.value !== id) return false;
   chainId.value = 1;
@@ -319,17 +390,17 @@ function adoptPools(next: Pools): void {
 }
 
 /** one window at a time reads, merges and writes */
-function withPoolLock<T>(fn: () => Promise<T>): Promise<T> {
+function withWindowLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
   const locks = typeof navigator === 'undefined' ? undefined : (navigator as unknown as {
     locks?: { request<R>(name: string, run: () => Promise<R>): Promise<R> };
   }).locks;
-  return locks?.request ? locks.request('radwallet:pools', fn) : fn();
+  return locks?.request ? locks.request(name, fn) : fn();
 }
 
 /** Store this window's pool changes, and take the ones other windows stored. */
 let poolWrite: Promise<unknown> = Promise.resolve();
 function savePools(): Promise<void> {
-  const run = poolWrite.then(() => withPoolLock(async () => {
+  const run = poolWrite.then(() => withWindowLock('radwallet:pools', async () => {
     const disk = parsePools(await storage.get('pools'));
     const next = mergePools(poolsAll.value, poolsBase, disk);
     const changed = JSON.stringify(next) !== JSON.stringify(disk);
@@ -371,7 +442,7 @@ export function updatePoolFor(id: number, next: RpcPoolState): void {
   void persistPrefs();
 }
 export function poolFor(id: number): RpcPoolState {
-  return poolsAll.value[id] ?? { endpoints: [...CHAINS[id].defaultEndpoints], epoch: 0 };
+  return poolsAll.value[id] ?? { endpoints: [...(CHAINS[id]?.defaultEndpoints ?? [])], epoch: 0 };
 }
 /** what must be done between reading the pools and the first request (see tor.ts) */
 let beforeRequests: () => Promise<void> = async () => {};
@@ -862,6 +933,7 @@ function migratePools(raw: unknown): Record<number, RpcPoolState> {
   let customNetworkConfigs: CustomChainConfig[] = [];
   try { customNetworkConfigs = replaceCustomChains(cn ? JSON.parse(cn) : []); } catch { /* discard malformed local network data */ }
   customNetworks.value = customNetworkConfigs;
+  networksBase = customNetworkConfigs;
   const savedPools = p ? migratePools(JSON.parse(p)) : {};
   const customPools = Object.fromEntries(customNetworkConfigs.map((network) => [
     network.id,
@@ -875,9 +947,8 @@ function migratePools(raw: unknown): Record<number, RpcPoolState> {
   // never awaited, and never fatal: storage that refuses a write must not keep
   // someone out of their wallet. The pools in memory are already right.
   if (p || cn) void savePools().catch(() => undefined);
-  if (cn && JSON.stringify(customNetworkConfigs) !== cn) {
-    void storage.set('customNetworks', JSON.stringify(customNetworkConfigs));
-  }
+  // reads the list again, because another window can have changed it since
+  void saveNetworks().catch(() => undefined);
   if (pr) prefs.value = { ...prefs.value, ...migratePrefs(JSON.parse(pr)) };
   if (portfolio) {
     try { portfolioSettings.value = cleanPortfolioSettings(JSON.parse(portfolio)); } catch { /* keep defaults */ }
@@ -951,7 +1022,7 @@ export async function persistPrefs(): Promise<void> {
   await storage.set('prefs', JSON.stringify(prefs.value));
   await storage.set('customTokens', JSON.stringify(customTokens.value));
   await storage.set('customCollections', JSON.stringify(customCollections.value));
-  await storage.set('customNetworks', JSON.stringify(customNetworks.value));
+  await saveNetworks();
   await savePools();
   await storage.set('chainId', String(chainId.value));
   await storage.set('selectedAddress', accounts.value[selected.value]?.address ?? '');
@@ -978,7 +1049,12 @@ export function setChain(id: number): void {
 
 /** Adopt a chain already persisted by the extension background. */
 export function adoptChain(id: number): void {
-  if (!CHAIN_IDS.includes(id) || id === chainId.value) return;
+  if (id === chainId.value) return;
+  if (!CHAIN_IDS.includes(id)) {
+    // another window can add a network and select it before this one has read it
+    void saveNetworks().then(() => { if (CHAIN_IDS.includes(id)) adoptChain(id); }).catch(() => undefined);
+    return;
+  }
   chainId.value = id;
   tickBlocks();
   void refresh();
@@ -1470,12 +1546,12 @@ export async function refresh(): Promise<void> {
   try {
     // every chain through its OWN pool endpoint: no single node gets to see
     // the whole footprint, and one dead RPC cannot blank the others
-    const sweeps = await sweepChains(
+    const sweeps = (await sweepChains(
       endpointsForChain,
       acct.address,
       scan,
       customTokens.value,
-    );
+    )).filter((s) => CHAINS[s.chainId]); // a network removed during the sweep has no rows
     // A newer refresh or account switch owns the rows now.
     if (!stillCurrent()) return;
     const errs: Record<number, string> = {};
@@ -1511,8 +1587,9 @@ export async function refresh(): Promise<void> {
     const per: Record<string, number> = {};
     for (const id of scan) {
       // testnet ETH is play money: pricing it would put fake dollars in a real
-      // total, which is a worse lie than showing nothing
-      if (CHAINS[id].testnet) continue;
+      // total, which is a worse lie than showing nothing. A custom network can
+      // also leave the registry while this runs.
+      if (!CHAINS[id] || CHAINS[id].testnet) continue;
       const here = balances.value.filter((b) => (b.chainId ?? 1) === id);
       if (!here.length) continue;
       const valued = await withFailover(
@@ -1650,7 +1727,7 @@ export function endpointForChain(id: number): string {
  * over to when that node is slow, instead of telling you the chain is down.
  */
 export function endpointsForChain(id: number): string[] {
-  const p = poolsAll.value[id] ?? { endpoints: [...CHAINS[id].defaultEndpoints], epoch: 0 };
+  const p = poolsAll.value[id] ?? { endpoints: [...(CHAINS[id]?.defaultEndpoints ?? [])], epoch: 0 };
   const a = account.value;
   const pinned = a ? endpointFor(p, a.address) : p.endpoints[0];
   return [pinned, ...p.endpoints.filter((e) => e !== pinned)];
@@ -2094,7 +2171,7 @@ async function valueAllWalletsOnce(): Promise<boolean> {
       account: a,
       sweeps: await sweepChains(
         (id) => {
-          const p = poolsAll.value[id] ?? { endpoints: [...CHAINS[id].defaultEndpoints], epoch: 0 };
+          const p = poolsAll.value[id] ?? { endpoints: [...(CHAINS[id]?.defaultEndpoints ?? [])], epoch: 0 };
           const pinned = endpointFor(p, a.address);
           return [pinned, ...p.endpoints.filter((e) => e !== pinned)];
         },
@@ -2123,7 +2200,7 @@ async function valueAllWalletsOnce(): Promise<boolean> {
       })),
     })),
     async (id, tokens) => {
-      const p = poolsAll.value[id] ?? { endpoints: [...CHAINS[id].defaultEndpoints], epoch: 0 };
+      const p = poolsAll.value[id] ?? { endpoints: [...(CHAINS[id]?.defaultEndpoints ?? [])], epoch: 0 };
       return withFailover(
         p.endpoints,
         (ep) => spotPricesInEth(ep, id, tokens, { throwOnRpcError: true }),

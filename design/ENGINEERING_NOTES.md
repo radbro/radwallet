@@ -181,6 +181,11 @@ rule is on. Call `coverWithTor` before the first request to a new node. Read
 
 Every wallet window shares one rule and one stored set of nodes. A window
 saves only the chains that it changed (`mergePools`), then tells the others.
+Custom networks work the same way (`mergeNetworks`), and a removal wins over a
+switch. `adoptNetworks` also updates the chain registry of that window, so any
+code that awaits must expect `CHAINS[id]` to be gone. An approval window does
+not adopt. `prefs`, `customTokens` and `customCollections` are still saved
+whole, so the last window to save them wins.
 `boot()` updates the rule before the first request and waits at most five
 seconds. If the browser refuses the update, the wallet says so and continues
 with the old rule.

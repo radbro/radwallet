@@ -36,6 +36,14 @@ async function rpc(method, params = []) {
   return body.result;
 }
 
+/** Playwright's waitForFunction takes the promise of an async test for a yes, so poll here. */
+async function waitForStored(page, test, arg, { timeout }) {
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(50)) {
+    if (await page.evaluate(test, arg)) return;
+  }
+  throw new Error(`storage did not reach ${JSON.stringify(arg)}`);
+}
+
 async function startAnvil() {
   if (spawnSync('anvil', ['--version'], { encoding: 'utf8' }).status !== 0) {
     throw new Error('anvil not on PATH — install Foundry with foundryup');
@@ -132,7 +140,7 @@ function deployFixture(contract) {
     await list.getByRole('button', { name: 'Local Anvil', exact: true }).waitFor({ timeout: 20_000 });
     await list.getByPlaceholder('0x… token or NFT contract').fill(fixtures.token);
     await list.getByRole('button', { name: 'ADD IT', exact: true }).click();
-    await popup.waitForFunction(async ({ address, chainId }) => {
+    await waitForStored(popup, async ({ address, chainId }) => {
       const saved = await new Promise((resolve) => chrome.storage.local.get('customTokens', resolve));
       return JSON.parse(saved.customTokens || '{}')[chainId]
         ?.some((token) => token.address.toLowerCase() === address.toLowerCase());
@@ -144,7 +152,7 @@ function deployFixture(contract) {
     const collectionList = popup.getByRole('dialog', { name: 'token list' });
     await collectionList.getByPlaceholder('0x… token or NFT contract').fill(fixtures.collection);
     await collectionList.getByRole('button', { name: 'ADD IT', exact: true }).click();
-    await popup.waitForFunction(async ({ address, chainId }) => {
+    await waitForStored(popup, async ({ address, chainId }) => {
       const saved = await new Promise((resolve) => chrome.storage.local.get('customCollections', resolve));
       return JSON.parse(saved.customCollections || '{}')[chainId]
         ?.some((collection) => collection.address.toLowerCase() === address.toLowerCase());
@@ -205,7 +213,7 @@ function deployFixture(contract) {
     // OFF keeps the record and its pool, and takes the chain away from
     // everything else: the wallet, the asset list, and every site.
     const hexId = `0x${CHAIN_ID.toString(16)}`;
-    const storedNetwork = (enabled) => popup.waitForFunction(async ({ id, enabled }) => {
+    const storedNetwork = (enabled) => waitForStored(popup, async ({ id, enabled }) => {
       const saved = await new Promise((resolve) => chrome.storage.local.get('customNetworks', resolve));
       return JSON.parse(saved.customNetworks || '[]')
         .some((network) => network.id === id && (network.enabled !== false) === enabled);
@@ -275,6 +283,95 @@ function deployFixture(contract) {
     await popup.selectOption(networkFilter, String(CHAIN_ID));
     await dapp.waitForFunction((id) => window.__radChainEvents.at(-1) === id, hexId, { timeout: 20_000 });
     check('a switched-on network is back in the asset list and reaches the dapp', true);
+
+    // Two windows edit one stored list. `second` opens now and keeps its own
+    // copy, then saves an unrelated preference after each change made in `popup`.
+    const second = await context.newPage();
+    const crashes = [];
+    for (const page of [popup, second]) page.on('pageerror', (error) => crashes.push(error.message));
+    await second.goto(`chrome-extension://${extensionId}/index.html`);
+    await second.waitForSelector('.balance .big', { timeout: 30_000 });
+    const openNetworks = async (page) => {
+      await page.click('.tabbar .tab >> text=SETTINGS');
+      await page.click('.setrowlink:has-text("NETWORKS")');
+      await page.waitForSelector('text=ADD CUSTOM NETWORK', { timeout: 20_000 });
+    };
+    const stored = async () => {
+      const raw = await worker.evaluate(() => new Promise((resolve) =>
+        chrome.storage.local.get(['customNetworks', 'pools', 'prefs', 'chainId'], resolve)));
+      return {
+        networks: JSON.parse(raw.customNetworks || '[]').map((n) => `${n.id}:${n.enabled !== false}`).join(','),
+        pool: JSON.parse(raw.pools || '{}')[CHAIN_ID]?.endpoints?.join(',') ?? null,
+        testnets: JSON.parse(raw.prefs || '{}').testnets === true, chainId: raw.chainId,
+      };
+    };
+    const savePreference = async (page) => {
+      const box = page.locator('label:has-text("Scan testnets") input[type=checkbox]').last();
+      await box.click();
+      const wanted = await box.isChecked();
+      for (let i = 0; i < 40 && (await stored()).testnets !== wanted; i++) await sleep(50);
+      await sleep(500);
+      if ((await stored()).testnets !== wanted) throw new Error('the second window did not save its preference');
+    };
+    const ROW = '.rpcrow:has-text("Local Anvil")';
+
+    await openNetworks(second);
+    await openNetworks(popup);
+    await popup.getByLabel('use Local Anvil').uncheck();
+    await storedNetwork(false);
+    await second.waitForSelector(`${ROW}.off`, { timeout: 5_000 }).catch(() => undefined);
+    const offShown = await second.locator(`${ROW}.off`).count();
+    await savePreference(second);
+    let now = await stored();
+    check('switching a network off reaches a second window, whose next save keeps it off',
+      offShown === 1 && now.networks === `${CHAIN_ID}:false` && now.pool === NODE_URL, JSON.stringify({ offShown, ...now }));
+
+    await popup.getByLabel('use Local Anvil').check();
+    await storedNetwork(true);
+    await second.waitForSelector(`${ROW}:not(.off)`, { timeout: 5_000 }).catch(() => undefined);
+    await second.click('.tabbar .tab >> text=HOME');
+    await second.selectOption(networkFilter, String(CHAIN_ID));
+    await second.getByTitle('Local Anvil Token details').click({ timeout: 20_000 });
+    await second.getByRole('dialog').waitFor({ timeout: 20_000 });
+    await popup.getByLabel('remove Local Anvil').click();
+    await popup.waitForSelector(ROW, { state: 'detached', timeout: 20_000 });
+    await second.getByRole('dialog').waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined);
+    const dialogs = await second.getByRole('dialog').count();
+    const left = await second.$$eval(`${networkFilter} option`, (options) => options.map((o) => o.value)).catch(() => null);
+    check('removing a network closes its token sheet in a second window and leaves that window usable',
+      dialogs === 0 && left?.includes('1') && !left.includes(String(CHAIN_ID)), JSON.stringify({ dialogs, left }));
+    if (dialogs) await second.keyboard.press('Escape');
+    await openNetworks(second);
+    await savePreference(second);
+    now = await stored();
+    check('a second window does not bring a removed network or its nodes back',
+      now.networks === '' && now.pool === null && now.chainId === '1', JSON.stringify(now));
+
+    const hashes = ['confirmed', 'pending'].map((status, i) => ({
+      hash: `0x${String(i + 1).repeat(64)}`, chainId: CHAIN_ID, kind: 'send', to: ANVIL_ACCOUNT, ts: Date.now(), status,
+    }));
+    await worker.evaluate((history) => new Promise((resolve) =>
+      chrome.storage.local.set({ history: JSON.stringify(history) }, resolve)), hashes);
+    await popup.click('.tabbar .tab >> text=ACTIVITY');
+    await popup.getByText(hashes[1].hash).waitFor({ timeout: 5_000 }).catch(() => undefined);
+    check('ACTIVITY lists transactions on a removed network without an explorer link',
+      await popup.getByText(hashes[0].hash).count() === 1 && await popup.getByText(hashes[1].hash).count() === 1
+        && await popup.locator('text=check the chain →').count() === 0);
+    await openNetworks(popup);
+
+    await popup.getByLabel('custom network name').fill('Local Anvil');
+    await popup.getByLabel('custom network RPC URL').fill(NODE_URL);
+    await popup.getByLabel('custom network native symbol').fill('ETH');
+    await popup.getByRole('button', { name: 'ADD NETWORK' }).click();
+    await popup.waitForSelector(ROW, { timeout: 20_000 });
+    await second.waitForSelector(ROW, { timeout: 5_000 }).catch(() => undefined);
+    const listed = await second.locator(ROW).count();
+    await savePreference(second);
+    now = await stored();
+    check('a network added in one window is listed in the second and survives its next save',
+      listed === 1 && now.networks === `${CHAIN_ID}:true` && now.pool === NODE_URL && now.chainId === String(CHAIN_ID),
+      JSON.stringify({ listed, ...now }));
+    check('neither window crashed', crashes.length === 0, crashes.join(' | '));
   } finally {
     if (context) await context.close();
     if (dappServer) await new Promise((resolve) => dappServer.close(resolve));

@@ -470,11 +470,11 @@ export function Activity() {
             <QuickAddAddress key={e.to.toLowerCase()} address={e.to} />
           </div>}
           {e.status === 'pending' && !DEMO && <Rescue entry={e} onDone={reload} />}
-          {e.status !== 'demo' && chainInfo(e.chainId).explorerTx && (
+          {e.status !== 'demo' && CHAINS[e.chainId]?.explorerTx && (
             <a
               class="redlink"
               style={{ fontSize: 11 }}
-              href={`${chainInfo(e.chainId).explorerTx}${e.hash}`}
+              href={`${CHAINS[e.chainId].explorerTx}${e.hash}`}
               target="_blank"
               rel="noreferrer"
             >

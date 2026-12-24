@@ -49,6 +49,9 @@
   - Tor: the proxy rule follows changes to your nodes. The embedded chart and
     artwork from other hosts do not load while Tor routing is on. Wallet windows
     share node changes, so one window no longer erases a node added in another.
+  - Custom networks: a second wallet window no longer brings back a network you
+    removed, switches one back on, or erases one you added. ACTIVITY opens when
+    it lists a transaction on a removed network.
   - Artwork: the wallet loads only public `https` and `ipfs` artwork, without
     cookies or a referrer. It refuses private addresses and local network names.
     It cannot check where a public name or a redirect leads.

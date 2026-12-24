@@ -260,7 +260,9 @@ const screenshotDir = process.env.WALLET_MANAGEMENT_SHOTS;
     await reveal(imported);
     await copySecret(imported);
     await drawer.locator('.drawerhead .x').click();
-    await page.waitForFunction(async () => (await navigator.clipboard.readText()) === '');
+    // waitForFunction takes the promise of an async test for a yes, so poll here
+    for (let i = 0; i < 100 && await page.evaluate(() => navigator.clipboard.readText()) !== ''; i++) await page.waitForTimeout(100);
+    if (await page.evaluate(() => navigator.clipboard.readText()) !== '') throw new Error('the clipboard was not cleared');
     assert.equal(await page.locator('.secretbox').count(), 0);
     assert.deepEqual(errors, []);
     console.log('PASS: seed selection, single mutation per create, independent key backup, fresh password per reveal, explicit/denied-read clearing, replacement preservation, and drawer-close cleanup.');

@@ -5,6 +5,9 @@
 - Add Ink (57073) and Ink Sepolia (763373).
 - Sweep Ink balances on every refresh, with Ethereum, Base and Robinhood.
   Ink's RPC nodes now see each wallet address on every refresh.
+- Fix the native balance when no node of a network reads its tokens. The wallet
+  showed an old balance or 0. It now shows the balance that a node reported,
+  and says that the tokens were not read.
 - Fix Tor routing on Chrome 148 and later. The switch failed there because the
   wallet took Chrome for Firefox.
 - Replace the extension description. It claimed "no fees", but pool fees and

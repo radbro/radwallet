@@ -2484,10 +2484,82 @@ test('sweep: a node that refuses eth_call hands the chain on instead of hiding t
     const [failed] = await sweepChains(() => [relay.url, 'http://127.0.0.1:1'], owner, [1], extra);
     assert.equal(failed.error, `${relay.host}: RPC error -32601 · 127.0.0.1:1: HTTP request failed.`,
       'a chain nobody answered names each node and what it said');
+    assert.equal(failed.native?.raw, 10n ** 18n, 'the native balance one node did report survives the failed tokens');
+    assert.deepEqual(failed.balances, [], 'and stays out of balances, where a caller would add it to the old row');
+
+    // a chain with one node: Robinhood ships one, a custom network can have one
+    const [alone] = await sweepChains(() => [relay.url], owner, [4663]);
+    assert.equal(alone.error, `${relay.host}: RPC error -32601`);
+    assert.equal(alone.native?.raw, 10n ** 18n);
+    const [dead] = await sweepChains(() => ['http://127.0.0.1:1'], owner, [1], extra);
+    assert.equal(dead.native, undefined, 'a node that answered nothing reports no balance, not zero');
   } finally {
     await relay.close();
     await full.close();
   }
+});
+
+test('sweep: a token read that times out, or a custom network\'s one refusing node, keeps the native balance', async () => {
+  const { sweepChains } = await import('../src/tokens.js');
+  const owner = '0x00000000000000000000000000000000000000a1';
+  const TOKEN = '0x00000000000000000000000000000000000000c1';
+  const extra = (chainId: number) => ({ [chainId]: [{
+    chainId, address: TOKEN as `0x${string}`, symbol: 'T', name: 'Token', decimals: 18,
+  }] });
+  // answers the balance and never answers a contract call
+  const slow = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const { id, method } = JSON.parse(body);
+      if (method !== 'eth_getBalance') return;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, result: '0xde0b6b3a7640000' }));
+    });
+  });
+  await new Promise<void>((resolve) => slow.listen(0, '127.0.0.1', resolve));
+  const relay = await sweepNode(true, TOKEN, TOKEN);
+  const CUSTOM = 987_654;
+  try {
+    const { port } = slow.address() as { port: number };
+    const [late] = await sweepChains(() => [`http://127.0.0.1:${port}`], owner, [4663], extra(4663));
+    assert.ok(late.error, 'the timeout is reported');
+    assert.equal(late.native?.raw, 10n ** 18n);
+
+    // no Multicall3 on a custom network: every token is its own read
+    assert.ok(registerCustomChain({ id: CUSTOM, name: 'Own', nativeSymbol: 'OWN', endpoint: relay.url, testnet: false }));
+    const [own] = await sweepChains(() => [relay.url], owner, [CUSTOM], extra(CUSTOM));
+    assert.equal(own.error, `${relay.host}: RPC error -32601`);
+    assert.equal(own.native?.symbol, 'OWN');
+    assert.equal(own.native?.raw, 10n ** 18n);
+  } finally {
+    unregisterCustomChain(CUSTOM);
+    slow.closeAllConnections();
+    await new Promise<void>((resolve) => slow.close(() => resolve()));
+    await relay.close();
+  }
+});
+
+test('sweep: a failed token read replaces the old native row once and keeps the old tokens', async () => {
+  const { mergeSweeps } = await import('../src/tokens.js');
+  const eth = (raw: bigint, chainId: number) => ({
+    symbol: 'ETH', name: 'Ether', decimals: 18, amount: String(raw), raw, chainId,
+  });
+  const usdc = (raw: bigint, chainId: number) => ({
+    ...eth(raw, chainId), symbol: 'USDC', address: '0x00000000000000000000000000000000000000c1' as const,
+  });
+  const previous = [eth(1n, 1), usdc(5n, 1), eth(2n, 8453), usdc(6n, 8453), eth(3n, 4663), usdc(7n, 4663)];
+  const sweeps = [
+    { chainId: 1, balances: [], error: 'refused', native: eth(10n, 1) },
+    { chainId: 8453, balances: [], error: 'down' },
+    { chainId: 4663, balances: [eth(30n, 4663)] },
+  ];
+  const once = mergeSweeps(sweeps, previous);
+  assert.deepEqual(once.map((b) => [b.chainId, b.symbol, b.raw]), [
+    [1, 'ETH', 10n], [4663, 'ETH', 30n], [1, 'USDC', 5n], [8453, 'ETH', 2n], [8453, 'USDC', 6n],
+  ]);
+  const byKey = (rows: typeof once) => rows.map((b) => `${b.chainId}:${b.symbol}:${b.raw}`).sort();
+  assert.deepEqual(byKey(mergeSweeps(sweeps, once)), byKey(once), 'a second failed refresh adds nothing');
 });
 
 // ---- the swap route search and the v4 quote batch, against a fake node ----

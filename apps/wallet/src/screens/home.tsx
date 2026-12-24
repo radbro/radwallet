@@ -203,7 +203,9 @@ export function Home() {
       {/* a chain that was asked and did not answer says so once, at the top,
           rather than as a heading buried among the rows it failed to fill */}
       {chainErrors.value.map((c) => (
-        <div class="chainerr" key={c.chainId}>no answer from {c.name} — {c.error}</div>
+        <div class="chainerr" key={c.chainId}>
+          {c.nativeOnly ? `could not read tokens on ${c.name}` : `no answer from ${c.name}`} — {c.error}
+        </div>
       ))}
 
       {rows.map((r) => <TokenRow key={rowKey(r)} r={r} showChain={viewChain.value === null} />)}

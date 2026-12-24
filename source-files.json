@@ -33,7 +33,7 @@
   },
   {
     "path": "RELEASE-NOTES.md",
-    "sha256": "eeba99e3ae42a0594d3305c60172476c2d9ed84f2184ca6ef2d60869e09d7655"
+    "sha256": "96fdc26dcecdf5f9541aa62b75d4492ca0a9af7ba76976e6b8f0179ff6a484a4"
   },
   {
     "path": "SECURITY.md",
@@ -409,7 +409,7 @@
   },
   {
     "path": "apps/wallet/src/screens/home.tsx",
-    "sha256": "ac64f0ca21882d62ddf5b56f878a6d3604b92e404c09c8812ede5dc0986a40e0"
+    "sha256": "ea0b4d4dba2ed3eb85eb2c7163b7e9493bbf0acfc0cf0526e1457b7a48b7b442"
   },
   {
     "path": "apps/wallet/src/screens/nft.tsx",
@@ -425,7 +425,7 @@
   },
   {
     "path": "apps/wallet/src/screens/portfolio.tsx",
-    "sha256": "d21c41ba4699f64cc4077bf2bd080528a068cc0d97ea6dc0206bf74fdc554dbf"
+    "sha256": "81827e5ee6bd815b09d84db32d7d1c9d4cc4a56dc546c22a5fcdf81d1d77c9f9"
   },
   {
     "path": "apps/wallet/src/screens/receive.tsx",
@@ -481,7 +481,7 @@
   },
   {
     "path": "apps/wallet/src/state.ts",
-    "sha256": "5381b0de265bcf9640aecb460cb330ce68c473a1373cb15689c4c29cf86ba270"
+    "sha256": "a6be5b399b0edb5ed893130cfe52adb722d6821a281cb425d778274d7da9301f"
   },
   {
     "path": "apps/wallet/src/stealthflow.ts",
@@ -836,24 +836,24 @@
     "sha256": "83138a23a9854289b42d21c3d9a0b55436d5b62ed6b5bc9cdf068aa8686a9cea"
   },
   {
-    "path": "docs/assets/ccip-Bu1kVsKf.js",
-    "sha256": "98a6a95f84397a4db807ab14dee5e11ca76d96916e3e541073f849d4c7fe2b50"
+    "path": "docs/assets/ccip-BRDWp68K.js",
+    "sha256": "4b70978268a32787412fefc98a299ac3aecf0a575f6664e893e2ccb8f98ab9fc"
   },
   {
     "path": "docs/assets/index-B39NCXM_.css",
     "sha256": "44737c88b965c078ba2bed1fe4c93e1f57dbd9e40ff516f63b4fd67e0bccd844"
   },
   {
-    "path": "docs/assets/index-CdR2jgjy.js",
-    "sha256": "694d0ef1abcd1ddbcda14dbf0bce5a318aa9b2de5a0eab9535ba8b2dd96effcf"
+    "path": "docs/assets/index-wxKHDdkt.js",
+    "sha256": "8a51083f2e5bbf6d0d11f7ff922537254f9e3cc4074022c5940132492ef79e8e"
   },
   {
-    "path": "docs/assets/web-BcYIkM5h.js",
-    "sha256": "873ff2c9cd6ae0a002fb68207a6c9c25d9eb062a4b21cb58c2d184429870e071"
+    "path": "docs/assets/web-Dbp917DL.js",
+    "sha256": "e254e0fbcef929aa6b79475afcdcd270618c54f353e2337d5ce159748efcaa73"
   },
   {
-    "path": "docs/assets/web-C5okYbIJ.js",
-    "sha256": "646674eafff1cacf2d0e5718b6bb4a2d6bfbf87306f37a734bd71e39d3f84e03"
+    "path": "docs/assets/web-eja2y2To.js",
+    "sha256": "a30895691caf99c8b3ba7a699dd36f924d939f8356081748f7db2934aee4899f"
   },
   {
     "path": "docs/demo/icons/icon-192.png",
@@ -865,7 +865,7 @@
   },
   {
     "path": "docs/demo/index.html",
-    "sha256": "b676e78dedcdf1426947e288285bab48ddca45f66292769db8314aa4b084666d"
+    "sha256": "27e37233eda59e0f642424134a874926cad1970a055896a8f3ab039f6f1430e3"
   },
   {
     "path": "docs/demo/manifest.webmanifest",
@@ -885,7 +885,7 @@
   },
   {
     "path": "docs/index.html",
-    "sha256": "eb60188ac4d5f365bf62018ec4366dce97a5b265478097287a330b449a4313c7"
+    "sha256": "d6cebc09996b2a2080af7dcc7b013d0a96709231bf27e7dcbc71cc2a8abdfc7e"
   },
   {
     "path": "docs/manifest.webmanifest",
@@ -893,7 +893,7 @@
   },
   {
     "path": "docs/sw.js",
-    "sha256": "7d9ea40ee31e450986624fe7efd51addb1f7b23e2fe39491f96ae380d1eb9aa3"
+    "sha256": "673393d1cd79c38ec099876dae27a32e90f78fff44d93f05cc110ed0d4d5f8fd"
   },
   {
     "path": "package-lock.json",
@@ -1025,7 +1025,7 @@
   },
   {
     "path": "packages/core/src/tokens.ts",
-    "sha256": "fab8fa511fe84db3c0c046f8f4313e70bf73ffc85dd0b6deb932fae6bb8adb19"
+    "sha256": "d04a04a61a38c611742efade41e9198fb77edb576cfd606935944a06945df1fd"
   },
   {
     "path": "packages/core/src/transfers.ts",
@@ -1045,7 +1045,7 @@
   },
   {
     "path": "packages/core/test/core.test.ts",
-    "sha256": "abea44182fd30a0f27b1b0e5791d1bb3828e78e12fbbafc16bb0fcab4f9561e6"
+    "sha256": "1432ead9bb9df3509c0464d687e086b5914a38b88bfadf084d467eb0eb4a0cbb"
   },
   {
     "path": "packages/core/test/fees.test.ts",
@@ -1221,7 +1221,7 @@
   },
   {
     "path": "scripts/e2e/amounts.e2e.mjs",
-    "sha256": "f3947070c1e8c14df7c33c99e0cf19ce4c8d31feb9db96339e68e11197da8074"
+    "sha256": "04bb767fea53957b737cb9b0b0015bd8aebca8a3ac08d3ea3408b95bff2b686a"
   },
   {
     "path": "scripts/e2e/android.e2e.cjs",

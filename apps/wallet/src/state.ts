@@ -21,6 +21,9 @@ import {
   rotate,
   retireEndpoints,
   sweepChains,
+  sweptRows,
+  rowUnread,
+  mergeSweeps,
   withRadBalance,
   withFailover,
   scanCollections,
@@ -377,6 +380,8 @@ export const balances = signal<TokenBalance[]>([]);
 export const nfts = signal<NftHolding[]>([]);
 /** per-chain sweep failures, so a dead RPC is visible instead of silent */
 export const sweepErrors = signal<Record<number, string>>({});
+/** failed chains whose native balance a node did report: only their tokens are old */
+export const sweepNativeOnly = signal<number[]>([]);
 /**
  * Why the NFT scan came back empty, if it did. An empty collectibles list and
  * a failed scan look identical on screen, and one of those means "you own
@@ -1521,12 +1526,13 @@ export async function refresh(): Promise<void> {
     for (const s of sweeps) if (s.error) errs[s.chainId] = s.error;
     // a chain that did not answer keeps the rows it had — the banner above the
     // list says it was not reached, which is a truer picture than the rows
-    // vanishing as if the holdings had
-    const kept = balances.value.filter((b) => errs[b.chainId ?? 1] !== undefined);
-    balances.value = [...sweeps.flatMap((s) => s.balances), ...kept];
+    // vanishing as if the holdings had. A native balance that was read replaces
+    // the old one even when the chain's tokens were not.
+    balances.value = mergeSweeps(sweeps, balances.value);
     sweepErrors.value = errs;
+    sweepNativeOnly.value = sweeps.filter((s) => s.error && s.native).map((s) => s.chainId);
     liveAddress = acct.address;
-    if (Object.keys(errs).length === scan.length) {
+    if (sweeps.every((s) => s.error && !s.native)) {
       say('no node answered on any chain. check your connection, or add your own node in SETTINGS → NETWORKS.');
     } else {
       persistBalances(acct.address);
@@ -1559,7 +1565,9 @@ export async function refresh(): Promise<void> {
         endpointsForChain(id),
         (ep) => valueInEth(ep, id, here, { throwOnRpcError: true }),
       )
-        .catch(() => []);
+        // no node would quote the tokens. The native coin needs no quote, and
+        // leaving it out would put an old value beside its new amount.
+        .catch(() => valueWithPrices(id, here.filter((b) => !b.address), new Map()));
       if (!stillCurrent()) return; // superseded mid-price
       for (const v of valued) {
         if (v.ethValue !== null) per[assetKey(v.chainId, v.address)] = v.ethValue;
@@ -1575,7 +1583,10 @@ export async function refresh(): Promise<void> {
     const final: Record<string, number> = {};
     for (const [k, v] of Object.entries({ ...assetEth.value, ...per })) if (held.has(k)) final[k] = v;
     assetEth.value = final;
-    portfolioEth.value = Object.values(final).reduce((t, v) => t + v, 0);
+    const total = Object.values(final).reduce((t, v) => t + v, 0);
+    // zero ETH beside tokens no chain would read is an unknown total, not $0
+    const unread = scan.filter((id) => CHAINS[id] && !CHAINS[id].testnet).every((id) => sweepErrors.value[id]);
+    portfolioEth.value = total === 0 && unread ? null : total;
     persistBalances(acct.address);
   })();
 
@@ -1765,7 +1776,8 @@ export const testRows = computed(() => rowsFor(scanChains.value.filter((id) => C
 export const chainErrors = computed(() =>
   scanChains.value
     .filter((id) => sweepErrors.value[id])
-    .map((id) => ({ chainId: id, name: CHAINS[id].name, error: sweepErrors.value[id] })),
+    .map((id) => ({ chainId: id, name: CHAINS[id].name, error: sweepErrors.value[id],
+      nativeOnly: sweepNativeOnly.value.includes(id) })),
 );
 
 /** how many real chains actually hold something — a zero native row is a
@@ -2061,15 +2073,15 @@ function holdingsFromSnapshot(
 ): PortfolioHolding[] {
   const out: PortfolioHolding[] = [];
   for (const sweep of snapshot.sweeps) {
-    if (sweep.error) continue;
+    const rows = sweptRows(sweep);
     const values = new Map(
       valueWithPrices(
         sweep.chainId,
-        sweep.balances,
+        rows,
         pricesByChain.get(sweep.chainId) ?? new Map(),
       ).map((value) => [portfolioAssetId(value.chainId, value.address), value.ethValue] as const),
     );
-    for (const b of sweep.balances) {
+    for (const b of rows) {
       out.push({
         ...b,
         chainId: sweep.chainId,
@@ -2178,22 +2190,18 @@ async function valueAllWalletsOnce(): Promise<boolean> {
       if (sweep.error) {
         const chain = CHAINS[sweep.chainId]?.name ?? `chain ${sweep.chainId}`;
         errors[portfolioErrorKey(snapshot.account.address, sweep.chainId)] =
-          `${snapshot.account.label} · ${chain}: ${sweep.error}`;
+          `${snapshot.account.label} · ${chain}${sweep.native ? ' tokens' : ''}: ${sweep.error}`;
       }
     }
   }
 
   const freshHoldings = snapshots.flatMap((snapshot) => holdingsFromSnapshot(snapshot, priced.pricesByChain));
-  const failedWalletChains = new Set<string>();
-  for (const snapshot of snapshots) {
-    for (const sweep of snapshot.sweeps) {
-      if (sweep.error) failedWalletChains.add(portfolioErrorKey(snapshot.account.address, sweep.chainId));
-    }
-  }
+  const sweepByWalletChain = new Map(snapshots.flatMap((snapshot) => snapshot.sweeps.map((sweep) =>
+    [portfolioErrorKey(snapshot.account.address, sweep.chainId), sweep] as const)));
   const scannedWallets = new Set(snapshotAccounts.map((a) => a.address.toLowerCase()));
   const retainedHoldings = portfolioHoldings.value.filter((h) =>
     scannedWallets.has(h.walletAddress.toLowerCase()) &&
-    failedWalletChains.has(portfolioErrorKey(h.walletAddress, h.chainId ?? 1)));
+    rowUnread(sweepByWalletChain.get(portfolioErrorKey(h.walletAddress, h.chainId ?? 1)), h));
   const nextHoldings = [...freshHoldings, ...retainedHoldings];
   portfolioHoldings.value = nextHoldings;
   portfolioUpdatedAt.value = Date.now();
@@ -2204,15 +2212,12 @@ async function valueAllWalletsOnce(): Promise<boolean> {
   for (const a of snapshotAccounts) {
     const lower = a.address.toLowerCase();
     const attempted = snapshots.find((snapshot) => snapshot.account.address.toLowerCase() === lower);
-    const anySuccess = attempted?.sweeps.some((sweep) => !sweep.error) ?? false;
-    const hasRetained = retainedHoldings.some((h) => h.walletAddress.toLowerCase() === lower);
-    if (!anySuccess && !hasRetained) {
-      delete nextWalletValues[a.address];
-      continue;
-    }
-    nextWalletValues[a.address] = nextHoldings
+    const total = nextHoldings
       .filter((h) => h.walletAddress.toLowerCase() === lower)
-      .reduce((total, h) => total + (h.ethValue ?? 0), 0);
+      .reduce((sum, h) => sum + (h.ethValue ?? 0), 0);
+    // zero, with something unread on every chain, is not known to be zero
+    if (total === 0 && (attempted?.sweeps.every((sweep) => sweep.error) ?? true)) delete nextWalletValues[a.address];
+    else nextWalletValues[a.address] = total;
   }
   walletValues.value = nextWalletValues;
 
@@ -2227,22 +2232,29 @@ async function valueAllWalletsOnce(): Promise<boolean> {
     for (const sweep of selectedSnapshot.sweeps) {
       if (sweep.error) selectedErrors[sweep.chainId] = sweep.error;
     }
-    const kept = balances.value.filter((b) => selectedErrors[b.chainId ?? 1] !== undefined);
-    balances.value = [...selectedSnapshot.sweeps.flatMap((sweep) => sweep.balances), ...kept];
+    balances.value = mergeSweeps(selectedSnapshot.sweeps, balances.value);
     sweepErrors.value = selectedErrors;
+    sweepNativeOnly.value = selectedSnapshot.sweeps.filter((s) => s.error && s.native).map((s) => s.chainId);
     const per: Record<string, number> = {};
+    // the rows kept from before keep their value too, so HOME adds up to the total
+    const sweepByChain = new Map(selectedSnapshot.sweeps.map((s) => [s.chainId, s]));
+    for (const b of balances.value) {
+      const key = assetKey(b.chainId ?? 1, b.address);
+      if (rowUnread(sweepByChain.get(b.chainId ?? 1), b) && assetEth.value[key] !== undefined) per[key] = assetEth.value[key];
+    }
     for (const sweep of selectedSnapshot.sweeps) {
-      if (sweep.error) continue;
       for (const value of valueWithPrices(
         sweep.chainId,
-        sweep.balances,
+        sweptRows(sweep),
         priced.pricesByChain.get(sweep.chainId) ?? new Map(),
       )) {
         if (value.ethValue !== null) per[assetKey(value.chainId, value.address)] = value.ethValue;
       }
     }
     assetEth.value = per;
-    portfolioEth.value = nextWalletValues[current.address] ?? null;
+    // the sum of HOME's own rows: PORTFOLIO may never have seen a row kept here
+    const homeTotal = Object.values(per).reduce((t, v) => t + v, 0);
+    portfolioEth.value = homeTotal === 0 && selectedSnapshot.sweeps.every((s) => s.error) ? null : homeTotal;
     liveAddress = current.address;
     persistBalances(current.address);
   }

@@ -252,6 +252,8 @@ export async function sweepBalances(
   chainId: number,
   address: `0x${string}`,
   extra: KnownToken[] = [],
+  /** told the native balance even when the token read then fails the sweep */
+  onNative?: (row: TokenBalance) => void,
 ): Promise<TokenBalance[]> {
   const c = chainClient(endpoint, chainId);
   const info = chainInfo(chainId);
@@ -272,6 +274,15 @@ export async function sweepBalances(
         16_384)
       : Promise.resolve([]),
   ]);
+  const nativeRow: TokenBalance = {
+    symbol: info.nativeSymbol,
+    name: 'Ether',
+    amount: formatAmount(formatEther(native)),
+    raw: native,
+    decimals: 18,
+    chainId,
+  };
+  onNative?.(nativeRow);
   // A token that reverts is the token answering; anything else is the node.
   // allowFailure copies a node's refusal onto every token, and dropping them
   // showed the wallet as holding only ETH: rpc.flashbots.net answers
@@ -281,14 +292,7 @@ export async function sweepBalances(
     if (r.status === 'failure' && !isContractRefusal(r.error)) throw r.error;
   }
 
-  const out: TokenBalance[] = [{
-    symbol: info.nativeSymbol,
-    name: 'Ether',
-    amount: formatAmount(formatEther(native)),
-    raw: native,
-    decimals: 18,
-    chainId,
-  }];
+  const out: TokenBalance[] = [nativeRow];
   balances.forEach((r, i) => {
     if (r.status !== 'success') return;
     const t = list[i];
@@ -312,6 +316,36 @@ export interface ChainSweep {
   chainId: number;
   balances: TokenBalance[];
   error?: string;
+  /**
+   * The native balance of a chain whose TOKENS no node would read. Kept apart
+   * from `balances`, which stays empty beside an error: a caller that keeps the
+   * chain's earlier rows must replace the old native row, not add to it. Use
+   * `sweptRows` and `mergeSweeps`.
+   */
+  native?: TokenBalance;
+}
+
+/** what a sweep did read on its chain, the native balance of a failed one included */
+export function sweptRows(sweep: ChainSweep): TokenBalance[] {
+  if (sweep.error === undefined) return sweep.balances;
+  return sweep.native ? [sweep.native] : [];
+}
+
+/** did this sweep leave an earlier row unread, so that the row must stay? */
+export function rowUnread(
+  sweep: ChainSweep | undefined,
+  row: { address?: string },
+): boolean {
+  return sweep?.error !== undefined && !(sweep.native && !row.address);
+}
+
+/** the new rows, plus the earlier ones the sweep could not read again */
+export function mergeSweeps(sweeps: ChainSweep[], previous: TokenBalance[]): TokenBalance[] {
+  const byChain = new Map(sweeps.map((s) => [s.chainId, s]));
+  return [
+    ...sweeps.flatMap(sweptRows),
+    ...previous.filter((b) => rowUnread(byChain.get(b.chainId ?? 1), b)),
+  ];
 }
 
 /**
@@ -331,10 +365,11 @@ export async function sweepChains(
   // every endpoint's own answer, so a chain that did not answer names who
   // said what instead of only the last of them
   const failed: Record<number, string[]> = {};
+  const native: Record<number, TokenBalance> = {};
   const results = await Promise.allSettled(
     chainIds.map((id) => withFailover(endpointsFor(id), async (ep) => {
       try {
-        return await sweepBalances(ep, id, address, extra[id] ?? []);
+        return await sweepBalances(ep, id, address, extra[id] ?? [], (row) => { native[id] = row; });
       } catch (error) {
         (failed[id] ??= []).push(describeEndpointFailure(ep, error));
         throw error;
@@ -349,6 +384,7 @@ export async function sweepChains(
         chainId,
         balances: [],
         error: failed[chainId]?.join(' · ') || (r.reason as Error).message.split('\n')[0],
+        ...(native[chainId] ? { native: native[chainId] } : {}),
       };
   });
 }

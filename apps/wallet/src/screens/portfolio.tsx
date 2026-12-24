@@ -212,7 +212,8 @@ export function Portfolio() {
   const refreshNow = () => void valueAllWallets().catch(sayError);
   // keyed on the wallet count: the screen can mount before the session lists them
   useEffect(refreshNow, [accounts.value.length]);
-  const total = !loaded || (!view.hasValue && (view.unpricedAssetCount > 0 || (errors.length > 0 && view.walletCount > 0)))
+  // a zero beside a read that failed is not known to be zero
+  const total = !loaded || (view.totalEth === 0 && errors.length > 0) || (!view.hasValue && (view.unpricedAssetCount > 0 || (errors.length > 0 && view.walletCount > 0)))
     ? '—' : valueText(view.totalEth);
   const unpriced = view.holdings.filter((h) => h.ethValue === null && h.raw > 0n);
   const colors = new Map(view.rows.filter((r) => r.ethValue > 0).map((row, index) => [row.id, COLORS[index] ?? OTHER_COLOR]));

@@ -8,6 +8,12 @@
 - Fix the native balance when no node of a network reads its tokens. The wallet
   showed an old balance or 0. It now shows the balance that a node reported,
   and says that the tokens were not read.
+- Fix more balance faults. A $RAD balance that no node has read shows as a dash,
+  not 0, and an open asset sheet updates once it is read. A slow refresh no
+  longer replaces balances, values or errors that are newer. A PORTFOLIO refresh
+  no longer removes Arbitrum, test networks and other networks that it does not
+  read from the home screen. Removing the open wallet clears its balances at
+  once.
 - Fix Tor routing on Chrome 148 and later. The switch failed there because the
   wallet took Chrome for Firefox.
 - Replace the extension description. It claimed "no fees", but pool fees and

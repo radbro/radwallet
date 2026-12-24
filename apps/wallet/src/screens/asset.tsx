@@ -17,7 +17,7 @@
 import { torOn } from '../tor.js';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  openAsset, screen, openSend, swapIntent, prefs, persistPrefs, account,
+  openAsset, visibleBalances, screen, openSend, swapIntent, prefs, persistPrefs, account,
   endpointsForChain, CHAINS, DEMO,
 } from '../state.js';
 import {
@@ -63,7 +63,10 @@ function Spark({ points }: { points: PricePoint[] }) {
 }
 
 export function AssetSheet() {
-  const a = openAsset.value;
+  const opened = openAsset.value;
+  // the live row, so a balance read while the sheet is open shows up in it
+  const a = opened && (visibleBalances.value.find((b) =>
+    (b.chainId ?? 1) === (opened.chainId ?? 1) && b.address?.toLowerCase() === opened.address?.toLowerCase()) ?? opened);
   const box = useRef<HTMLDivElement>(null);
   const close = () => { openAsset.value = null; };
   const [price, setPrice] = useState<string | null>(null);
@@ -127,7 +130,7 @@ export function AssetSheet() {
   const dexToken = dexChartSupports(chain)
     ? (a.address ?? CHAINS[chain]?.wrappedNative ?? null)
     : null;
-  const worth = price && Number(price) > 0
+  const worth = !a.unread && price && Number(price) > 0
     ? (Number(a.amount.replace('<', '')) * Number(price))
     : null;
 
@@ -275,7 +278,8 @@ export function AssetSheet() {
                 openSend(a.address
                   ? {
                     kind: 'erc20', chainId: a.chainId ?? 1, address: a.address, symbol: a.symbol,
-                    name: a.name, decimals: a.decimals, balance: a.amount, balanceRaw: a.raw,
+                    name: a.name, decimals: a.decimals,
+                    ...(a.unread ? { balance: 'not scanned' } : { balance: a.amount, balanceRaw: a.raw }),
                   }
                   : { kind: 'native', chainId: a.chainId ?? 1 });
               }}

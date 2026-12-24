@@ -334,7 +334,7 @@ function TokenRow({ r, showChain }: { r: AssetRow; showChain: boolean }) {
           ? {
             kind: 'erc20', chainId: chain, address: b.address,
             symbol: b.symbol, name: b.name, decimals: b.decimals,
-            balanceRaw: b.raw, balance: b.amount,
+            ...(b.unread ? { balance: 'not scanned' } : { balanceRaw: b.raw, balance: b.amount }),
           }
           : { kind: 'native', chainId: chain })}
       />

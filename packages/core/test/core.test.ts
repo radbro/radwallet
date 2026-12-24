@@ -665,13 +665,16 @@ test('balances: canonical $RAD stays visible at zero without trusting its symbol
   const missing = withRadBalance([eth, impostor]);
   assert.equal(missing.length, 3, 'a symbol impostor does not suppress canonical Radcoin');
   assert.deepEqual(missing[1], {
-    ...RAD_TOKEN, amount: '0', raw: 0n, chainId: 1,
-  });
+    ...RAD_TOKEN, amount: '—', raw: 0n, chainId: 1, unread: true,
+  }, 'a balance nobody read is not shown as zero');
 
   const actual = { ...RAD_TOKEN, amount: '42', raw: 42n, chainId: 1 };
   const present = withRadBalance([eth, actual]);
   assert.equal(present.length, 2, 'the canonical contract is never duplicated');
-  assert.equal(present[1].raw, 42n, 'a real balance always wins over the zero fallback');
+  assert.equal(present[1].raw, 42n, 'a real balance always wins over the placeholder');
+  const zero = withRadBalance([eth, { ...RAD_TOKEN, amount: '0', raw: 0n, chainId: 1 }]);
+  assert.equal(zero[1].amount, '0', 'a zero the contract returned stays a zero');
+  assert.equal(zero[1].unread, undefined);
 });
 
 test('chains: every swept chain ships a token list worth sweeping', () => {
@@ -2497,6 +2500,38 @@ test('sweep: a node that refuses eth_call hands the chain on instead of hiding t
     await relay.close();
     await full.close();
   }
+});
+
+test('sweep: a sweep that lands late gives way, part by part, to what was read since', async () => {
+  const { landSweeps, mergeSweeps } = await import('../src/tokens.js');
+  const eth = (raw: bigint) => ({ symbol: 'ETH', name: 'Ether', decimals: 18, amount: String(raw), raw, chainId: 1 });
+  const usdc = (raw: bigint) => ({ ...eth(raw), symbol: 'USDC', address: '0x00000000000000000000000000000000000000c1' as const });
+  const full = (e: bigint, u: bigint) => ({ chainId: 1, balances: [eth(e), usdc(u)] });
+  const nativeOnly = (e: bigint) => ({ chainId: 1, balances: [], error: 'refused', native: eth(e) });
+  const down = { chainId: 1, balances: [], error: 'down' };
+  /** sweep 2 lands first, then sweep 1, over a wallet that showed 1 ETH and 1 USDC */
+  const late = (older: Parameters<typeof landSweeps>[0][number], newer: typeof older) => {
+    const clock = {};
+    let rows = mergeSweeps(landSweeps([newer], 2, clock, [eth(1n), usdc(1n)]), [eth(1n), usdc(1n)]);
+    const landed = landSweeps([older], 1, clock, rows);
+    rows = landed.length ? mergeSweeps(landed, rows) : rows;
+    assert.equal(rows.length, 2, 'one row each');
+    return [rows.find((b) => !('address' in b))?.raw, rows.find((b) => 'address' in b)?.raw, landed.length ? landed[0].error ?? 'read' : 'nothing new'];
+  };
+  assert.deepEqual(late(full(10n, 5n), full(7n, 3n)), [7n, 3n, 'nothing new']);
+  assert.deepEqual(late(nativeOnly(10n), full(7n, 3n)), [7n, 3n, 'nothing new']);
+  assert.deepEqual(late(down, full(7n, 3n)), [7n, 3n, 'nothing new']);
+  assert.deepEqual(late(full(10n, 5n), nativeOnly(7n)), [7n, 5n, 'read']);
+  assert.deepEqual(late(nativeOnly(10n), nativeOnly(7n)), [7n, 1n, 'nothing new']);
+  assert.deepEqual(late(full(10n, 5n), down), [10n, 5n, 'read'], 'an attempt that failed is not newer');
+  assert.deepEqual(late(nativeOnly(10n), down), [10n, 1n, 'refused']);
+
+  assert.deepEqual(late(down, down), [1n, 1n, 'nothing new'], 'the newer error stays');
+
+  // in order, the later one simply wins
+  const clock = {};
+  landSweeps([full(10n, 5n)], 1, clock, []);
+  assert.deepEqual(landSweeps([full(7n, 3n)], 2, clock, [eth(10n), usdc(5n)]), [full(7n, 3n)]);
 });
 
 test('sweep: a token read that times out, or a custom network\'s one refusing node, keeps the native balance', async () => {

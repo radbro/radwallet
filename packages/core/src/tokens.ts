@@ -212,9 +212,10 @@ export async function readContracts(
 }
 
 /**
- * Keep the house token visible even when a live/cached holdings list omits
- * zero balances. This is a DISPLAY fallback, not an onchain claim used for
- * signing: a later sweep replaces it with the balance the contract returns.
+ * Keep the house token visible before its balance is known. A sweep that reads
+ * Ethereum always returns this row, a zero included, so a missing one means no
+ * node has answered yet: the placeholder says "—", never 0, and a later sweep
+ * replaces it with the balance the contract returns.
  *
  * Match the canonical contract, never the symbol. Anyone can deploy a token
  * called `$RAD`; its label must not earn the house-token treatment.
@@ -236,15 +237,16 @@ export function withRadBalance(rows: TokenBalance[]): TokenBalance[] {
     return [...rows.slice(0, found), normalized, ...rows.slice(found + 1)];
   }
 
-  const zero: TokenBalance = {
+  const placeholder: TokenBalance = {
     ...RAD_TOKEN,
-    amount: '0',
+    amount: '—',
     raw: 0n,
     chainId: 1,
+    unread: true,
   };
   const mainnetNative = rows.findIndex((b) => (b.chainId ?? 1) === 1 && !b.address);
   const at = mainnetNative >= 0 ? mainnetNative + 1 : rows.length;
-  return [...rows.slice(0, at), zero, ...rows.slice(at)];
+  return [...rows.slice(0, at), placeholder, ...rows.slice(at)];
 }
 
 export async function sweepBalances(
@@ -346,6 +348,42 @@ export function mergeSweeps(sweeps: ChainSweep[], previous: TokenBalance[]): Tok
     ...sweeps.flatMap(sweptRows),
     ...previous.filter((b) => rowUnread(byChain.get(b.chainId ?? 1), b)),
   ];
+}
+
+/** per chain, the start number of the newest sweep that read its native coin, read its tokens, or landed at all */
+export type SweepClock = Record<number, { native: number; tokens: number; tried: number }>;
+
+/**
+ * What a sweep still has to say by the time it lands.
+ *
+ * Two sweeps can overlap, and the one that asked first can be answered last.
+ * `started` numbers sweeps in the order they asked. A part of a chain that a
+ * later sweep has read keeps the later answer, taken from `current`; a part
+ * the later sweep failed to read still takes this one, because an attempt is
+ * not a read. A chain this sweep has nothing newer for is LEFT OUT: the caller
+ * must keep that chain's rows and its error. Records what landed in `clock`.
+ */
+export function landSweeps(
+  sweeps: ChainSweep[],
+  started: number,
+  clock: SweepClock,
+  current: TokenBalance[],
+): ChainSweep[] {
+  return sweeps.flatMap((sweep) => {
+    const id = sweep.chainId;
+    const at = clock[id] ?? { native: 0, tokens: 0, tried: 0 };
+    const read = sweep.error === undefined;
+    const nativeIsNews = (read || !!sweep.native) && at.native <= started;
+    clock[id] = {
+      native: nativeIsNews ? started : at.native,
+      tokens: read ? Math.max(at.tokens, started) : at.tokens,
+      tried: Math.max(at.tried, started),
+    };
+    if (at.tokens > started) return [];
+    if (!read) return nativeIsNews || at.tried <= started ? [sweep] : [];
+    const native = nativeIsNews ? undefined : current.find((b) => (b.chainId ?? 1) === id && !b.address);
+    return [native ? { chainId: id, balances: [native, ...sweep.balances.filter((b) => b.address)] } : sweep];
+  });
 }
 
 /**

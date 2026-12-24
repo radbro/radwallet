@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 import { chromium } from 'playwright-core';
-import { decodeFunctionData, encodeAbiParameters, erc20Abi, parseAbi, parseUnits } from 'viem';
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, erc20Abi, multicall3Abi, parseAbi, parseUnits } from 'viem';
 import { fileURLToPath } from 'node:url';
 
 const owner = '0x1111111111111111111111111111111111111111';
@@ -29,6 +29,15 @@ const initialQuoteOut = quoteOut;
 // a node that reads ETH and refuses every contract call, as a relay or a node under load does
 let refuseCalls = false;
 let nodeDown = false;
+// $RAD in the wallet, once set: the node then answers multicall3 like a real one
+let radWei = null;
+// what the quoter pays for one $RAD, once set
+let radPrice = null;
+// while set, an answer is fixed when its request arrives and delivered when this resolves
+let hold = null;
+let heldCount = 0;
+// narrows `hold` to some requests
+let holdOnly = null;
 let nativeWei = 0n;
 try {
   await context.addInitScript(({ owner, origin }) => {
@@ -65,15 +74,28 @@ try {
     const body = route.request().postDataJSON();
     rpc.push(body);
     let result = '0x';
-    if (nodeDown) { await route.fulfill({ status: 503, body: 'down' }); return; }
+    const gate = hold && (!holdOnly || holdOnly(body)) ? hold : null;
+    const fulfill = async (response) => {
+      if (gate) { heldCount++; await gate; }
+      await route.fulfill(response).catch(() => {/* the page gave up on it */});
+    };
+    if (nodeDown) { await fulfill({ status: 503, body: 'down' }); return; }
     if (refuseCalls && body.method === 'eth_call') {
-      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({
+      await fulfill({ contentType: 'application/json', body: JSON.stringify({
         jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'rpc method is not whitelisted' } }) });
       return;
     }
     if (body.method === 'eth_call') {
       const call = body.params[0];
-      if (call.data?.startsWith('0xa9059cbb')) {
+      if (radWei !== null && call.data?.startsWith('0x82ad56cb')) {
+        const [calls] = decodeFunctionData({ abi: multicall3Abi, data: call.data }).args;
+        result = encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result: calls.map((c) =>
+          (c.callData.startsWith('0x70a08231')
+            ? { success: true, returnData: encodeAbiParameters([{ type: 'uint256' }], [c.target.toLowerCase() === rad.toLowerCase() ? radWei : 0n]) }
+            : radPrice !== null && c.callData.toLowerCase().includes(rad.slice(2).toLowerCase())
+              ? { success: true, returnData: encodeAbiParameters([{ type: 'uint256' }, { type: 'uint160' }, { type: 'uint32' }, { type: 'uint256' }], [radPrice, 0n, 0, 50000n]) }
+              : { success: false, returnData: '0x' })) });
+      } else if (call.data?.startsWith('0xa9059cbb')) {
         const decoded = decodeFunctionData({ abi: erc20Abi, data: call.data });
         if (decoded.args[1] === 1_000_001n && decoded.args[0].toLowerCase() === recipient) {
           oldPreviewArrived(); await oldGate;
@@ -89,7 +111,7 @@ try {
     else if (body.method === 'eth_getTransactionReceipt') result = null;
     else if (body.method === 'eth_getBalance') result = `0x${nativeWei.toString(16)}`;
     else if (body.method === 'eth_getBlockByNumber') result = { number: '0x123', timestamp: '0x1234567', transactions: [], baseFeePerGas: '0x1' };
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id: body.id, result }) });
+    await fulfill({ contentType: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id: body.id, result }) });
   });
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
@@ -273,6 +295,223 @@ try {
     if (how === 'all') assert.equal(read.walletEth, 0);
   }
   console.log('PASS SWEEP: ETH stays current when every node refuses the token read; no double count across refreshes');
+  // ---- the house token is not zero until Ethereum says so ----
+  await page.evaluate(() => { window.__state.screen.value = 'home'; });
+  const radRow = page.locator('.tokrow').filter({ hasText: 'Radcoin' });
+  refuseCalls = true;
+  nativeWei = 10n ** 18n;
+  await sweep('refresh', true);
+  await radRow.waitFor();
+  assert.match(await radRow.locator('.amtnum').textContent(), /^—/, 'an unread $RAD balance is not shown as 0');
+  await radRow.locator('.toksend').click();
+  assert.equal(await page.locator('.sendasset .bal').textContent(), 'not scanned $RAD', 'SEND sets no limit from it');
+  const closeSheets = () => page.evaluate(() => { window.__state.sendIntent.value = null; window.__state.sheet.value = null; });
+  await closeSheets();
+  await radRow.locator('.tokpick').click();
+  await page.locator('.drawerfoot').getByRole('button', { name: /SEND/ }).click();
+  assert.equal(await page.locator('.sendasset .bal').textContent(), 'not scanned $RAD', 'nor from the asset sheet');
+  await closeSheets();
+  await page.evaluate((address) => {
+    const s = window.__state;
+    s.swapIntent.value = { chainId: 1, address, symbol: '$RAD', decimals: 18 };
+    s.screen.value = 'swap';
+  }, rad);
+  await page.getByRole('textbox', { name: 'amount in $RAD' }).waitFor();
+  assert.equal(await page.locator('.act.pct').count(), 0, 'SWAP offers no share of a balance nobody read');
+  await page.evaluate(() => { window.__state.screen.value = 'home'; });
+  await radRow.locator('.tokpick').click();
+  assert.match(await page.locator('.abal').textContent(), /^— /);
+  refuseCalls = false;
+  radWei = 5n * 10n ** 18n;
+  await sweep('refresh', false);
+  assert.match(await page.locator('.abal').textContent(), /^5 /, 'an open sheet shows the balance once it is read');
+  await page.evaluate(() => { window.__state.openAsset.value = null; });
+  radWei = 0n;
+  await sweep('refresh', true);
+  assert.match(await radRow.locator('.amtnum').textContent(), /^0 /, 'a $RAD balance that was read as zero is 0');
+  console.log('PASS RAD: unread is a dash, read is a number');
+
+  // ---- an older refresh that lands late ----
+  const homeRows = () => page.evaluate((rad) => {
+    const s = window.__state;
+    const at = (id) => s.balances.value.filter((b) => b.chainId === id);
+    return {
+      base: at(8453).filter((b) => !b.address).map((b) => b.raw.toString()),
+      eth: at(1).filter((b) => !b.address).map((b) => b.raw.toString()),
+      rad: at(1).filter((b) => b.address?.toLowerCase() === rad).map((b) => b.raw.toString()),
+      arb: at(42161).filter((b) => !b.address).map((b) => b.raw.toString()),
+      errors: s.chainErrors.value.map((c) => c.chainId),
+      busy: s.busy.value,
+    };
+  }, rad.toLowerCase());
+  const setNode = (n) => {
+    nativeWei = BigInt(n.eth) * 10n ** 18n; radWei = BigInt(n.rad) * 10n ** 18n;
+    refuseCalls = !!n.refuse; nodeDown = !!n.down;
+  };
+  /**
+   * At least `least` requests wait, and no more are coming. The count alone is
+   * not enough: a leftover request of an earlier step can be among them, and
+   * changing the node then would answer the last chain from the wrong state.
+   */
+  const allHeld = async (least) => {
+    for (let i = 0, quiet = 0, seen = -1; i < 100 && (heldCount < least || quiet < 10); i++) {
+      quiet = heldCount === seen ? quiet + 1 : 0;
+      seen = heldCount;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  /** refresh() asks first and is answered last; valueAllWallets() runs whole in between */
+  const lateRefresh = async (older, newer) => {
+    await page.evaluate(() => { window.__state.balances.value = []; window.__state.assetEth.value = {}; });
+    let release;
+    heldCount = 0;
+    hold = new Promise((resolve) => { release = resolve; });
+    setNode(older);
+    await page.evaluate(() => { window.__late = window.__state.refresh(); });
+    await allHeld(8);
+    assert.ok(heldCount >= 8, `the older refresh is on the wire (${heldCount} held)`);
+    hold = null;
+    setNode(newer);
+    await page.evaluate(() => window.__state.valueAllWallets());
+    const between = await homeRows();
+    release();
+    await page.evaluate(() => window.__late);
+    return { between, after: await homeRows() };
+  };
+  const wei = (n) => [(BigInt(n) * 10n ** 18n).toString()];
+  let late = await lateRefresh({ eth: 10, rad: 5 }, { eth: 7, rad: 3 });
+  assert.deepEqual([late.between.base, late.between.rad], [wei(7), wei(3)], 'control: the newer read is on screen');
+  assert.deepEqual([late.after.base, late.after.eth, late.after.rad], [wei(7), wei(7), wei(3)], 'a late, older read replaces nothing newer');
+  assert.equal(late.after.busy, null, 'the late refresh still clears its spinner');
+  late = await lateRefresh({ eth: 10, rad: 5, refuse: true }, { eth: 7, rad: 3 });
+  assert.deepEqual([late.after.base, late.after.eth, late.after.rad], [wei(7), wei(7), wei(3)], 'nor does a late native-only read');
+  assert.deepEqual(late.after.errors, [], 'and its error does not cover a chain that was read since');
+  late = await lateRefresh({ eth: 10, rad: 5 }, { eth: 7, rad: 3, refuse: true });
+  assert.deepEqual([late.after.base, late.after.eth], [wei(7), wei(7)], 'a newer native-only read keeps its ETH');
+  assert.deepEqual(late.after.rad, wei(5), 'while the tokens it could not read come from the older refresh');
+  assert.deepEqual(late.after.errors, [], 'so nothing is unread any more');
+  late = await lateRefresh({ eth: 10, rad: 5 }, { eth: 7, rad: 3, down: true });
+  assert.deepEqual([late.after.base, late.after.rad], [wei(10), wei(5)], 'a newer read that failed does not block an older one that worked');
+  assert.deepEqual(late.after.errors, []);
+  const saysNoNode = () => page.evaluate(() => /no node answered on any chain/.test(window.__state.toast.value ?? ''));
+  const hushed = () => page.evaluate(() => { window.__state.toast.value = null; });
+  await hushed();
+  late = await lateRefresh({ eth: 10, rad: 5, down: true }, { eth: 7, rad: 3, refuse: true });
+  assert.deepEqual([late.after.base, late.after.errors.length], [wei(7), 4], 'control: the ETH was read, the tokens were not');
+  assert.equal(await saysNoNode(), false, 'a late failure does not say that no node answered when a newer read got the ETH');
+  setNode({ eth: 7, rad: 3, down: true });
+  await page.evaluate(() => window.__state.refresh());
+  assert.equal(await saysNoNode(), true, 'control: it says so when the newest read got nothing');
+  await hushed();
+  // the same race one step later: the older refresh has landed and waits for a $RAD price
+  let releasePrice;
+  heldCount = 0;
+  const pricesRad = (body) => body.method === 'eth_call' && !!body.params[0].data?.startsWith('0x82ad56cb')
+    && decodeFunctionData({ abi: multicall3Abi, data: body.params[0].data }).args[0]
+      .some((c) => !c.callData.startsWith('0x70a08231') && c.callData.toLowerCase().includes(rad.slice(2).toLowerCase()));
+  holdOnly = pricesRad;
+  hold = new Promise((resolve) => { releasePrice = resolve; });
+  setNode({ eth: 10, rad: 5 });
+  radPrice = 10n ** 15n; // the late answer has a price; the newer read finds none
+  await page.evaluate(() => window.__state.refresh());
+  await allHeld(1);
+  assert.ok(heldCount >= 1, 'the $RAD price is on the wire');
+  assert.deepEqual((await homeRows()).eth, wei(10), 'control: the older amounts are on screen');
+  hold = null; holdOnly = null;
+  radPrice = null;
+  setNode({ eth: 7, rad: 3 });
+  await page.evaluate(() => window.__state.valueAllWallets());
+  releasePrice();
+  await page.waitForTimeout(1500);
+  const values = await page.evaluate((rad) => {
+    const s = window.__state;
+    return { eth: s.assetEth.value[s.assetKey(1)], base: s.assetEth.value[s.assetKey(8453)], total: s.portfolioEth.value,
+      rad: s.assetEth.value[s.assetKey(1, rad)] ?? null };
+  }, rad);
+  assert.deepEqual(values, { eth: 7, base: 7, total: 28, rad: null }, 'a late price does not put an old value beside a new amount');
+  // the usual case: the amount is the same in both, and only the price moved
+  radPrice = 10n ** 15n;
+  heldCount = 0;
+  holdOnly = pricesRad;
+  hold = new Promise((resolve) => { releasePrice = resolve; });
+  setNode({ eth: 1, rad: 5 });
+  await page.evaluate(() => window.__state.refresh());
+  await allHeld(1);
+  assert.ok(heldCount >= 1);
+  hold = null; holdOnly = null;
+  radPrice = 2n * 10n ** 15n;
+  await page.evaluate(() => window.__state.valueAllWallets());
+  const radValue = () => page.evaluate((rad) => {
+    const s = window.__state;
+    return [s.assetEth.value[s.assetKey(1, rad)], s.portfolioEth.value];
+  }, rad);
+  assert.deepEqual(await radValue(), [0.01, 4.01], 'control: the newer price is on screen');
+  releasePrice();
+  await page.waitForTimeout(1500);
+  assert.deepEqual(await radValue(), [0.01, 4.01], 'a late price does not replace a newer one');
+  await sweep('refresh', false);
+  assert.deepEqual(await radValue(), [0.01, 4.01]);
+  radPrice = 3n * 10n ** 15n;
+  await sweep('refresh', false);
+  assert.deepEqual((await radValue())[0], 0.015, 'the next refresh prices it again');
+  radPrice = null;
+
+  // slow refresh, then a PORTFOLIO read, then a PORTFOLIO failure: the failure is the news
+  {
+    let release;
+    heldCount = 0;
+    hold = new Promise((resolve) => { release = resolve; });
+    setNode({ eth: 10, rad: 5 });
+    await page.evaluate(() => { window.__late = window.__state.refresh(); });
+    await allHeld(8);
+    hold = null;
+    setNode({ eth: 7, rad: 3 });
+    await page.evaluate(() => window.__state.valueAllWallets());
+    setNode({ eth: 7, rad: 3, down: true });
+    await page.evaluate(() => window.__state.valueAllWallets());
+    assert.equal((await homeRows()).errors.length, 4, 'control: HOME says the last read failed');
+    release();
+    await page.evaluate(() => window.__late);
+    const rows = await homeRows();
+    assert.equal(rows.errors.length, 4, 'a late refresh does not clear a newer error');
+    assert.deepEqual([rows.base, rows.rad], [wei(7), wei(3)]);
+  }
+  setNode({ eth: 4, rad: 2 });
+  await sweep('refresh', false);
+  assert.deepEqual((await homeRows()).base, wei(4), 'the next refresh is newer than all of them');
+  console.log('PASS ORDER: a late refresh never replaces a newer read');
+
+  // ---- a chain PORTFOLIO does not value keeps its rows on HOME ----
+  await page.evaluate(() => { window.__state.chainId.value = 42161; });
+  await sweep('refresh', false);
+  assert.deepEqual((await homeRows()).arb, wei(4), 'control: the selected chain is on HOME');
+  const kept = await sweep('all', false);
+  assert.deepEqual((await homeRows()).arb, wei(4), 'and stays there after PORTFOLIO refreshes');
+  assert.equal(kept.totalEth, 20, 'and in the HOME total: four ETH on five chains');
+  // its error stays as well, with what kind it was
+  setNode({ eth: 4, rad: 2, refuse: true });
+  await sweep('refresh', false);
+  setNode({ eth: 4, rad: 2 });
+  await sweep('all', false);
+  assert.deepEqual(await page.evaluate(() => window.__state.chainErrors.value.map((c) => [c.chainId, c.nativeOnly])),
+    [[42161, true]], 'PORTFOLIO clears the errors of the chains it read, and only those');
+  await page.evaluate(() => { window.__state.chainId.value = 1; });
+  await sweep('all', false);
+  assert.deepEqual((await homeRows()).arb, [], 'it leaves once it is not scanned');
+  // the open wallet is removed in another window: its rows do not pass to the next one
+  await page.evaluate(() => { window.__state.chainId.value = 42161; });
+  await sweep('refresh', false);
+  assert.deepEqual((await homeRows()).arb, wei(4));
+  setNode({ eth: 4, rad: 2, down: true });
+  await page.evaluate(async (address) => {
+    const { session } = await import('/src/session.ts');
+    const now = window.__state.accounts.value[0];
+    session.onChanged({ locked: false, accounts: [{ ...now, address }], stealthMetas: {}, labels: [] });
+    await window.__state.valueAllWallets();
+  }, otherRecipient);
+  const next = await homeRows();
+  assert.deepEqual([next.base, next.eth, next.rad, next.arb], [[], [], [], []], 'the next wallet starts with nothing of the last');
+  console.log('PASS KEPT: PORTFOLIO leaves the chains it does not read alone');
   assert.deepEqual(errors, [], 'real source UI must have no runtime errors');
 } finally {
   releaseOld?.();

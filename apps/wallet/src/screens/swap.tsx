@@ -87,7 +87,7 @@ export function Swap() {
     .filter((b) => (b.chainId ?? 1) === chain)
     .map((b) => ({
       address: b.address ?? null, symbol: b.symbol, decimals: b.decimals,
-      name: b.name, amount: b.amount, raw: b.raw,
+      name: b.name, ...(b.unread ? {} : { amount: b.amount, raw: b.raw }),
     }));
   const native: PickItem = {
     address: null, symbol: chainInfo(chain).nativeSymbol, decimals: 18, name: 'Ether',
@@ -209,7 +209,7 @@ export function Swap() {
     const want = from.address?.toLowerCase() ?? null;
     const b = visibleBalances.value.find((x) => (x.chainId ?? 1) === chain
       && (x.address?.toLowerCase() ?? null) === want);
-    return b ? { raw: b.raw, amount: b.amount }
+    return b && !b.unread ? { raw: b.raw, amount: b.amount }
       : from.raw !== undefined && from.amount !== undefined ? { raw: from.raw, amount: from.amount } : null;
   })();
   const [amt, setAmt] = useState('0.10');

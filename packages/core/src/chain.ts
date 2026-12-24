@@ -28,6 +28,8 @@ export interface TokenBalance {
   address?: `0x${string}`;
   /** which chain this balance was read from, for the multi-chain sweep */
   chainId?: number;
+  /** a placeholder row: no node has reported this balance, and `raw` is not a fact */
+  unread?: true;
 }
 
 export interface TxPreview {

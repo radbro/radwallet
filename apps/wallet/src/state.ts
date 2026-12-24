@@ -24,6 +24,8 @@ import {
   sweptRows,
   rowUnread,
   mergeSweeps,
+  landSweeps,
+  type SweepClock,
   withRadBalance,
   withFailover,
   scanCollections,
@@ -189,7 +191,7 @@ export type SendIntent =
   | { kind: 'native'; chainId: number }
   | {
     kind: 'erc20'; chainId: number; address: `0x${string}`; symbol: string;
-    name: string; decimals: number; balanceRaw: bigint; balance: string;
+    name: string; decimals: number; balanceRaw?: bigint; balance: string;
   }
   | {
     kind: 'erc721'; chainId: number; address: `0x${string}`; symbol: string;
@@ -443,6 +445,53 @@ export const portfolioSettings = signal<PortfolioSettings>({ ...DEFAULT_PORTFOLI
  * must not put yesterday's rows back over today's.
  */
 let liveAddress = '';
+// Sweeps of the open wallet, numbered as they start: a refresh() can be
+// answered after a valueAllWallets() that asked later.
+let sweepsStarted = 0;
+let sweepClock: SweepClock = {};
+/** per asset on HOME, the start number of the sweep its value belongs to */
+let pricedAt: Record<string, number> = {};
+
+/** the open wallet changed: nothing on HOME, or on its way there, is about this one */
+function forgetHoldings(): void {
+  liveAddress = '';
+  sweepClock = {};
+  pricedAt = {};
+  balances.value = [];
+  sweepErrors.value = {};
+  sweepNativeOnly.value = [];
+  assetEth.value = {};
+  portfolioEth.value = null;
+}
+
+/**
+ * Put a sweep on HOME. Chains it says nothing new about keep their rows and
+ * errors while they are still scanned: valueAllWallets() never asks the
+ * selected chain, testnets or chains with an added contract, and a late
+ * refresh() can find that a newer sweep was there first.
+ */
+function landOnHome(read: Awaited<ReturnType<typeof sweepChains>>, started: number) {
+  const sweeps = landSweeps(read, started, sweepClock, balances.value);
+  const byChain = new Map(sweeps.map((s) => [s.chainId, s]));
+  const stays = (id: number) => !byChain.has(id) && scanChains.value.includes(id);
+  const errs: Record<number, string> = {};
+  for (const [id, error] of Object.entries(sweepErrors.value)) if (stays(Number(id))) errs[Number(id)] = error;
+  for (const s of sweeps) if (s.error) errs[s.chainId] = s.error;
+  // a chain that did not answer keeps the rows it had — the banner above the
+  // list says it was not reached, which is a truer picture than the rows
+  // vanishing as if the holdings had. A native balance that was read replaces
+  // the old one even when the chain's tokens were not.
+  balances.value = [
+    ...mergeSweeps(sweeps, balances.value),
+    ...balances.value.filter((b) => stays(b.chainId ?? 1)),
+  ];
+  sweepErrors.value = errs;
+  sweepNativeOnly.value = [
+    ...sweepNativeOnly.value.filter(stays),
+    ...sweeps.filter((s) => s.error && s.native).map((s) => s.chainId),
+  ];
+  return { sweeps, kept: (b: TokenBalance) => stays(b.chainId ?? 1) || rowUnread(byChain.get(b.chainId ?? 1), b) };
+}
 let portfolioEpoch = 0;
 /** extra scan targets learned from swaps or pasted by the user; always on-device */
 export const customTokens = signal<Record<number, KnownToken[]>>({});
@@ -544,7 +593,7 @@ export const account = computed<WalletAccount | null>(
 );
 /**
  * What balance-driven UI may show. The raw sweep stays untouched so pricing,
- * ownership and signing never mistake the zero `$RAD` fallback for chain
+ * ownership and signing never mistake the `$RAD` placeholder for chain
  * state; HOME and RADSWAP still get the permanent house-token row.
  */
 export const visibleBalances = computed<TokenBalance[]>(
@@ -641,11 +690,8 @@ export function hush(): void {
 function dropToUnlock(why: string): void {
   if (screen.value === 'unlock' || screen.value === 'welcome' || screen.value === 'loading') return;
   accounts.value = [];
-  balances.value = [];
-  assetEth.value = {};
-  portfolioEth.value = null;
+  forgetHoldings();
   clearPortfolioSnapshot();
-  liveAddress = '';
   pickerOpen.value = false;
   // a sheet floating over the unlock screen would be a wallet claiming a
   // session it no longer has
@@ -1042,6 +1088,7 @@ export function switchChain(dir: 1 | -1): void {
 /** fold a session status into the signals */
 function applyStatus(st: SessionStatus): void {
   const before = accountsFingerprint(accounts.value);
+  const open = account.value?.address;
   accounts.value = st.accounts;
   stealthMetas.value = st.stealthMetas;
   knownLabels.value = st.labels;
@@ -1063,6 +1110,12 @@ function applyStatus(st: SessionStatus): void {
   if (selected.value > st.accounts.length - 1) selected.value = Math.max(0, st.accounts.length - 1);
   const after = accountsFingerprint(accounts.value);
   if (before && before !== after) clearPortfolioSnapshot();
+  // the open wallet was removed, here or in another window
+  if (open && account.value && account.value.address !== open) {
+    forgetHoldings();
+    openAsset.value = null;
+    void hydrateBalances(account.value.address);
+  }
 }
 
 /** the address last selected, read from storage at boot; '' until then */
@@ -1235,11 +1288,8 @@ export async function unlockWithBiometrics(): Promise<void> {
 export function lock(): void {
   void session.lock();
   accounts.value = [];
-  balances.value = [];
-  assetEth.value = {};
-  portfolioEth.value = null;
+  forgetHoldings();
   clearPortfolioSnapshot();
-  liveAddress = '';
   pickerOpen.value = false;
   sheet.value = null;
   openAsset.value = null;
@@ -1374,10 +1424,7 @@ export function selectAccount(index: number): void {
   ensName.value = null;
   // this wallet's last known rows go up while its chains are asked; the other
   // wallet's figures must not sit under this one's name for even a frame
-  liveAddress = '';
-  balances.value = [];
-  assetEth.value = {};
-  portfolioEth.value = null;
+  forgetHoldings();
   void hydrateBalances(accounts.value[index].address);
   void refresh();
 }
@@ -1511,10 +1558,11 @@ export async function refresh(): Promise<void> {
   busy.value = 'checking the chains…';
   // pinned once: switching chains mid-sweep must not mix two chain lists
   const scan = scanChains.value;
+  const started = ++sweepsStarted;
   try {
     // every chain through its OWN pool endpoint: no single node gets to see
     // the whole footprint, and one dead RPC cannot blank the others
-    const sweeps = (await sweepChains(
+    const read = (await sweepChains(
       endpointsForChain,
       acct.address,
       scan,
@@ -1522,17 +1570,9 @@ export async function refresh(): Promise<void> {
     )).filter((s) => CHAINS[s.chainId]); // a network removed during the sweep has no rows
     // A newer refresh or account switch owns the rows now.
     if (!stillCurrent()) return;
-    const errs: Record<number, string> = {};
-    for (const s of sweeps) if (s.error) errs[s.chainId] = s.error;
-    // a chain that did not answer keeps the rows it had — the banner above the
-    // list says it was not reached, which is a truer picture than the rows
-    // vanishing as if the holdings had. A native balance that was read replaces
-    // the old one even when the chain's tokens were not.
-    balances.value = mergeSweeps(sweeps, balances.value);
-    sweepErrors.value = errs;
-    sweepNativeOnly.value = sweeps.filter((s) => s.error && s.native).map((s) => s.chainId);
+    landOnHome(read, started);
     liveAddress = acct.address;
-    if (sweeps.every((s) => s.error && !s.native)) {
+    if (read.every((s) => s.error && !s.native && sweepErrors.value[s.chainId] && !sweepNativeOnly.value.includes(s.chainId))) {
       say('no node answered on any chain. check your connection, or add your own node in SETTINGS → NETWORKS.');
     } else {
       persistBalances(acct.address);
@@ -1553,7 +1593,20 @@ export async function refresh(): Promise<void> {
     // used to blank the dollars whenever one read lost a race or a timeout.
     if (rate !== null) usdRate.value = rate;
     if (!stillCurrent()) return;
-    const per: Record<string, number> = {};
+    const priced: Record<string, { raw: bigint; eth: number }> = {};
+    // A newer sweep can change an amount while its price is on the way. A value
+    // belongs to the amount it was worked out for, so it is dropped with it. It
+    // is also dropped when a newer sweep has priced the asset since.
+    const current = () => {
+      const per: Record<string, number> = {};
+      for (const b of balances.value) {
+        const key = assetKey(b.chainId ?? 1, b.address);
+        if (priced[key]?.raw !== b.raw || (pricedAt[key] ?? 0) > started) continue;
+        per[key] = priced[key].eth;
+        pricedAt[key] = started;
+      }
+      return per;
+    };
     for (const id of scan) {
       // testnet ETH is play money: pricing it would put fake dollars in a real
       // total, which is a worse lie than showing nothing. A custom network can
@@ -1570,18 +1623,20 @@ export async function refresh(): Promise<void> {
         .catch(() => valueWithPrices(id, here.filter((b) => !b.address), new Map()));
       if (!stillCurrent()) return; // superseded mid-price
       for (const v of valued) {
-        if (v.ethValue !== null) per[assetKey(v.chainId, v.address)] = v.ethValue;
+        const key = assetKey(v.chainId, v.address);
+        const row = here.find((b) => assetKey(id, b.address) === key);
+        if (row && v.ethValue !== null) priced[key] = { raw: row.raw, eth: v.ethValue };
       }
       // publish per chain rather than at the end, so rows fill in as they
       // price — over the cached figures, not instead of them
-      assetEth.value = { ...assetEth.value, ...per };
+      assetEth.value = { ...assetEth.value, ...current() };
     }
     if (!stillCurrent()) return;
     // a row no longer held loses its price; a chain that would not price keeps
     // its last one, and the total is the sum of what the rows show
     const held = new Set(balances.value.map((b) => assetKey(b.chainId ?? 1, b.address)));
     const final: Record<string, number> = {};
-    for (const [k, v] of Object.entries({ ...assetEth.value, ...per })) if (held.has(k)) final[k] = v;
+    for (const [k, v] of Object.entries({ ...assetEth.value, ...current() })) if (held.has(k)) final[k] = v;
     assetEth.value = final;
     const total = Object.values(final).reduce((t, v) => t + v, 0);
     // zero ETH beside tokens no chain would read is an unknown total, not $0
@@ -2132,6 +2187,7 @@ export async function valueAllWallets(): Promise<void> {
 /** one valuation pass; false when a newer balance change made it stale */
 async function valueAllWalletsOnce(): Promise<boolean> {
   const epoch = portfolioEpoch;
+  const started = ++sweepsStarted;
   portfolioStale.value = true;
   const snapshotAccounts = uniqueAccountsForPortfolio(accounts.value);
   walletValueProgress.value = `0/${snapshotAccounts.length}`;
@@ -2228,33 +2284,29 @@ async function valueAllWalletsOnce(): Promise<boolean> {
     ? snapshots.find((snapshot) => snapshot.account.address === current.address)
     : undefined;
   if (current && selectedSnapshot) {
-    const selectedErrors: Record<number, string> = {};
-    for (const sweep of selectedSnapshot.sweeps) {
-      if (sweep.error) selectedErrors[sweep.chainId] = sweep.error;
-    }
-    balances.value = mergeSweeps(selectedSnapshot.sweeps, balances.value);
-    sweepErrors.value = selectedErrors;
-    sweepNativeOnly.value = selectedSnapshot.sweeps.filter((s) => s.error && s.native).map((s) => s.chainId);
+    const { sweeps, kept } = landOnHome(selectedSnapshot.sweeps, started);
     const per: Record<string, number> = {};
     // the rows kept from before keep their value too, so HOME adds up to the total
-    const sweepByChain = new Map(selectedSnapshot.sweeps.map((s) => [s.chainId, s]));
     for (const b of balances.value) {
       const key = assetKey(b.chainId ?? 1, b.address);
-      if (rowUnread(sweepByChain.get(b.chainId ?? 1), b) && assetEth.value[key] !== undefined) per[key] = assetEth.value[key];
+      if (kept(b) && assetEth.value[key] !== undefined) per[key] = assetEth.value[key];
     }
-    for (const sweep of selectedSnapshot.sweeps) {
+    for (const sweep of sweeps) {
       for (const value of valueWithPrices(
         sweep.chainId,
         sweptRows(sweep),
         priced.pricesByChain.get(sweep.chainId) ?? new Map(),
       )) {
-        if (value.ethValue !== null) per[assetKey(value.chainId, value.address)] = value.ethValue;
+        if (value.ethValue === null) continue;
+        const key = assetKey(value.chainId, value.address);
+        per[key] = value.ethValue;
+        pricedAt[key] = started;
       }
     }
     assetEth.value = per;
     // the sum of HOME's own rows: PORTFOLIO may never have seen a row kept here
     const homeTotal = Object.values(per).reduce((t, v) => t + v, 0);
-    portfolioEth.value = homeTotal === 0 && selectedSnapshot.sweeps.every((s) => s.error) ? null : homeTotal;
+    portfolioEth.value = homeTotal === 0 && sweeps.every((s) => s.error) ? null : homeTotal;
     liveAddress = current.address;
     persistBalances(current.address);
   }

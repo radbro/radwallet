@@ -58,8 +58,8 @@ The non-extractable wrapping key uses extension-origin IndexedDB. Explicit
 lock removes the envelope and key. Browser restart clears the envelope.
 The authenticated deadline rejects expired recovery.
 
-The session owns vault mutations and re-seals the vault. Screens persist
-returned ciphertext. Screens must not cache a password to modify the vault.
+The session owns vault mutations. It re-seals the vault and is the only code
+that writes it. Screens must not cache a password to modify the vault.
 After worker recovery, a vault mutation can require a fresh unlock because
 the password-derived vault key is not cached across recovery.
 

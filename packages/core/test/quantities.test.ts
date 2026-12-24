@@ -44,10 +44,12 @@ test('house v3 swap: transaction retains the displayed input, recipient and exac
     amountInEth: '0.100000000000000001', amountOut: minOut + 100n,
     amountOutFormatted: 'not used for signing', minOut, minOutFormatted: 'not used for signing',
     feeTier: 10000, feeTierPct: '1.00%', slippagePct: 1,
-  } }, owner, 0n);
+  } }, owner, 77n);
+  const outer = decodeFunctionData({ abi: parseAbi(['function multicall(uint256 deadline, bytes[] data) payable']), data: tx.data! });
+  assert.equal(outer.args[0], 77n);
   const decoded = decodeFunctionData({ abi: parseAbi([
     'function exactInputSingle((address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) payable returns (uint256)',
-  ]), data: tx.data! });
+  ]), data: outer.args[1][0] });
   const params = decoded.args[0];
   assert.equal(params.recipient, owner);
   assert.equal(params.tokenIn, WETH);

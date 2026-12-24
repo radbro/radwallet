@@ -574,7 +574,7 @@ async function openSwapFixture(options = {}) {
         sendMessage(message, callback) {
           window.__radwalletSwapFixture.runtimeMessages.push(message);
           if (message?.t === 'sess.status') callback(clone(statusState));
-          else if (message?.t === 'sess.sendTx' || message?.t === 'sess.swapBest') {
+          else if (message?.t === 'sess.sendTx') {
             window.__radwalletSwapFixture.signedTxs.push(message);
             if (allowMockSign) void window.__captureSwapApproval(message).then(() => callback({ hash: '0x' + 'ab'.repeat(32) }));
             else callback({ ok: false, error: 'swap fixture refuses signing and broadcast' });
@@ -990,8 +990,24 @@ async function runApprovalFixture() {
     assert.equal(control.approvalAllowanceReads, 0, 'read allowance before a successful receipt');
     control.receiptState = 'success';
     await page.waitForFunction(() => Array.from(document.querySelectorAll('button'))
-      .some((button) => button.textContent.startsWith('SWAP $RAD') && !button.disabled), null, { timeout: 10_000 });
+      .some((button) => button.textContent === 'REVIEW SWAP' && !button.disabled), null, { timeout: 10_000 });
     assert.equal((await signedTxs(page)).length, 1);
+    // a direct route is reviewed like a hosted one: refuse signs nothing
+    const review = page.locator('.swapreview.direct');
+    await page.getByRole('button', { name: 'REVIEW SWAP', exact: true }).click();
+    await review.waitFor({ timeout: 10_000 });
+    const [no, yes] = await Promise.all(['REFUSE', 'SIGN & SEND'].map((name) =>
+      review.getByRole('button', { name, exact: true }).boundingBox()));
+    assert(Math.abs(no.width - yes.width) < 1 && Math.abs(no.height - yes.height) < 1, 'REFUSE and SIGN differ in size');
+    await review.getByRole('button', { name: 'REFUSE', exact: true }).click();
+    await review.waitFor({ state: 'detached' });
+    assert.equal((await signedTxs(page)).length, 1, 'REFUSE signed a swap');
+    await page.getByRole('button', { name: 'REVIEW SWAP', exact: true }).click();
+    await review.getByRole('button', { name: 'SIGN & SEND', exact: true }).click({ timeout: 10_000 });
+    await page.waitForFunction(() => window.__radwalletSwapFixture, null);
+    for (let i = 0; i < 40 && (await signedTxs(page)).length < 2; i++) await new Promise((r) => setTimeout(r, 100));
+    const swapTx = (await signedTxs(page))[1];
+    assert(JSON.stringify(swapTx).includes('0x5ae401dc'), `the swap carries no deadline: ${JSON.stringify(swapTx)}`);
   });
   await runAggregatorScenario('reverted-approval-stays-blocked', {
     aggregatorEnabled: true, allowMockSign: true, receiptState: 'reverted',
@@ -1147,7 +1163,7 @@ async function runSwapFixture() {
     await closePicker(page);
 
     const messages = await runtimeMessages(page);
-    const forbidden = messages.filter((msg) => msg?.t === 'sess.sendTx' || msg?.t === 'sess.swapBest');
+    const forbidden = messages.filter((msg) => msg?.t === 'sess.sendTx');
     assert.equal(forbidden.length, 0, `fixture unexpectedly asked session to sign/broadcast: ${JSON.stringify(forbidden)}`);
     assert.equal(control.unexpected.length, 0, `unexpected external/file request: ${JSON.stringify(control.unexpected)}`);
     await assertCustomTokensDoNotContain(page, UNKNOWN_RAD);

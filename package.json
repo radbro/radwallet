@@ -7,7 +7,7 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm -w @radwallet/core run test && npm run test:swap && npm run test:clipboard && npm run test:addressbook && npm run test:wallet-list && npm run test:provider && npm run test:portfolio && npm run test:usd-rate && npm run test:sent && npm run test:links && npm run test:sw",
+    "test": "npm -w @radwallet/core run test && npm run test:swap && npm run test:clipboard && npm run test:addressbook && npm run test:wallet-list && npm run test:provider && npm run test:portfolio && npm run test:usd-rate && npm run test:sent && npm run test:links && npm run test:sw && npm run test:session",
     "test:wallet-list": "tsx --test apps/wallet/test/wallet-list.test.ts",
     "test:addressbook": "tsx --test apps/wallet/test/addressbook.test.ts",
     "e2e:addressbook": "npm run build && node scripts/e2e/addressbook.e2e.cjs",
@@ -37,7 +37,8 @@
     "test:usd-rate": "tsx --test apps/wallet/test/usd-rate.test.ts",
     "test:sent": "tsx --test apps/wallet/test/sent.test.ts",
     "test:links": "tsx --test apps/wallet/test/links.test.ts",
-    "test:sw": "tsx --test apps/wallet/test/sw-stamp.test.ts apps/wallet/test/sw-logic.test.ts"
+    "test:sw": "tsx --test apps/wallet/test/sw-stamp.test.ts apps/wallet/test/sw-logic.test.ts",
+    "test:session": "tsx --test apps/wallet/test/session.test.ts apps/wallet/test/stealthflow.test.ts apps/wallet/test/swapflow.test.ts apps/wallet/test/tor.test.ts apps/wallet/test/pools.test.ts"
   },
   "devDependencies": {
     "playwright-core": "^1.62.1"

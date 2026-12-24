@@ -15,8 +15,7 @@ import {
   zeroAddress,
 } from 'viem';
 import { erc20Abi } from 'viem';
-import type { SignerAccount } from './keyring.js';
-import { client, RAD_TOKEN, sendDappTx } from './chain.js';
+import { client, RAD_TOKEN } from './chain.js';
 import { chainClient, isRpcTransportError, multicallUnderGasCap, type MulticallAnswer } from './tokens.js';
 import { applySlippage } from './swap.js';
 
@@ -255,21 +254,6 @@ export function encodeV4SwapCalldata(quote: SwapQuoteV4, deadline: bigint): `0x$
     functionName: 'execute',
     args: [`0x${CMD_V4_SWAP.toString(16).padStart(2, '0')}`, [v4Input], deadline],
   });
-}
-
-/** Execute the quoted V4 swap through the Universal Router. ETH in, $RAD out. */
-export async function swapEthToRadV4(
-  endpoint: string,
-  account: SignerAccount,
-  quote: SwapQuoteV4,
-): Promise<`0x${string}`> {
-  const latest = await client(endpoint).getBlock();
-  const deadline = latest.timestamp + 1200n; // 20 minutes
-  return sendDappTx(endpoint, account, {
-    to: UNIVERSAL_ROUTER,
-    data: encodeV4SwapCalldata(quote, deadline),
-    value: parseEther(quote.amountInEth),
-  }, 1);
 }
 
 function fmt(raw: bigint): string {

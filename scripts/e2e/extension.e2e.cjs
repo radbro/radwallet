@@ -120,6 +120,11 @@ async function stopExtensionWorker(ctx, pg, extId) {
   await torPage.waitForFunction(() => [...document.querySelectorAll('label.row')]
     .find((l) => l.textContent.includes('Tor/SOCKS routing'))?.querySelector('input').checked,
   null, { timeout: 10000 });
+  // a node is in the rule before it is asked anything, even if it never answers
+  await torPage.fill('input[placeholder^="https://your.own.node"]', 'https://node.invalid');
+  await torPage.click('.btnrow button:text-is("ADD")');
+  await torPage.waitForSelector('text=no answer from https://node.invalid', { timeout: 30000 });
+  assert((await proxyMode()).pac.includes('"node.invalid"'), 'a new node was asked outside the Tor rule');
   await torBox.click();
   await torPage.waitForSelector('text=Tor routing turned off', { timeout: 10000 });
   const torCleared = await proxyMode();

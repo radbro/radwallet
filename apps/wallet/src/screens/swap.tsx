@@ -29,14 +29,15 @@ import {
 } from '../state.js';
 import { recordTx } from '../history.js';
 import { session } from '../session.js';
+import { runSwapSteps, SwapStopped } from '../swapflow.js';
 import {
   bestEthToRadRouteAcross, quoteSwap, canSwapOn,
-  chainInfo, TOKENS, CHAIN_IDS, describeRoute, withFailover, planSwap,
+  chainInfo, TOKENS, CHAIN_IDS, describeRoute, withFailover, planSwap, SWAP_DEADLINE_SECONDS,
   chainClient, mergeTrackedTokens, probeToken, isNodeFailure,
   type SwapPlan, type SwapStep,
   quoteKyberSwap, buildKyberSwap, kyberAllowanceFor, validateKyberSwapTx,
   canUseKyberSwap, buildKyberApproveTx, KYBER_HOST, type KyberRouteQuote, type KyberBuiltSwap,
-  parseTokenAmount, formatTokenAmount, buildBestRouteTx, previewDappTx,
+  parseTokenAmount, formatTokenAmount, buildBestRouteTx, previewDappTx, type TxPreview,
   type RouteComparison, type AnyQuote, type SwapSide,
 } from '@radwallet/core';
 import { RADCOIN } from '../assets.js';
@@ -220,7 +221,7 @@ export function Swap() {
   const [kyberApproval, setKyberApproval] = useState<SwapStep | null>(null);
   const [aggregatorNote, setAggregatorNote] = useState<string | null>(null);
   const [review, setReview] = useState<{
-    key: string; quote: KyberRouteQuote; built: KyberBuiltSwap; gasEth: string; createdAt: number;
+    key: string; quote: KyberRouteQuote; built: KyberBuiltSwap; gasEth: string; gasSeen?: `0x${string}`; createdAt: number;
   } | null>(null);
   const aggregatorEnabled = prefs.value.aggregator?.enabled === true;
   const [quoting, setQuoting] = useState(false);
@@ -229,6 +230,11 @@ export function Swap() {
   const [err, setErr] = useState<string | null>(null);
   const [sent, setSent] = useState<{ hash: string; chainId: number } | null>(null);
   const [working, setWorking] = useState(false);
+  const [stage, setStage] = useState<string | null>(null);
+  const [direct, setDirect] = useState<{
+    key: string; owner: `0x${string}`; endpoint: string; preview: TxPreview; createdAt: number;
+    steps: Pick<SwapPlan, 'wrap' | 'swap' | 'unwrap'>;
+  } | null>(null);
   const [pendingApproval, setPendingApproval] = useState<{ key: string; hash: `0x${string}` } | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
@@ -276,7 +282,7 @@ export function Swap() {
     const current = () => seq === reqSeq.current && currentQuoteKey.current === quoteKey;
     setReadyKey(null);
     setRoute(null); setRouteEndpoint(null); setQuote(null); setErr(null); setPlan(null);
-    setKyber(null); setKyberApproval(null); setReview(null); setAggregatorNote(null);
+    setKyber(null); setKyberApproval(null); setReview(null); setDirect(null); setAggregatorNote(null);
     setPendingApproval(null); setApprovalError(null);
     setQuoting(false); setSent(null);
     if (!amtOk || !slipOk || !swappable || sideKey(from) === sideKey(to)) return;
@@ -422,7 +428,7 @@ export function Swap() {
         const preview = await previewDappTx(ep, acct.address, step.tx, chain);
         if (!preview.ok) throw new Error(preview.error ?? 'The approval would revert.');
         if (!current()) return;
-        hash = await session.sendTx(acct.index, ep, chain, step.tx);
+        hash = await session.sendTx(acct.index, ep, chain, { ...step.tx, from: acct.address, gasSeen: preview.gasLimit });
         if (current()) setPendingApproval({ key: quoteKey, hash });
         await recordTx({ hash, chainId: chain, kind: 'send', to: step.tx.to });
       }
@@ -501,7 +507,7 @@ export function Swap() {
       });
       if (currentQuoteKey.current !== quoteKey) return;
       setRouteEndpoint(checked.endpoint);
-      setReview({ key: quoteKey, quote: fresh, built, gasEth: checked.preview.gasEth, createdAt: Date.now() });
+      setReview({ key: quoteKey, quote: fresh, built, gasEth: checked.preview.gasEth, gasSeen: checked.preview.gasLimit, createdAt: Date.now() });
     } catch (e) { sayError(e); }
     finally { setWorking(false); }
   }
@@ -520,7 +526,8 @@ export function Swap() {
       const checked = await previewDappTx(ep, acct.address, review.built.tx, chain);
       if (!checked.ok) throw new Error(checked.error ?? 'The swap would revert.');
       if (currentQuoteKey.current !== quoteKey) throw new Error('Swap details changed; review a new quote.');
-      const hash = await session.sendTx(acct.index, ep, chain, review.built.tx, { trackOnSuccess });
+      const hash = await session.sendTx(acct.index, ep, chain,
+        { ...review.built.tx, from: acct.address, gasSeen: review.gasSeen }, { trackOnSuccess });
       await recordTx({ hash, chainId: chain, kind: 'swap', to: to.symbol });
       setSent({ hash, chainId: chain }); setReview(null);
       say(`${from.symbol} → ${to.symbol} broadcast. Wallet fee: 0%.`);
@@ -529,10 +536,15 @@ export function Swap() {
     finally { setWorking(false); }
   }
 
-  async function fire() {
-    if (!acct || working || !quoteReady || needsApproval) return;
-    if (kyber) { await prepareKyberReview(); return; }
-    setWorking(true);
+  /**
+   * The displayed quote, built and simulated, for the user to read before
+   * anything is signed. The minimum is the one on screen; only the deadline is
+   * new. With a wrap in front, the swap itself cannot run yet, so the wrap is
+   * what gets simulated here and the swap is simulated once the wrap is mined.
+   */
+  async function prepareDirectReview() {
+    if (!acct) return;
+    setWorking(true); setDirect(null);
     try {
       if (DEMO) {
         say('demo mode: nothing was broadcast.');
@@ -540,52 +552,85 @@ export function Swap() {
         return;
       }
       const ep = routeEndpoint ?? endpointForChain(chain);
-      let hash: `0x${string}`;
+      let steps: Pick<SwapPlan, 'wrap' | 'swap' | 'unwrap'>;
       if (isHousePair && route?.best) {
-        const deadline = route.best === 'v4'
-          ? (await chainClient(ep, chain).getBlock()).timestamp + 1200n : 0n;
-        const tx = buildBestRouteTx(route, acct.address, deadline);
-        const checked = await previewDappTx(ep, acct.address, tx, chain);
-        if (!checked.ok) throw new Error(checked.error ?? 'The displayed swap would revert.');
-        if (currentQuoteKey.current !== quoteKey) throw new Error('Swap details changed; review a new quote.');
-        hash = await session.sendTx(acct.index, ep, chain, tx, { trackOnSuccess });
-      } else if (quote && plan) {
-        if (quote.protocol === 'pons' &&
-            (!plan.swap.tx.from || plan.swap.tx.from.toLowerCase() !== acct.address.toLowerCase())) {
-          throw new Error('wallet changed — quote this Pons swap again before signing');
+        const now = (await chainClient(ep, chain).getBlock()).timestamp;
+        steps = { swap: {
+          label: `swap ${from.symbol} for ${to.symbol}`,
+          tx: buildBestRouteTx(route, acct.address, now + SWAP_DEADLINE_SECONDS),
+        } };
+      } else if (quote) {
+        const fresh = await planSwap(ep, chain, acct.address, from, to, inRaw, quote);
+        if (currentQuoteKey.current !== quoteKey) return;
+        if (fresh.approvals.length) {
+          setPlan(fresh);
+          throw new Error('the approval could not be confirmed. approve again, or wait and retry.');
         }
-        // a wrapped-ether pool needs native in turned into WETH first, and the
-        // proceeds turned back after — otherwise you asked for ETH and would
-        // be handed WETH you never mentioned
-        if (plan.wrap) {
-          const w = await session.sendTx(acct.index, ep, chain, plan.wrap.tx);
-          await recordTx({ hash: w, chainId: chain, kind: 'send', to: plan.wrap.tx.to });
-        }
-        hash = await session.sendTx(
-          acct.index, ep, chain, plan.swap.tx, trackOnSuccess ? { trackOnSuccess } : undefined,
-        );
-        if (plan.unwrap) {
-          // wait for the swap, then unwrap what actually arrived. minOut is the
-          // floor, so unwrapping that would leave the rest of the slippage
-          // allowance sitting as WETH nobody asked for.
-          await chainClient(ep, chain).waitForTransactionReceipt({ hash, timeout: 90_000 })
-            .catch(() => null);
-          const tx = plan.unwrapAll ? await plan.unwrapAll() : plan.unwrap.tx;
-          const u = await session.sendTx(acct.index, ep, chain, tx);
-          await recordTx({ hash: u, chainId: chain, kind: 'send', to: tx.to });
-        }
-      } else {
-        return;
-      }
-      await recordTx({ hash, chainId: chain, kind: 'swap', to: to.symbol });
-      setSent({ hash, chainId: chain });
+        steps = fresh;
+      } else return;
+      const first = steps.wrap ?? steps.swap;
+      const preview = await previewDappTx(ep, acct.address, first.tx, chain);
+      if (currentQuoteKey.current !== quoteKey) return;
+      if (!preview.ok) throw new Error(preview.error ?? 'The swap would revert.');
+      setDirect({ key: quoteKey, owner: acct.address, endpoint: ep, steps, preview, createdAt: Date.now() });
+    } catch (e) { sayError(e); }
+    finally { setWorking(false); }
+  }
+
+  async function signDirectReview() {
+    if (!acct || !direct || direct.key !== quoteKey || !quoteReady || needsApproval || working) return;
+    if (Date.now() - direct.createdAt > 60_000) {
+      setDirect(null);
+      say('This review expired. Review the swap again before signing.');
+      return;
+    }
+    const { endpoint: ep, steps, owner, preview: shown } = direct;
+    const index = acct.index;
+    setWorking(true);
+    try {
+      await runSwapSteps({ ...steps, owner, amountIn: amt, shown }, {
+        preview: (tx) => previewDappTx(ep, owner, tx, chain),
+        send: async (tx, what) => {
+          const h = await session.sendTx(index, ep, chain, tx, what === 'swap' ? { trackOnSuccess } : undefined);
+          await recordTx({ hash: h, chainId: chain, kind: what === 'swap' ? 'swap' : 'send', to: what === 'swap' ? to.symbol : tx.to });
+          if (what === 'swap') {
+            setSent({ hash: h, chainId: chain });
+            scheduleBalanceRefresh(chain, h, trackOnSuccess);
+          }
+          return h;
+        },
+        mined: (h, what) => mined(ep, h, what),
+        onStage: setStage,
+        pause: () => new Promise((resolve) => setTimeout(resolve, 3_000)),
+      });
       say(`${from.symbol} → ${to.symbol} broadcast. 0% of it was ours.`);
-      scheduleBalanceRefresh(chain, hash, trackOnSuccess);
     } catch (e) {
-      sayError(e);
+      if (e instanceof SwapStopped) say(`stopped: ${e.message.split('\n')[0]} you now hold ${e.holding}.`);
+      else sayError(e);
     } finally {
+      setStage(null);
+      setDirect(null);
       setWorking(false);
     }
+  }
+
+  /** the receipt of a successful transaction. A revert or silence stops the sequence. */
+  async function mined(first: string, hash: `0x${string}`, what: string) {
+    const nodes = [...new Set([first, ...endpointsForChain(chain)])];
+    const until = Date.now() + 180_000;
+    while (Date.now() < until) {
+      const receipt = await withFailover(nodes, (node) =>
+        chainClient(node, chain).getTransactionReceipt({ hash })).catch(() => null);
+      if (receipt?.status === 'success') return receipt;
+      if (receipt) throw new Error(`${what} failed on chain.`);
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+    throw new Error(`${what} is not confirmed yet.`);
+  }
+
+  async function fire() {
+    if (!acct || working || !quoteReady || needsApproval) return;
+    await (kyber ? prepareKyberReview() : prepareDirectReview());
   }
 
   const outText = !quoteReady ? null : kyber ? formatTokenAmount(kyber.amountOut, to.decimals) : route?.best
@@ -791,13 +836,43 @@ export function Swap() {
                 </button>
               </div>
             </div>
+          ) : direct && direct.key === quoteKey && quoteReady ? (
+            <div class="panel swapreview direct">
+              <div class="hd">REVIEW SWAP</div>
+              <table class="feetable">
+                <tr><td>You pay</td><td>{amt} {from.symbol}</td></tr>
+                <tr><td>Quoted output</td><td>{outText} {to.symbol}</td></tr>
+                <tr><td>Minimum you receive</td><td>{minText} {to.symbol}</td></tr>
+                <tr><td>Receive token</td><td>{to.address ?? chainInfo(chain).nativeSymbol}</td></tr>
+                <tr><td>Recipient</td><td>{direct.owner}</td></tr>
+                <tr><td>Contract</td><td>{direct.steps.swap.tx.to}</td></tr>
+                <tr><td>Estimated gas</td><td>
+                  {direct.preview.gasEth} {chainInfo(chain).nativeSymbol}
+                  {direct.steps.wrap || direct.steps.unwrap ? ' for the first transaction' : ''}
+                </td></tr>
+                <tr><td>Wallet fee</td><td class="free">0%</td></tr>
+              </table>
+              {(direct.steps.wrap || direct.steps.unwrap) && (
+                <div class="note">This signs {[direct.steps.wrap, direct.steps.swap, direct.steps.unwrap]
+                  .filter((s) => s).map((s, i) => `${i + 1}. ${s!.label}`).join(' · ')}.
+                  Each one is simulated just before it is signed, and waits for the one before it.
+                  Keep the wallet open until the last one is sent.</div>
+              )}
+              <div class="note">{direct.steps.wrap ? 'The wrap passed simulation. The swap can only be simulated after it confirms.' : 'Simulation passed.'}
+                {' '}Prices and network fees can change before confirmation.</div>
+              <div class="btnrow">
+                <button class="btn" disabled={working} onClick={() => setDirect(null)}>REFUSE</button>
+                <button class="btn" disabled={working || !!sent} onClick={() => void signDirectReview()}>
+                  {working ? `[ ${stage ?? 'SIGNING'} ]` : 'SIGN & SEND'}
+                </button>
+              </div>
+            </div>
           ) : <button
             class="btn block"
             disabled={!outText || working || needsApproval || !!sent}
             onClick={() => void fire()}
           >
-            {working ? (needsApproval ? '[ APPROVAL REQUIRED ]' : '[ SWAPPING INTENSIFIES ]')
-              : kyber ? 'REVIEW SWAP' : `SWAP ${from.symbol} → ${to.symbol}`}
+            {working ? (needsApproval ? '[ APPROVAL REQUIRED ]' : '[ SIMULATION INTENSIFIES ]') : 'REVIEW SWAP'}
           </button>}
         </>
       )}

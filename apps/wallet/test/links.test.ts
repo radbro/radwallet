@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { safeExternalUrl } from '../src/links.js';
+import { safeExternalUrl } from '@radwallet/core';
 
 test('safeExternalUrl accepts public https and ipfs URLs', () => {
   assert.equal(safeExternalUrl('https://example.com/meta/1.json'), 'https://example.com/meta/1.json');
@@ -102,7 +102,7 @@ test('safeExternalUrl keeps addresses next to the private ranges', () => {
     'https://192.169.0.1/x',
     'https://11.0.0.1/x',
     'https://localhost.example.com/x',
-    'https://notlocalhost/x',
+    'https://notlocalhost.example/x',
   ]) {
     assert.equal(safeExternalUrl(uri), uri, uri);
   }
@@ -121,4 +121,13 @@ test('safeExternalUrl returns null for empty and garbage strings', () => {
   for (const uri of ['', ' ', 'not a url', '://', 'https://', 'https:', '////', 'example.com/x', '\u0000']) {
     assert.equal(safeExternalUrl(uri), null, JSON.stringify(uri));
   }
+});
+
+test('safeExternalUrl refuses names that only a local network answers', () => {
+  for (const bad of ['https://router/', 'https://nas.local/', 'https://x.home.arpa/', 'https://[2002:7f00:1::]/', 'https://[2001:0:1::]/',
+    'https://192.0.0.1/', 'https://198.18.0.1/', 'https://[64:ff9b:1::7f00:1]/']) {
+    assert.equal(safeExternalUrl(bad), null, bad);
+  }
+  assert.ok(safeExternalUrl('https://local.example/'));
+  assert.ok(safeExternalUrl('https://[2001:4860::8888]/'));
 });

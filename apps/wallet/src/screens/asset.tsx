@@ -14,6 +14,7 @@
  * pretending the
  * space is empty for no reason.
  */
+import { torOn } from '../tor.js';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   openAsset, screen, openSend, swapIntent, prefs, persistPrefs, account,
@@ -202,7 +203,7 @@ export function AssetSheet() {
             the sparkline we draw ourselves from the opt-in feed; then an
             explanation of why the space is empty and what would fill it.
           */}
-          {dexToken && showDex
+          {dexToken && showDex && !torOn.value
             ? (
               <div class="dexbox">
                 <iframe
@@ -234,7 +235,9 @@ export function AssetSheet() {
               ? <Spark points={chart} />
               : (
                 <div class="chartnote">
-                  {dexToken
+                  {dexToken && torOn.value ? (
+                    <div class="note">the chart stays off while Tor routing is on. it loads from hosts outside the Tor rule.</div>
+                  ) : dexToken
                     ? (
                       <button class="btn ghost block" onClick={() => setShowDex(true)}>
                         LOAD THE CHART (asks {DEXCHART_HOST}, shows them your IP)

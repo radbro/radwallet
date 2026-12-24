@@ -44,7 +44,10 @@ function short(a: string): string {
   return `${a.slice(0, 6)}…${a.slice(-4)}`;
 }
 
-type Editing = { what: 'acct-nick' | 'acct-labels'; index: number } | { what: 'group-nick'; id: string };
+/** a seed id is reused after its seed is forgotten, so an armed control also names the first wallet */
+const groupKey = (g: { id: string; members: { address: string }[] }): string => `${g.id}:${g.members[0]?.address ?? ''}`;
+
+type Editing = { what: 'acct-nick' | 'acct-labels'; address: string } | { what: 'group-nick'; id: string };
 
 async function guard(run: () => Promise<void>): Promise<void> {
   try { await run(); } catch (e) { sayError(e); }
@@ -367,9 +370,9 @@ function Row({ a, editing, setEditing, armed, setArmed, selectedRef }: {
 }) {
   const [open, setOpen] = useState(false);
   const isSel = selected.value === a.index;
-  const editingNick = editing?.what === 'acct-nick' && editing.index === a.index;
-  const editingLabels = editing?.what === 'acct-labels' && editing.index === a.index;
-  const isArmed = armed === `acct:${a.index}`;
+  const editingNick = editing?.what === 'acct-nick' && editing.address === a.address;
+  const editingLabels = editing?.what === 'acct-labels' && editing.address === a.address;
+  const isArmed = armed === `acct:${a.address}`;
 
   return (
     <div class={`walletrow${isSel ? ' sel' : ''}`} ref={isSel ? selectedRef : undefined}>
@@ -431,12 +434,12 @@ function Row({ a, editing, setEditing, armed, setArmed, selectedRef }: {
         <div class="acts">
           <button
             class="act"
-            onClick={() => { setOpen(false); setEditing({ what: 'acct-nick', index: a.index }); }}
+            onClick={() => { setOpen(false); setEditing({ what: 'acct-nick', address: a.address }); }}
           >rename</button>
           <span class="sep">·</span>
           <button
             class="act"
-            onClick={() => { setOpen(false); setEditing({ what: 'acct-labels', index: a.index }); }}
+            onClick={() => { setOpen(false); setEditing({ what: 'acct-labels', address: a.address }); }}
           >labels</button>
           <span class="sep">·</span>
           {/* every wallet can be exported, seed-derived or imported. A key you
@@ -444,18 +447,18 @@ function Row({ a, editing, setEditing, armed, setArmed, selectedRef }: {
           <Reveal
             label="export key"
             warning={`the private key for ${a.label}. anyone who reads it owns this wallet — no password, no confirmation, nothing to revoke. put it somewhere only you can reach.`}
-            armed={armed === `key:${a.index}`}
-            onArm={() => setArmed(armed === `key:${a.index}` ? null : `key:${a.index}`)}
+            armed={armed === `key:${a.address}`}
+            onArm={() => setArmed(armed === `key:${a.address}` ? null : `key:${a.address}`)}
             load={(pw) => revealKey(a.index, pw)}
           />
-          {a.kind === 'imported' && (
+          {a.kind === 'imported' && accounts.value.length > 1 && (
             <>
               <span class="sep">·</span>
               <Forget
                 what={`${a.label} (${short(a.address)}) from this device`}
                 warning="you need a backup of its private key to restore it. your seed phrase cannot restore this wallet."
                 armed={isArmed}
-                onArm={() => setArmed(isArmed ? null : `acct:${a.index}`)}
+                onArm={() => setArmed(isArmed ? null : `acct:${a.address}`)}
                 onDo={() => { setArmed(null); setOpen(false); void guard(() => forgetAccount(a.index)); }}
               />
             </>
@@ -479,8 +482,8 @@ function WalletBackups({ armed, setArmed }: {
           <Reveal
             label="BACK UP SEED PHRASE"
             warning={`the seed phrase for ${g.label} restores every wallet in this group, including wallets you add later. anyone with it can spend their funds.`}
-            armed={armed === `backup-phrase:${g.id}`}
-            onArm={() => setArmed(armed === `backup-phrase:${g.id}` ? null : `backup-phrase:${g.id}`)}
+            armed={armed === `backup-phrase:${groupKey(g)}`}
+            onArm={() => setArmed(armed === `backup-phrase:${groupKey(g)}` ? null : `backup-phrase:${groupKey(g)}`)}
             load={(pw) => revealPhrase(g.id, pw)}
           />
         </div>
@@ -492,8 +495,8 @@ function WalletBackups({ armed, setArmed }: {
           <Reveal
             label="BACK UP PRIVATE KEY"
             warning={`the private key for ${a.label} restores only this wallet. your seed phrases cannot restore it. anyone with this key can spend its funds.`}
-            armed={armed === `backup-key:${a.index}`}
-            onArm={() => setArmed(armed === `backup-key:${a.index}` ? null : `backup-key:${a.index}`)}
+            armed={armed === `backup-key:${a.address}`}
+            onArm={() => setArmed(armed === `backup-key:${a.address}` ? null : `backup-key:${a.address}`)}
             load={(pw) => revealKey(a.index, pw)}
           />
         </div>
@@ -667,7 +670,7 @@ export function WalletPicker() {
         <div class="drawerbody" ref={body}>
           {backingUp ? <WalletBackups armed={armed} setArmed={setArmed} /> : <>
           {shown.map((g) => {
-            const groupArmed = armed === `group:${g.id}`;
+            const groupArmed = armed === `group:${groupKey(g)}`;
             const groupOpen = openGroup === g.id || groupArmed;
             const noun = g.kind === 'seed' ? 'wallet' : 'key';
             const collapsed = !filtering && walletList.value.collapsed.includes(g.id);
@@ -752,7 +755,7 @@ export function WalletPicker() {
                   <div class="gwarn">your seed phrase cannot restore these</div>
                 )}
 
-                {editing?.what === 'group-nick' && editing.id === g.id && (
+                {editing?.what === 'group-nick' && editing.id === groupKey(g) && (
                   <InlineEdit
                     initial={g.label} placeholder="seed nickname"
                     onCancel={() => setEditing(null)}
@@ -775,7 +778,7 @@ export function WalletPicker() {
                     </div>}
                     <button
                       class="act"
-                      onClick={() => { setOpenGroup(null); setEditing({ what: 'group-nick', id: g.id }); }}
+                      onClick={() => { setOpenGroup(null); setEditing({ what: 'group-nick', id: groupKey(g) }); }}
                     >rename seed</button>
                     <span class="sep">·</span>
                     <button class="act" onClick={() => void guard(() => addAccount(g.id))}>+ new wallet</button>
@@ -783,8 +786,8 @@ export function WalletPicker() {
                     <Reveal
                       label="export phrase"
                       warning={`the seed phrase behind ${g.label} — every wallet in this group, and every one you ever add to it. anyone who reads it owns all of them.`}
-                      armed={armed === `phrase:${g.id}`}
-                      onArm={() => setArmed(armed === `phrase:${g.id}` ? null : `phrase:${g.id}`)}
+                      armed={armed === `phrase:${groupKey(g)}`}
+                      onArm={() => setArmed(armed === `phrase:${groupKey(g)}` ? null : `phrase:${groupKey(g)}`)}
                       load={(pw) => revealPhrase(g.id, pw)}
                     />
                     {seedCount > 1 && (
@@ -794,7 +797,7 @@ export function WalletPicker() {
                           what={`${g.label} and its ${g.members.length} wallet${g.members.length === 1 ? '' : 's'}`}
                           warning="you need this seed phrase written down to get them back."
                           armed={groupArmed}
-                          onArm={() => setArmed(groupArmed ? null : `group:${g.id}`)}
+                          onArm={() => setArmed(groupArmed ? null : `group:${groupKey(g)}`)}
                           onDo={() => { setArmed(null); setOpenGroup(null); void guard(() => forgetGroup(g.id)); }}
                         />
                       </>

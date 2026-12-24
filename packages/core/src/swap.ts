@@ -11,8 +11,7 @@ import {
   formatUnits,
   type PublicClient,
 } from 'viem';
-import type { SignerAccount } from './keyring.js';
-import { client, RAD_TOKEN, sendDappTx } from './chain.js';
+import { client, RAD_TOKEN } from './chain.js';
 
 // canonical mainnet deployments (bundled, not fetched)
 export const WETH = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2' as const;
@@ -156,34 +155,6 @@ export async function quoteEthToRad(
     minOutFormatted: fmt(minOut),
     slippagePct,
   };
-}
-
-/** Execute the quoted swap. ETH in, $RAD out, straight to the user. */
-export async function swapEthToRad(
-  endpoint: string,
-  account: SignerAccount,
-  quote: SwapQuote,
-): Promise<`0x${string}`> {
-  const data = encodeFunctionData({
-    abi: ROUTER_ABI,
-    functionName: 'exactInputSingle',
-    args: [
-      {
-        tokenIn: WETH,
-        tokenOut: RAD_TOKEN.address,
-        fee: quote.feeTier,
-        recipient: account.address,
-        amountIn: parseEther(quote.amountInEth),
-        amountOutMinimum: quote.minOut,
-        sqrtPriceLimitX96: 0n,
-      },
-    ],
-  });
-  return sendDappTx(endpoint, account, {
-    to: SWAP_ROUTER_02,
-    data,
-    value: parseEther(quote.amountInEth),
-  }, 1);
 }
 
 function fmt(raw: bigint): string {

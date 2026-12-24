@@ -14,14 +14,14 @@ import {
 import { IS_NATIVE } from '../native.js';
 import {
   CHAINS, CHAIN_IDS, INDEXER_PROVIDERS, providerInfo, DEXCHART_HOST,
-  normalizeEndpoint, probeChainId, coverage, entryUsable, blockscoutUrl,
-  alchemyNftUrl, alchemyRpcUrl, moralisUrl, chartUrl, priceFeedSupports,
-  DEFAULT_GATEWAY, toLoadableUrl, KYBER_HOST,
+  normalizeEndpoint, probeChainId, coverage, entryUsable, priceFeedSupports,
+  DEFAULT_GATEWAY, KYBER_HOST,
   type IndexerProvider,
 } from '@radwallet/core';
 import { session, SESSION_IS_REMOTE } from '../session.js';
 import { AddressBookSettings } from '../addressbook-ui.js';
-import { store as extStore, HAS_PROXY_API, isTorOn, setTorPac, clearTorPac } from '../ext.js';
+import { store as extStore, HAS_PROXY_API } from '../ext.js';
+import { coverWithTor, setTor, torOn } from '../tor.js';
 
 type Section = 'security' | 'networks' | 'leaks' | 'sites' | 'addresses' | 'display' | 'about';
 
@@ -55,76 +55,6 @@ function explainProxyError(e: unknown): string {
 /** show enough of a key to tell two apart, never the whole thing */
 function mask(key: string): string {
   return key.length <= 8 ? '••••' : `${key.slice(0, 4)}…${key.slice(-4)}`;
-}
-
-const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
-
-function addHost(out: Set<string>, raw: string): void {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
-    out.add(u.host.toLowerCase());
-  } catch { /* not a URL */ }
-}
-
-function torHosts(): { hosts: string[]; mediaIsDataDependent: boolean } {
-  const hosts = new Set<string>();
-  let mediaIsDataDependent = false;
-  for (const p of Object.values(poolsAll.value)) {
-    for (const ep of p.endpoints) addHost(hosts, ep);
-  }
-
-  const pref = prefs.value;
-  if (pref.aggregator?.enabled) hosts.add(KYBER_HOST);
-  if (pref.indexer.enabled) {
-    for (const entry of pref.indexer.entries) {
-      for (const id of CHAIN_IDS) {
-        if (!entryUsable(entry, id)) continue;
-        try {
-          if (entry.provider === 'blockscout') addHost(hosts, blockscoutUrl(id, ZERO_ADDRESS));
-          if (entry.provider === 'alchemy') {
-            addHost(hosts, alchemyNftUrl(entry.key, id, ZERO_ADDRESS));
-            addHost(hosts, alchemyRpcUrl(entry.key, id));
-          }
-          if (entry.provider === 'moralis') {
-            addHost(hosts, moralisUrl(id, ZERO_ADDRESS, 'erc20'));
-            addHost(hosts, moralisUrl(id, ZERO_ADDRESS, 'nft'));
-          }
-        } catch { /* provider is not usable on this chain */ }
-      }
-    }
-  }
-
-  if (pref.priceFeed?.enabled) {
-    for (const id of CHAIN_IDS) {
-      if (!priceFeedSupports(id)) continue;
-      try { addHost(hosts, chartUrl(id, ZERO_ADDRESS, 7)); } catch { /* unsupported */ }
-    }
-  }
-  if (pref.dexChart?.enabled) addHost(hosts, `https://${DEXCHART_HOST}/`);
-
-  if (pref.loadArt) {
-    addHost(hosts, DEFAULT_GATEWAY);
-    for (const holding of nfts.value) {
-      for (const uri of Object.values(holding.tokenUris)) {
-        const url = toLoadableUrl(uri);
-        if (url) addHost(hosts, url);
-        if (!url || /^https?:\/\//i.test(url)) mediaIsDataDependent = true;
-      }
-    }
-  }
-
-  return { hosts: [...hosts].sort(), mediaIsDataDependent };
-}
-
-function torPac(hosts: string[]): string {
-  return `function FindProxyForURL(url, host) {
-  var targets = ${JSON.stringify(hosts)};
-  var m = String(url || "").match(/^[a-z]+:\\/\\/([^\\/]+)/i);
-  var urlHost = (m ? m[1].split("@").pop() : String(host || "")).toLowerCase();
-  for (var i = 0; i < targets.length; i++) if (urlHost === targets[i]) return "SOCKS5 127.0.0.1:9050";
-  return "DIRECT";
-}`;
 }
 
 export function Settings() {
@@ -196,8 +126,15 @@ export function Settings() {
     const want = CHAINS[poolChain];
     if (!DEMO) {
       setAdding(true);
-      const got = await probeChainId(ep);
-      setAdding(false);
+      let got: number | null;
+      try {
+        await coverWithTor(ep);
+        got = await probeChainId(ep);
+      } catch (e) {
+        // the rule does not name this node yet: asking it now would go direct
+        say(explainProxyError(e));
+        return;
+      } finally { setAdding(false); }
       if (got === null) { say(`no answer from ${ep} — is it running?`); return; }
       if (got !== poolChain) {
         const named = CHAINS[got]?.name;
@@ -205,7 +142,9 @@ export function Settings() {
         return;
       }
     }
-    updatePoolFor(poolChain, { ...editing, endpoints: [...editing.endpoints, ep] });
+    // read again: the check above can take seconds, and another window can edit the list
+    const now = poolFor(poolChain);
+    if (!now.endpoints.includes(ep)) updatePoolFor(poolChain, { ...now, endpoints: [...now.endpoints, ep] });
     setNewEp('');
     say(`${ep} added to ${want.name}`);
   }
@@ -230,6 +169,7 @@ export function Settings() {
     }
     setAddingNetwork(true);
     try {
+      await coverWithTor(ep);
       const id = await probeChainId(ep);
       if (id === null) { say(`no answer from ${ep} — is it running?`); return; }
       const network = await addCustomNetwork({
@@ -251,12 +191,6 @@ export function Settings() {
     });
   }, []);
 
-  const [torOn, setTorOn] = useState(false);
-  useEffect(() => {
-    if (!SESSION_IS_REMOTE || !HAS_PROXY_API) return;
-    void isTorOn().then(setTorOn).catch(() => { /* proxy locked down; leave off */ });
-  }, []);
-
   function toggleTor() {
     if (!SESSION_IS_REMOTE) { say('Tor routing needs the extension build'); return; }
     if (!HAS_PROXY_API) {
@@ -264,19 +198,11 @@ export function Settings() {
       say('this browser gives extensions no proxy API — route at the OS level instead');
       return;
     }
-    if (torOn) {
-      void clearTorPac()
-        .then(() => { setTorOn(false); say('RADWALLET Tor routing turned off.'); })
-        .catch((e) => say(explainProxyError(e)));
-      return;
-    }
-    const targets = torHosts();
-    const pac = torPac(targets.hosts);
-    void setTorPac(pac)
-      .then(() => {
-        setTorOn(true);
-        say(`Tor routing enabled for ${targets.hosts.length} host${targets.hosts.length === 1 ? '' : 's'}. Tor must be running at 127.0.0.1:9050 for those requests to connect.`);
-      })
+    const on = !torOn.value;
+    void setTor(on)
+      .then((count) => say(on
+        ? `Tor routing enabled for ${count} hosts. Tor must be running at 127.0.0.1:9050 for those requests to connect.`
+        : 'RADWALLET Tor routing turned off. your browser\'s own proxy setting is back.'))
       .catch((e) => say(explainProxyError(e)));
   }
 
@@ -317,7 +243,6 @@ export function Settings() {
   const leaksOn = [p.indexer.enabled, p.priceFeed?.enabled === true, p.dexChart?.enabled === true,
     p.loadArt === true, p.aggregator?.enabled === true]
     .filter(Boolean).length;
-  const torTargets = torHosts();
 
   function hintFor(s: Section): string {
     if (s === 'leaks') {
@@ -558,16 +483,16 @@ export function Settings() {
             </label>
             <label class="row">
               <input
-                type="checkbox" checked={torOn}
+                type="checkbox" checked={torOn.value}
                 disabled={!SESSION_IS_REMOTE || !HAS_PROXY_API} onChange={toggleTor}
               />
               <span>Tor/SOCKS routing
-                <span class="dim"> — {torTargets.hosts.length} current wallet host{torTargets.hosts.length === 1 ? '' : 's'},
-                via Tor running on your computer at 127.0.0.1:9050.
-                Applies to browser requests to these hosts. After changing providers or endpoints,
-                turn this off and on to update the host list.
+                <span class="dim"> — sends requests to your nodes and the optional services
+                through Tor running on your computer at 127.0.0.1:9050.
+                This REPLACES any proxy your browser already uses, for every site, until you turn it off.
+                Other sites then connect directly. The embedded chart and artwork outside {new URL(DEFAULT_GATEWAY).host} do
+                not load while this is on: they reach hosts this rule cannot name.
                 {SESSION_IS_REMOTE ? (HAS_PROXY_API ? '' : ' this browser gives extensions no proxy API.') : ' extension only.'}
-                {torTargets.mediaIsDataDependent ? ' NFT artwork may load from additional hosts outside this list.' : ''}
                 </span></span>
             </label>
           </div>

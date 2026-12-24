@@ -145,6 +145,46 @@ viem does not map it. `isChainVerdict` does.
 A contract can still act differently on chain, because state can change after
 the preview. Keep the sentence that says so.
 
+## Vault writes and session news
+
+Only the session writes the vault. It reads the stored vault inside the
+`radwallet:vault` lock, applies one change, and seals it. A page never writes a
+vault that it holds in memory, because another page can hold a newer one.
+Wallet indexes shift when a wallet is removed. Edits carry the address, and the
+session finds the wallet by address.
+
+## Stealth scans on public nodes
+
+Measured on 2026-12-23 on Ethereum. PublicNode answers the newest 10,000 blocks
+and refuses older ranges without an archive token. dRPC refuses more than 100
+blocks. Flashbots refuses more than 2,000, reports pruned history for about half
+of the older ranges, and rate-limits a long scan. The default nodes cannot
+complete a full scan. The scan therefore reports each unread range, and the
+announcement hash lookup is the reliable way to find one payment. No tested
+range held an announcement, so nobody has checked whether an empty answer from
+these nodes is honest.
+
+## Swap sequences
+
+SwapRouter02 has `multicall(uint256 deadline, bytes[])`. Measured on 2026-12-23
+on Ethereum, Base, Arbitrum, Robinhood and Ink: it accepts a future deadline and
+reverts a past one with `Transaction too old`. `runSwapSteps` owns the order of
+wrap, swap and unwrap. `netReceived` sizes the unwrap from the swap receipt.
+`gasSeen` is a wallet-only field. `sanitizeDappTx` removes it from site input.
+
+## Tor rule
+
+A proxy script names hosts. It cannot cover a host that the wallet learns from
+token metadata or a frame that loads more hosts, so those stay off while the
+rule is on. Call `coverWithTor` before the first request to a new node. Read
+`levelOfControl` before you claim that the rule is ours.
+
+Every wallet window shares one rule and one stored set of nodes. A window
+saves only the chains that it changed (`mergePools`), then tells the others.
+`boot()` updates the rule before the first request and waits at most five
+seconds. If the browser refuses the update, the wallet says so and continues
+with the old rule.
+
 ## Privacy and evidence
 
 Optional external services require consent and disclose their shared data.

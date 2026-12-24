@@ -143,6 +143,25 @@ export async function openVaultKeyed<T = unknown>(
   }
 }
 
+/**
+ * Open a vault with a key derived earlier, so an unlocked session can read what
+ * another window has written since. A blob sealed under another password has
+ * another salt, and is refused rather than guessed at.
+ */
+export async function openVaultWithKey<T = unknown>(blob: VaultBlob, vk: VaultKey): Promise<T> {
+  if (!isVaultBlob(blob)) throw new Error('VAULT_CORRUPT');
+  if (blob.v !== VAULT_VERSION || blob.kdf !== 'PBKDF2-SHA256') throw new Error('VAULT_UNSUPPORTED');
+  if (blob.salt !== vk.salt || blob.iters !== vk.iters) throw new Error('VAULT_CHANGED');
+  try {
+    const pt = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: unb64(blob.iv) as BufferSource }, vk.key, unb64(blob.ct) as BufferSource,
+    );
+    return JSON.parse(td.decode(pt)) as T;
+  } catch {
+    throw new Error('VAULT_CHANGED');
+  }
+}
+
 export async function openVault<T = unknown>(blob: VaultBlob, password: string): Promise<T> {
   return (await openVaultKeyed<T>(blob, password)).secret;
 }

@@ -94,7 +94,7 @@ async function clickText(needle, tag = '*') {
     const els = [...document.querySelectorAll(${JSON.stringify(tag)})];
     const hit = els.reverse().find((e) => e.textContent.trim().includes(${JSON.stringify(needle)})
       && e.children.length === 0 || (e.tagName === 'BUTTON' && e.textContent.includes(${JSON.stringify(needle)})));
-    if (!hit) return false;
+    if (!hit || hit.disabled) return false;
     hit.click();
     return true;`;
   const ok = await waitFor(

@@ -400,11 +400,38 @@ export function removeSeedGroup(secret: VaultSecret, groupId: string): VaultSecr
   return { ...s, seeds: s.seeds.filter((seed) => seed.id !== groupId) };
 }
 
+const MOVED = 'that wallet changed in another window. nothing was changed. look again.';
+
+/**
+ * Where a wallet is NOW. A window can hold an older list than the vault, and an
+ * index or a group id from that list can name somebody else's key: "forget
+ * number 3" must never forget whatever has become number 3 since.
+ */
+export function currentIndex(secret: VaultSecret, index: number, address?: string): number {
+  if (address === undefined) return index;
+  const list = listAccounts(secret);
+  const same = (a: { address: string } | undefined): boolean => a?.address.toLowerCase() === address.toLowerCase();
+  if (same(list[index])) return index;
+  const at = list.findIndex(same);
+  if (at < 0) throw new Error(MOVED);
+  return at;
+}
+
+/** The same for a group, named by the address of any wallet in it. */
+export function currentGroup(secret: VaultSecret, groupId: string, address?: string): string {
+  if (address === undefined) return groupId;
+  const hit = listAccounts(secret).find((a) => a.address.toLowerCase() === address.toLowerCase() && a.groupId !== 'imported');
+  if (!hit) throw new Error(MOVED);
+  return hit.groupId;
+}
+
 /** Forget one imported private key, addressed by its flat index. */
 export function removeImported(secret: VaultSecret, index: number): VaultSecret {
   const s = normalizeSecret(secret);
   const hd = s.seeds.reduce((n, seed) => n + seed.accounts.length, 0);
   const at = index - hd;
   if (at < 0 || !s.imported[at]) throw new Error('only imported keys can be forgotten one at a time');
+  // a vault with nothing in it opens onto a blank screen
+  if (hd + s.imported.length <= 1) throw new Error('that is the last wallet in here. it stays.');
   return { ...s, imported: s.imported.filter((_, j) => j !== at) };
 }

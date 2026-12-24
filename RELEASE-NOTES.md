@@ -25,6 +25,40 @@
   - warns about signed transfers, trade orders and relayed calls, lists every
     token in a batch, and says when it does not recognise a signature;
   - shows the largest permission for each address, and shows every permission.
+- Fix fourteen more findings from the same review.
+  - Vault: a change in one wallet window no longer undoes a change made in
+    another. The wallet keeps the last wallet in the vault. Rename, reveal and
+    forget act on the address you chose, even if the list changed. An emptied
+    vault gets its last good copy back at unlock, before any other change.
+  - Session: auto-lock in the web app uses the clock, so sleep counts. A lock
+    in one tab locks the others.
+  - Stealth: a scan covers the full range, shows its progress, and lists each
+    range that no node answered. You can also look up one announcement by its
+    transaction hash. The wallet releases ETH only after two different nodes
+    confirm the announcement. A network with one node host needs one. A node
+    that is behind does not count as a complete read, and you can read every
+    block again.
+  - Stealth: an unfinished send, a speed-up and a cancel show the destination,
+    the amount, the largest fee and a simulation before they sign.
+  - Swaps: every direct swap now has a review step with REFUSE and SIGN & SEND.
+    Uniswap v3 swaps carry a 20-minute deadline. A review expires after 60 seconds.
+  - Swaps: a swap that needs WETH waits for each transaction before it signs the
+    next one. The unwrap covers only the WETH that the swap paid.
+  - Gas: the wallet refuses to sign if the gas limit rose above 1.5 times the
+    previewed limit.
+  - Tor: the proxy rule follows changes to your nodes. The embedded chart and
+    artwork from other hosts do not load while Tor routing is on. Wallet windows
+    share node changes, so one window no longer erases a node added in another.
+  - Artwork: the wallet loads only public `https` and `ipfs` artwork, without
+    cookies or a referrer. It refuses private addresses and local network names.
+    It cannot check where a public name or a redirect leads.
+  - Sites: the approval window reads shortened approval data as the chain reads
+    it, warns when a sign-in message names another site, and keeps the sign
+    button off for 0.7 seconds after it opens. One site can hold three requests
+    open. Only connected sites hear about a network change.
+  - Sending: the wallet warns when an ENS name gives an Ethereum address and you
+    send on another network.
+- Correct the privacy policy to match this behavior.
 
 ## v0.10.1 — public source alpha, released 2026-12-05
 

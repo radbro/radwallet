@@ -73,7 +73,8 @@ import {
   IS_EXTENSION, HAS_SIDEBAR, CAN_REBIND_ACTION,
   primeSidebar, openSidebar, closeSidebar, setActionOpensSidebar, publishWalletChainSelection,
 } from './ext.js';
-import { kv, readVault, writeVault, requestPersistence, VAULT_EXISTS } from './storage.js';
+import { mergePools, parsePools, type Pools } from './pools.js';
+import { kv, readVault, requestPersistence, VAULT_EXISTS } from './storage.js';
 import { savedContacts, loadAddressBook, saveContact, type AddressBookContact } from './addressbook.js';
 import { loadWalletList, forgetWalletGroupLayout, resetWalletList } from './wallet-list.js';
 import { updateStatus } from './history.js';
@@ -307,6 +308,53 @@ function defaultPools(): Record<number, RpcPoolState> {
   return out;
 }
 export const poolsAll = signal<Record<number, RpcPoolState>>(defaultPools());
+/** the pools as this window last read or wrote them (see mergePools) */
+let poolsBase: Pools = poolsAll.value;
+const poolChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('radwallet:pools');
+(poolChannel as unknown as { unref?: () => void } | null)?.unref?.();
+
+function adoptPools(next: Pools): void {
+  poolsBase = next;
+  if (JSON.stringify(next) !== JSON.stringify(poolsAll.value)) poolsAll.value = next;
+}
+
+/** one window at a time reads, merges and writes */
+function withPoolLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : (navigator as unknown as {
+    locks?: { request<R>(name: string, run: () => Promise<R>): Promise<R> };
+  }).locks;
+  return locks?.request ? locks.request('radwallet:pools', fn) : fn();
+}
+
+/** Store this window's pool changes, and take the ones other windows stored. */
+let poolWrite: Promise<unknown> = Promise.resolve();
+function savePools(): Promise<void> {
+  const run = poolWrite.then(() => withPoolLock(async () => {
+    const disk = parsePools(await storage.get('pools'));
+    const next = mergePools(poolsAll.value, poolsBase, disk);
+    const changed = JSON.stringify(next) !== JSON.stringify(disk);
+    if (changed) await storage.set('pools', JSON.stringify(next));
+    // an edit made during the write is still this window's own, and is saved next
+    adoptPools(mergePools(poolsAll.value, poolsBase, next));
+    poolsBase = next;
+    if (changed) poolChannel?.postMessage('changed');
+  }));
+  poolWrite = run.catch(() => undefined);
+  return run;
+}
+
+/** another window stored a change: use its nodes, and stop using ones it removed */
+if (poolChannel) {
+  poolChannel.onmessage = () => {
+    poolWrite = poolWrite.then(async () => {
+      const disk = parsePools(await storage.get('pools'));
+      const mine = mergePools(poolsAll.value, poolsBase, disk);
+      adoptPools(mine);
+      poolsBase = disk;
+    }).catch(() => undefined);
+  };
+  (poolChannel as unknown as { unref?: () => void }).unref?.();
+}
 export const pool = computed<RpcPoolState>(
   () => poolsAll.value[chainId.value] ?? { endpoints: [...CHAINS[chainId.value].defaultEndpoints], epoch: 0 },
 );
@@ -325,6 +373,9 @@ export function updatePoolFor(id: number, next: RpcPoolState): void {
 export function poolFor(id: number): RpcPoolState {
   return poolsAll.value[id] ?? { endpoints: [...CHAINS[id].defaultEndpoints], epoch: 0 };
 }
+/** what must be done between reading the pools and the first request (see tor.ts) */
+let beforeRequests: () => Promise<void> = async () => {};
+export function setBeforeRequests(fn: () => Promise<void>): void { beforeRequests = fn; }
 export const balances = signal<TokenBalance[]>([]);
 /** NFT holdings across the scanned chains */
 export const nfts = signal<NftHolding[]>([]);
@@ -569,6 +620,17 @@ session.onAutoLock = () => dropToUnlock('auto-locked. the vault waits for no one
 // toast says only what happened. A worker that merely idled out restores its
 // session from the encrypted envelope and never gets here.
 onRemoteLocked(() => dropToUnlock('wallet locked. unlock again.'));
+session.onLockedElsewhere = () => { if (unlocked.value) dropToUnlock('wallet locked. unlock again.'); };
+// another window added, renamed or removed a wallet: this one must not go on
+// showing, or signing from, the list as it was
+session.onChanged = (st) => {
+  if (!unlocked.value) return;
+  const same = (a: WalletAccount[], b: WalletAccount[]): boolean => JSON.stringify(a) === JSON.stringify(b);
+  if (same(st.accounts, accounts.value)) return;
+  applyStatus(st);
+  void reloadVaultBlob();
+  if (!approveMode) void refresh();
+};
 
 function clearPortfolioSnapshot(): void {
   portfolioEpoch++;
@@ -705,7 +767,10 @@ export function sayError(e: unknown): void {
 let sessionRevalidation: Promise<void> | null = null;
 
 export function revalidateSession(): Promise<void> {
-  if (!IS_EXTENSION || !unlocked.value) return Promise.resolve();
+  if (!unlocked.value) return Promise.resolve();
+  // the web app holds its own session: reading the status is what applies a
+  // deadline that passed while the computer slept
+  if (!IS_EXTENSION) return session.status().then(() => undefined, () => undefined);
   if (sessionRevalidation) return sessionRevalidation;
   sessionRevalidation = (async () => {
     await hydratePortfolioSettings();
@@ -805,7 +870,11 @@ function migratePools(raw: unknown): Record<number, RpcPoolState> {
       : { endpoints: [network.endpoint], epoch: 0 },
   ]));
   poolsAll.value = { ...poolsAll.value, ...savedPools, ...customPools };
-  if (p || cn) void storage.set('pools', JSON.stringify(poolsAll.value));
+  poolsBase = p ? parsePools(p) : p === null && !cn ? poolsAll.value : {};
+  await beforeRequests();
+  // never awaited, and never fatal: storage that refuses a write must not keep
+  // someone out of their wallet. The pools in memory are already right.
+  if (p || cn) void savePools().catch(() => undefined);
   if (cn && JSON.stringify(customNetworkConfigs) !== cn) {
     void storage.set('customNetworks', JSON.stringify(customNetworkConfigs));
   }
@@ -878,22 +947,12 @@ export function undock(): void {
   }
 }
 
-/**
- * Write the vault through the boundary, which keeps the copy it replaces.
- * Asking for persistent storage waits until here on purpose — there is no
- * point prompting a PWA user to keep data they have not created yet.
- */
-async function persistVault(): Promise<void> {
-  if (!vaultBlob.value) return;
-  await writeVault(vaultBlob.value);
-  void requestPersistence();
-}
 export async function persistPrefs(): Promise<void> {
   await storage.set('prefs', JSON.stringify(prefs.value));
   await storage.set('customTokens', JSON.stringify(customTokens.value));
   await storage.set('customCollections', JSON.stringify(customCollections.value));
   await storage.set('customNetworks', JSON.stringify(customNetworks.value));
-  await storage.set('pools', JSON.stringify(poolsAll.value));
+  await savePools();
   await storage.set('chainId', String(chainId.value));
   await storage.set('selectedAddress', accounts.value[selected.value]?.address ?? '');
   // legacy key some background paths read for the active chain's endpoint
@@ -966,13 +1025,14 @@ function applyStatus(st: SessionStatus): void {
 let wantedAddress = '';
 
 /**
- * Apply a vault-mutating call: the session hands back the re-sealed blob, we
- * persist it. Sealing lives behind the session boundary; this side never sees
- * a key.
+ * Apply a vault-mutating call. The session has sealed the vault and written it
+ * by the time it answers; this side never sees a key and never writes a vault.
+ * Asking for persistent storage waits until here on purpose — there is no
+ * point prompting a PWA user to keep data they have not created yet.
  */
 async function applyWrite(w: SessionWrite): Promise<void> {
   vaultBlob.value = w.vault;
-  await persistVault();
+  void requestPersistence();
   applyStatus(w.status);
   // a forgotten wallet leaves no cached rows behind
   void pruneBalanceSnapshots(accounts.value.map((a) => a.address)).catch(() => {});
@@ -1100,7 +1160,7 @@ export async function loadBiometrics(): Promise<void> {
  */
 export async function enableBiometrics(password: string): Promise<void> {
   if (!vaultBlob.value) throw new Error('no vault');
-  await openVault(vaultBlob.value, password);
+  await openVault((await readVault()).blob ?? vaultBlob.value, password);
   const sealed = await biometricEnable(password);
   bioSealed.value = sealed;
   await kv.set('bio', JSON.stringify(sealed));
@@ -1144,12 +1204,17 @@ export function lock(): void {
 }
 
 // ---- wallets --------------------------------------------------------------
+/** a wallet of the group as this window shows it, which is how the session finds the group again */
+function groupAddress(groupId: string): string | undefined {
+  return accounts.value.find((a) => a.groupId === groupId)?.address;
+}
+
 /** reveal the next account inside a seed group (defaults to the current one) */
 export async function addAccount(groupId?: string): Promise<void> {
   const gid = groupId ?? account.value?.groupId;
   const seedGroup = gid && gid !== 'imported' ? gid : groups.value.find((g) => g.kind === 'seed')?.id;
   if (!seedGroup) throw new Error('no seed phrase to derive from');
-  await applyWrite(await session.addAccount(seedGroup));
+  await applyWrite(await session.addAccount(seedGroup, groupAddress(seedGroup)));
   // the new account lands at the end of its own group, not of the whole list
   const mates = accounts.value.filter((a) => a.groupId === seedGroup);
   selectAccount(mates.length ? mates[mates.length - 1].index : accounts.value.length - 1);
@@ -1183,26 +1248,26 @@ export async function importPrivateKey(key: string, nick?: string): Promise<void
 }
 
 export async function renameAccount(index: number, nick: string): Promise<void> {
-  await applyWrite(await session.editAccount(index, { nick }));
+  await applyWrite(await session.editAccount(index, { nick }, accounts.value[index]?.address));
 }
 
 export async function setAccountLabels(index: number, labels: string[]): Promise<void> {
-  await applyWrite(await session.editAccount(index, { labels }));
+  await applyWrite(await session.editAccount(index, { labels }, accounts.value[index]?.address));
 }
 
 export async function renameGroup(groupId: string, nick: string): Promise<void> {
-  await applyWrite(await session.renameGroup(groupId, nick));
+  await applyWrite(await session.renameGroup(groupId, nick, groupAddress(groupId)));
 }
 
 export async function forgetGroup(groupId: string): Promise<void> {
-  await applyWrite(await session.forgetGroup(groupId));
+  await applyWrite(await session.forgetGroup(groupId, groupAddress(groupId)));
   await forgetWalletGroupLayout(groupId).catch(sayError);
   selectAccount(Math.min(selected.value, accounts.value.length - 1));
   say('seed phrase and its wallets removed from this device.');
 }
 
 export async function forgetAccount(index: number): Promise<void> {
-  await applyWrite(await session.forgetAccount(index));
+  await applyWrite(await session.forgetAccount(index, accounts.value[index]?.address));
   selectAccount(Math.min(selected.value, accounts.value.length - 1));
   say('imported wallet removed from this device.');
 }
@@ -1223,13 +1288,13 @@ export async function forgetAccount(index: number): Promise<void> {
 export async function revealKey(index: number, password: string): Promise<string> {
   const v = vaultBlob.value;
   if (!v) throw new Error('no vault on this device');
-  return session.revealKey(v, password, index);
+  return session.revealKey(v, password, index, accounts.value[index]?.address);
 }
 
 export async function revealPhrase(groupId: string, password: string): Promise<string> {
   const v = vaultBlob.value;
   if (!v) throw new Error('no vault on this device');
-  return session.revealPhrase(v, password, groupId);
+  return session.revealPhrase(v, password, groupId, groupAddress(groupId));
 }
 
 /**

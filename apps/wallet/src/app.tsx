@@ -1,8 +1,9 @@
+import { startTor } from './tor.js';
 import { render } from 'preact';
 import { useEffect, useLayoutEffect } from 'preact/hooks';
 import {
   screen, boot, busy, toast, toastTransaction, hush, DEMO, blockNumber, account,
-  panelMode, canDock, dock, undock, pickerOpen, unlocked, revalidateSession, openNft, approveMode,
+  say, panelMode, canDock, dock, undock, pickerOpen, unlocked, revalidateSession, openNft, approveMode,
   prefs, openAsset, lock, sheet, adoptChain, adoptTrackedTokens, scheduleBalanceRefresh,
   adoptTransactionConfirmation,
 } from './state.js';
@@ -85,6 +86,7 @@ function App() {
   }, [screen.value]);
 
   useEffect(() => {
+    startTor(() => say('the Tor rule could not be updated. turn Tor routing off and on in SETTINGS → NETWORKS.'));
     void boot();
     // a docked sidebar outlives the background worker; re-check on focus
     const recheck = () => { if (!document.hidden) void revalidateSession(); };

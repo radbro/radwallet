@@ -21,12 +21,14 @@ function ipv4Octets(host: string): number[] | null {
 }
 
 /** Loopback, private, link-local, shared (CGNAT), unspecified, multicast and reserved IPv4. */
-function blockedIpv4([a, b]: number[]): boolean {
+function blockedIpv4([a, b, c]: number[]): boolean {
   return a === 0 || a === 10 || a === 127 || a >= 224
     || (a === 100 && b >= 64 && b <= 127)
     || (a === 169 && b === 254)
     || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 168);
+    || (a === 192 && b === 168)
+    || (a === 192 && b === 0 && c === 0)
+    || (a === 198 && (b === 18 || b === 19));
 }
 
 /** `host` is what sits between the brackets, already normalised by `URL` (lowercase, `::` kept). */
@@ -46,6 +48,11 @@ function blockedIpv6(host: string): boolean {
   // fc00::/7 unique local, fe80::/10 link-local, fec0::/10 site-local, ff00::/8 multicast
   if ((groups[0] & 0xfe00) === 0xfc00 || (groups[0] & 0xffc0) === 0xfe80
     || (groups[0] & 0xffc0) === 0xfec0 || (groups[0] & 0xff00) === 0xff00) return true;
+  // 2002::/16 (6to4) carries an IPv4 address too; 2001:0::/32 (Teredo) hides one
+  if (groups[0] === 0x2002) return blockedIpv4([groups[1] >> 8, groups[1] & 0xff, groups[2] >> 8, groups[2] & 0xff]);
+  if (groups[0] === 0x2001 && groups[1] === 0) return true;
+  // 64:ff9b:1::/48, NAT64 for a local network
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1) return true;
   // ::ffff:a.b.c.d (mapped) and 64:ff9b::a.b.c.d (NAT64) carry an IPv4 address
   const mapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
   const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0);
@@ -56,13 +63,15 @@ function blockedIpv6(host: string): boolean {
 }
 
 /** True when the host names this device, a local network, or cannot be read. */
-function blockedHost(hostname: string): boolean {
+function blockedHost(hostname: string, cid = false): boolean {
   let host = hostname.toLowerCase();
   if (host.startsWith('[') && host.endsWith(']')) return blockedIpv6(host.slice(1, -1));
   host = host.replace(/\.+$/, ''); // `localhost.` is still localhost
   if (host === '' || host === 'localhost' || host.endsWith('.localhost')) return true;
   const octets = ipv4Octets(host);
-  return octets !== null && blockedIpv4(octets);
+  if (octets !== null) return blockedIpv4(octets);
+  // names that only a local network answers: `router`, `nas.local`
+  return !cid && (!host.includes('.') || /\.(local|internal|intranet|lan|home|corp|private|home\.arpa)$/.test(host));
 }
 
 /**
@@ -92,6 +101,26 @@ export function safeExternalUrl(uri: string): string | null {
       return null;
     }
   }
-  if (hostname !== '' && blockedHost(hostname)) return null;
+  if (hostname !== '' && blockedHost(hostname, url.protocol === 'ipfs:')) return null;
   return url.href;
+}
+
+/**
+ * The site a sign-in message says it is for (EIP-4361), or null when the text
+ * is not one. Signing a message made for another site logs whoever holds the
+ * signature in there as you.
+ */
+export function signInDomain(message: string): string | null {
+  const m = /^\s*(?:[a-z][a-z0-9+.-]*:\/\/)?(\S+) wants you to sign in with your ethereum account/i.exec(message);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/** Is that the site asking? The port only counts when the message names one. */
+export function isSignInFor(domain: string, origin: string): boolean {
+  try {
+    const u = new URL(origin);
+    return domain === u.host || domain === u.hostname;
+  } catch {
+    return false;
+  }
 }

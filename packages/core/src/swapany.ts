@@ -166,12 +166,14 @@ const routerAbi = [
     inputs: [{ name: 'amountMinimum', type: 'uint256' }, { name: 'recipient', type: 'address' }],
     outputs: [],
   },
-  {
-    type: 'function', name: 'multicall', stateMutability: 'payable',
-    inputs: [{ name: 'data', type: 'bytes[]' }],
-    outputs: [{ name: 'results', type: 'bytes[]' }],
-  },
 ] as const;
+
+/** SwapRouter02's other multicall, which reverts once `deadline` has passed */
+const routerDeadlineAbi = [{
+  type: 'function', name: 'multicall', stateMutability: 'payable',
+  inputs: [{ name: 'deadline', type: 'uint256' }, { name: 'data', type: 'bytes[]' }],
+  outputs: [{ name: 'results', type: 'bytes[]' }],
+}] as const;
 
 /** null address means the chain's native coin */
 export type SwapSide = { address: `0x${string}` | null; symbol: string; decimals: number };
@@ -480,6 +482,11 @@ export async function allowanceFor(
  * A native OUTPUT has to be unwrapped, so the router keeps the WETH and hands
  * it back as ETH in the same transaction — otherwise you would end up holding
  * WETH you did not ask for.
+ *
+ * SwapRouter02's swap calls carry no deadline of their own, so a transaction
+ * that sat in the mempool for hours could still fill at the bottom of its
+ * slippage. Every swap goes through the multicall that checks one. `deadline`
+ * is CHAIN time.
  */
 export function buildSwapTx(
   chainId: number,
@@ -488,6 +495,7 @@ export function buildSwapTx(
   to: SwapSide,
   amountIn: bigint,
   quote: AnyQuote,
+  deadline: bigint,
 ): DappTxRequest {
   if (quote.protocol === 'v4') {
     // v4 settles through the Universal Router, not SwapRouter02 — planSwap()
@@ -535,20 +543,14 @@ export function buildSwapTx(
       }],
     });
 
-  if (!nativeOut) {
-    return {
-      to: router,
-      data: swap,
-      ...(nativeIn ? { value: `0x${amountIn.toString(16)}` as `0x${string}` } : {}),
-    };
-  }
-
-  const unwrap = encodeFunctionData({
-    abi: routerAbi, functionName: 'unwrapWETH9', args: [quote.minOut, getAddress(owner)],
-  });
+  const calls = nativeOut
+    ? [swap, encodeFunctionData({
+      abi: routerAbi, functionName: 'unwrapWETH9', args: [quote.minOut, getAddress(owner)],
+    })]
+    : [swap];
   return {
     to: router,
-    data: encodeFunctionData({ abi: routerAbi, functionName: 'multicall', args: [[swap, unwrap]] }),
+    data: encodeFunctionData({ abi: routerDeadlineAbi, functionName: 'multicall', args: [deadline, calls] }),
     ...(nativeIn ? { value: `0x${amountIn.toString(16)}` as `0x${string}` } : {}),
   };
 }
@@ -557,6 +559,9 @@ export function buildSwapTx(
 // ---------------------------------------------------------------------------
 // THE WHOLE SWAP, AS STEPS
 // ---------------------------------------------------------------------------
+
+/** twenty minutes, counted from the chain's clock */
+export const SWAP_DEADLINE_SECONDS = 1200n;
 
 export interface SwapStep {
   /** what this asks the user to sign, in their words */
@@ -582,9 +587,7 @@ export interface SwapPlan {
   wrap?: SwapStep;
   swap: SwapStep;
   /** WETH turned back into ETH, so you are paid in what you asked for */
-  unwrap?: SwapStep;
-  /** the same, sized against the balance the swap actually produced */
-  unwrapAll?: () => Promise<DappTxRequest>;
+  unwrap?: { label: string; weth: `0x${string}`; build: (received: bigint) => DappTxRequest };
 }
 
 export async function planSwap(
@@ -638,6 +641,7 @@ export async function planSwap(
       },
     };
   }
+  const now = nowSeconds ?? (await chainClient(endpoint, chainId).getBlock()).timestamp;
   if (quote.protocol === 'v3') {
     const approvals: SwapStep[] = [];
     if (from.address) {
@@ -653,14 +657,13 @@ export async function planSwap(
       approvals,
       swap: {
         label: `swap ${from.symbol} for ${to.symbol}`,
-        tx: buildSwapTx(chainId, owner, from, to, amountIn, quote),
+        tx: buildSwapTx(chainId, owner, from, to, amountIn, quote, now + SWAP_DEADLINE_SECONDS),
       },
     };
   }
 
   const dep = v4Deployment(chainId);
   if (!dep || !quote.poolKey) throw new Error(`no Uniswap v4 on chain ${chainId}`);
-  const now = nowSeconds ?? (await chainClient(endpoint, chainId).getBlock()).timestamp;
   const weth = WETH_FOR[chainId];
   const wrappedRoute = quote.wrapped === true;
   // through a wrapped-ether pool the swap spends and pays WETH, so native sides
@@ -672,7 +675,7 @@ export async function planSwap(
       label: `swap ${from.symbol} for ${to.symbol}`,
       tx: buildV4SwapTx(
         chainId, quote.poolKey, quote.zeroForOne === true, amountIn, quote.minOut,
-        now + 1200n,
+        now + SWAP_DEADLINE_SECONDS,
       ),
     },
   };
@@ -680,19 +683,11 @@ export async function planSwap(
     plan.wrap = { label: `wrap ${from.symbol} into WETH`, tx: buildWrapTx(weth, amountIn) };
   }
   if (!to.address && wrappedRoute && weth) {
-    /*
-      minOut is the FLOOR, not what arrives. Unwrapping it would leave the
-      difference — up to the whole slippage allowance — sitting as WETH you
-      never asked for, so this is rebuilt against the real balance once the
-      swap has landed (see `unwrapAllTx`). The planned one is the fallback if
-      that read fails, and it is safe because minOut is guaranteed.
-    */
-    plan.unwrap = { label: `unwrap WETH back into ${to.symbol}`, tx: buildUnwrapTx(weth, quote.minOut) };
-    plan.unwrapAll = async (): Promise<DappTxRequest> => {
-      const held = (await chainClient(endpoint, chainId).readContract({
-        address: weth, abi: erc20Abi, functionName: 'balanceOf', args: [owner],
-      }).catch(() => 0n)) as bigint;
-      return held > 0n ? buildUnwrapTx(weth, held) : buildUnwrapTx(weth, quote.minOut);
+    // Unwraps what the swap PAID, read from its receipt (`netReceived`). minOut
+    // is the floor, so it would leave the slippage behind as WETH; the whole
+    // balance would also take WETH you already held and never offered.
+    plan.unwrap = {
+      label: `unwrap WETH back into ${to.symbol}`, weth, build: (received) => buildUnwrapTx(weth, received),
     };
   }
   if (spendToken) {
@@ -705,4 +700,24 @@ export async function planSwap(
     }));
   }
   return plan;
+}
+
+const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+/** what one mined transaction paid `owner` in `token`, net of what it took */
+export function netReceived(
+  logs: readonly { address: string; topics: readonly string[]; data: string }[],
+  token: `0x${string}`,
+  owner: `0x${string}`,
+): bigint {
+  const me = `0x${owner.slice(2).toLowerCase().padStart(64, '0')}`;
+  let net = 0n;
+  for (const log of logs) {
+    if (log.address.toLowerCase() !== token.toLowerCase()) continue;
+    if (log.topics[0]?.toLowerCase() !== TRANSFER_TOPIC || log.topics.length !== 3) continue;
+    const amount = BigInt(log.data);
+    if (log.topics[2].toLowerCase() === me) net += amount;
+    if (log.topics[1].toLowerCase() === me) net -= amount;
+  }
+  return net;
 }

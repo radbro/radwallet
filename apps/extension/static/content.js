@@ -39,6 +39,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return;
   }
   if (msg && msg.type === 'chain-changed') {
+    if (msg.origin !== window.location.origin) return;
     window.postMessage({ target: 'radwallet-inpage', event: 'chainChanged', data: msg.chainId }, '*');
   }
   // the wallet can connect or switch accounts on its own, without the page

@@ -17,6 +17,7 @@ export * from './simulate.js';
 export * from './notices.js';
 export * from './tokens.js';
 export * from './stealth.js';
+export * from './links.js';
 export * from './nfts.js';
 export * from './indexer.js';
 export * from './media.js';

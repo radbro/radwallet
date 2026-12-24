@@ -35,6 +35,8 @@ export interface TxPreview {
   in_: { asset: string; amount: string; usd?: string }[];
   gasEth: string;
   gasWei: bigint;
+  /** the gas limit this preview priced; hand it to the signer as `gasSeen` */
+  gasLimit?: `0x${string}`;
   ok: boolean;
   error?: string;
   /**
@@ -199,6 +201,11 @@ export interface DappTxRequest {
   nonce?: number;
   maxFeePerGas?: `0x${string}`;
   maxPriorityFeePerGas?: `0x${string}`;
+  /**
+   * WALLET-INTERNAL: the gas limit the user was shown. The signer asks a node
+   * for a fresh estimate, and refuses if that is far above this one.
+   */
+  gasSeen?: `0x${string}`;
 }
 
 /**
@@ -206,8 +213,8 @@ export interface DappTxRequest {
  * goes through here before it reaches a signer.
  */
 export function sanitizeDappTx(tx: DappTxRequest): DappTxRequest {
-  const { nonce, maxFeePerGas, maxPriorityFeePerGas, ...safe } = tx;
-  void nonce; void maxFeePerGas; void maxPriorityFeePerGas;
+  const { nonce, maxFeePerGas, maxPriorityFeePerGas, gasSeen, ...safe } = tx;
+  void nonce; void gasSeen; void maxFeePerGas; void maxPriorityFeePerGas;
   return safe;
 }
 
@@ -315,6 +322,7 @@ export async function previewDappTx(
         : [{ asset: 'contract deployment', amount: '' }],
       gasEth: formatEther(gasWei),
       gasWei,
+      gasLimit: hexQty((gas * 12n) / 10n),
       ok: true,
     };
   } catch (e) {
@@ -450,6 +458,10 @@ export async function sendDappTxDetailed(
   // (eth_fillTransaction) and signs the answer: a hostile node could set the
   // priority fee to the whole balance, the gas limit, the nonce, even the
   // transaction type, after the preview had shown something unrelated.
+  if (tx.from && tx.from.toLowerCase() !== account.address.toLowerCase()) {
+    // the window that built this held an older wallet list than the signer
+    throw new Error('that transaction was built for another wallet. nothing was signed. look again.');
+  }
   const complete = await completeDappTx(endpoint, account.address, tx, chainId);
   let raw: `0x${string}`;
   if (complete.legacy) {
@@ -512,7 +524,7 @@ export const MAX_PRIORITY_FEE_WEI = 10_000_000_000n;
 const GAS_LIMIT_CEILING = 30_000_000n;
 
 /** Used only when a node cannot answer eth_maxPriorityFeePerGas on a 1559 chain. */
-const FALLBACK_PRIORITY_FEE_WEI = 1_000_000_000n;
+export const FALLBACK_PRIORITY_FEE_WEI = 1_000_000_000n;
 
 /**
  * The most a single legacy gas price may be when the chain has no base fee.
@@ -610,6 +622,12 @@ export async function completeDappTx(
     gas = BigInt(tx.gas);
   } else {
     gas = (estimate! * 12n) / 10n;
+    // The estimate at signing is a second answer from a node. State moves a
+    // little between the two; it does not double. A contract that turned
+    // expensive after the preview, or a node inflating the figure, stops here.
+    if (tx.gasSeen !== undefined && gas * 2n > BigInt(tx.gasSeen) * 3n) {
+      throw new Error('this now needs far more gas than the preview showed. nothing was signed. look at a fresh preview.');
+    }
   }
   if (gas < 21_000n) throw new Error('the node estimated less gas than any transaction needs, so it was not signed');
   if (gas > GAS_LIMIT_CEILING) throw new Error('that transaction asks for more gas than a block can hold');

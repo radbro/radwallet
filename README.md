@@ -54,7 +54,7 @@ Browser-store submission requires the review in [STORE.md](STORE.md).
 |---|---|
 | RADSWAP | Compares v3 routes, the house v4 route, and single-wallet Pons V2 curve swaps. KyberSwap quotes are optional. |
 | Stealth addresses | ERC-5564 receiving with fresh addresses. Transactions and announcements remain public. |
-| Tor routing | Desktop extensions can use a local SOCKS5 service for approved RPC hosts. |
+| Tor routing | Desktop extensions can use a local SOCKS5 service for RPC nodes and optional services. It replaces the browser's proxy setting. |
 | Optional data services | Indexers, NFT artwork, price history, and embedded charts require explicit consent. |
 | PWA and Android | Web wallet and Android source. See the limits below. |
 

@@ -1,21 +1,18 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { formatEther } from 'viem';
 import {
-  endpointForChain, account, say, sayError, DEMO, stealthMeta, poolsAll,
+  endpointForChain, endpointsForChain, account, say, sayError, DEMO, stealthMeta,
 } from '../state.js';
+import { listPendingStealthSends, planFromWire, session, type StoredStealthSend } from '../session.js';
 import {
-  listPendingStealthSends,
-  removePendingStealthSend,
-  savePendingStealthSend,
-  session,
-  type StealthPaymentWire,
-  type StoredStealthSend,
-} from '../session.js';
+  findStealthByHash, runStealthSend, scanForStealth, type FoundPayment, type ScanOutcome,
+} from '../stealthflow.js';
 import { listHistory, updateStatus, recordTx, type HistoryEntry } from '../history.js';
 import { findSent } from '../sent.js';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
   chainClient, chainInfo, CHAINS, fetchTx, isReplaceable, buildSpeedUp, buildCancel,
-  suggestedFees, endpointFor, pendingFromSent,
+  suggestedFees, pendingFromSent, previewDappTxAcross, type DappTxRequest, type TxPreview,
 } from '@radwallet/core';
 
 function ago(ts: number): string {
@@ -52,8 +49,13 @@ const STATUS_GLYPH: Record<HistoryEntry['status'], string> = {
  * wasted fee, so we re-read the transaction first and say so.
  */
 function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) {
-  const [busy, setBusy] = useState<'up' | 'cancel' | null>(null);
-  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState<'up' | 'cancel' | 'send' | null>(null);
+  // the replacement as it would be signed. The record it is built from sits in
+  // plain storage on this device, so what it says is SHOWN and simulated before
+  // it is signed, like any other transaction.
+  const [ready, setReady] = useState<{
+    kind: 'up' | 'cancel'; tx: DappTxRequest; preview: TxPreview; endpoint: string; from: string;
+  } | null>(null);
   // Only a transaction this wallet recorded can be rebuilt (see sent.ts), so
   // the buttons are not offered on a row that could only refuse.
   const [known, setKnown] = useState<boolean | null>(null);
@@ -63,7 +65,18 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
     return () => { alive = false; };
   }, [entry.hash]);
 
-  async function replace(kind: 'up' | 'cancel') {
+  /** the chain is only asked one thing about the original: has it been mined? */
+  async function stillPending(ep: string): Promise<boolean> {
+    const onChain = await fetchTx(ep, entry.chainId, entry.hash as `0x${string}`);
+    if (!onChain) throw new Error('could not find this transaction: it may have been replaced or dropped, or the node did not answer. nothing was sent.');
+    if (isReplaceable(onChain)) return true;
+    await updateStatus(entry.hash, 'confirmed');
+    say('too late — it is already in a block. nothing was sent.');
+    onDone();
+    return false;
+  }
+
+  async function prepare(kind: 'up' | 'cancel') {
     const acct = account.value;
     if (!acct || busy) return;
     setBusy(kind);
@@ -82,24 +95,31 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
       if (kind === 'up' && !sent.to) {
         throw new Error('a contract deployment cannot be sped up from here. cancel it instead. nothing was sent.');
       }
-      // The chain is only asked one thing: has it been mined yet?
-      const onChain = await fetchTx(ep, entry.chainId, entry.hash as `0x${string}`);
-      if (!onChain) throw new Error('could not find this transaction: it may have been replaced or dropped, or the node did not answer. nothing was sent.');
-      if (!isReplaceable(onChain)) {
-        await updateStatus(entry.hash, 'confirmed');
-        say('too late — it is already in a block. nothing was sent.');
-        onDone();
-        return;
-      }
-      const tx = pendingFromSent(sent);
+      if (!await stillPending(ep)) return;
       const fees = await suggestedFees(ep, entry.chainId);
-      const next = kind === 'up' ? buildSpeedUp(tx, 25, fees) : buildCancel(tx, 25, fees);
-      const hash = await session.sendTx(acct.index, ep, entry.chainId, next);
-      await recordTx({
-        hash, chainId: entry.chainId, kind: kind === 'up' ? 'send' : 'send',
-        to: kind === 'up' ? (tx.to ?? tx.from) : tx.from,
-      });
-      say(kind === 'up'
+      const pendingTx = pendingFromSent(sent);
+      const tx = kind === 'up' ? buildSpeedUp(pendingTx, 25, fees) : buildCancel(pendingTx, 25, fees);
+      const preview = await previewDappTxAcross(
+        [ep, ...endpointsForChain(entry.chainId).filter((e) => e !== ep)], acct.address, tx, entry.chainId,
+      );
+      setReady({ kind, tx, preview, endpoint: ep, from: acct.address });
+    } catch (e) {
+      sayError(e);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function send() {
+    const acct = account.value;
+    if (!acct || busy || !ready?.preview.ok) return;
+    if (acct.address !== ready.from) { setReady(null); return; }
+    setBusy('send');
+    try {
+      if (!await stillPending(ready.endpoint)) return;
+      const hash = await session.sendTx(acct.index, ready.endpoint, entry.chainId, ready.tx);
+      await recordTx({ hash, chainId: entry.chainId, kind: 'send', to: ready.tx.to });
+      say(ready.kind === 'up'
         ? 'replacement sent with a higher gas fee. waiting for confirmation.'
         : 'cancellation sent. if it confirms first, the original transaction cannot confirm.');
       onDone();
@@ -107,22 +127,34 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
       sayError(e);
     } finally {
       setBusy(null);
-      setArmed(false);
+      setReady(null);
     }
   }
 
   if (known !== true) return null;
-  if (armed) {
+  if (ready) {
+    const { tx, preview } = ready;
+    const data = tx.data && tx.data !== '0x' ? tx.data : null;
+    const maxFee = BigInt(tx.gas ?? 0) * BigInt(tx.maxFeePerGas ?? 0);
+    const coin = chainInfo(entry.chainId).nativeSymbol;
     return (
-      <div class="armed">
+      <div class="armed rescue">
         <div class="what">
-          cancel it? this submits a replacement transaction sending 0 ETH to yourself.
-          cancellation costs gas if confirmed and may lose the race to the original transaction.
+          {ready.kind === 'up'
+            ? 'send it again with a higher fee? only one of the two can confirm.'
+            : 'cancel it? this replaces it with 0 sent to yourself. cancellation costs gas if confirmed and may lose the race to the original transaction.'}
         </div>
+        <div class="simrow"><span class="dir">TO</span><span class="what" style={{ wordBreak: 'break-all' }}>{tx.to}</span></div>
+        <div class="simrow"><span class="dir">VALUE</span><span class="what">{formatEther(BigInt(tx.value ?? 0))} {coin}</span></div>
+        <div class="simrow"><span class="dir">DATA</span><span class="what">
+          {data ? `method ${data.slice(0, 10)} · ${data.length / 2 - 1} bytes` : 'none'}
+        </span></div>
+        <div class="simrow"><span class="dir">MAX FEE</span><span class="what">{formatEther(maxFee)} {coin}</span></div>
+        {!preview.ok && <div class="obey badver" style={{ fontSize: 13 }}>SIMULATION FAILED: {preview.error}</div>}
         <div class="btnrow">
-          <button class="btn ghost" onClick={() => setArmed(false)}>LEAVE IT</button>
-          <button class="btn danger" disabled={!!busy} onClick={() => void replace('cancel')}>
-            {busy === 'cancel' ? '[ CANCELLING ]' : 'CANCEL IT'}
+          <button class="btn ghost" onClick={() => setReady(null)}>LEAVE IT</button>
+          <button class="btn danger" disabled={!!busy || !preview.ok} onClick={() => void send()}>
+            {busy === 'send' ? '[ SENDING ]' : ready.kind === 'up' ? 'SPEED IT UP' : 'CANCEL IT'}
           </button>
         </div>
       </div>
@@ -130,11 +162,101 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
   }
   return (
     <div class="acts">
-      <button class="act" disabled={!!busy} onClick={() => void replace('up')}>
-        {busy === 'up' ? '[ SPEEDING UP ]' : 'speed up'}
+      <button class="act" disabled={!!busy} onClick={() => void prepare('up')}>
+        {busy === 'up' ? '[ CHECKING ]' : 'speed up'}
       </button>
       <span class="sep">·</span>
-      <button class="act danger" onClick={() => setArmed(true)}>cancel</button>
+      <button class="act danger" disabled={!!busy} onClick={() => void prepare('cancel')}>
+        {busy === 'cancel' ? '[ CHECKING ]' : 'cancel'}
+      </button>
+    </div>
+  );
+}
+
+/** One unfinished stealth send: what it will do, simulated, before it is signed. */
+function PendingStealth({ entry, onDone }: { entry: StoredStealthSend; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<TxPreview | null>(null);
+  const { plan } = entry;
+  const next = entry.announceHash ? plan.transfer : plan.announce;
+
+  async function check() {
+    setBusy(true);
+    try {
+      setPreview(await previewDappTxAcross(endpointsForChain(1), entry.from, planFromWire(plan)[
+        entry.announceHash ? 'transfer' : 'announce'], 1));
+    } catch (e) {
+      sayError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function finish() {
+    const acct = account.value;
+    if (!acct || busy) return;
+    setBusy(true);
+    try {
+      if (entry.from.toLowerCase() !== acct.address.toLowerCase()) {
+        throw new Error('this stealth send belongs to a different wallet');
+      }
+      const { confirmed } = await runStealthSend(entry, acct.index, endpointsForChain(1), (stage) => {
+        if (stage === 'announced') {
+          say('checking the announcement. ETH moves once Ethereum finalizes it, in about 15 minutes. keep this open.');
+        }
+      });
+      say(confirmed
+        ? 'stealth transfer confirmed at the same one-time address.'
+        : 'the ETH transfer is broadcast but not confirmed yet. check again later.');
+    } catch (e) {
+      sayError(e);
+    } finally {
+      setBusy(false);
+      setPreview(null);
+      onDone();
+    }
+  }
+
+  const amount = formatEther(BigInt(plan.valueWei));
+  return (
+    <div class="pendingstealth">
+      <div class="simrow">
+        <span class="what" style={{ fontSize: 11 }}>
+          {entry.transferHash ? 'transfer not confirmed' : entry.announceHash ? 'pending transfer' : 'pending announce'} ·{' '}
+          {plan.stealthAddress.slice(0, 10)}… · {amount} ETH
+          {entry.transferError ? ` · ${entry.transferError}` : ''}
+        </span>
+        {/* a transfer already sent is only looked up, and at most sent again byte for byte */}
+        {!preview && (
+          <button class="redlink" style={{ marginLeft: 'auto' }} disabled={busy}
+            onClick={() => void (entry.transferHash ? finish() : check())}>
+            {busy ? '[ CHECKING ]' : entry.transferHash ? 'check' : 'finish'}
+          </button>
+        )}
+      </div>
+      {preview && (
+        <div class="armed">
+          <div class="what">
+            finish this stealth send? {entry.announceHash ? 'the ETH moves once the announcement is final.' : 'it announces first, then moves the ETH.'}
+          </div>
+          <div class="simrow"><span class="dir">ETH TO</span><span class="what" style={{ wordBreak: 'break-all' }}>{plan.stealthAddress}</span></div>
+          <div class="simrow"><span class="dir">AMOUNT</span><span class="what">{amount} ETH</span></div>
+          <div class="simrow"><span class="dir">MAX FEE</span><span class="what">
+            {formatEther(BigInt(plan.totalMaxWei) - BigInt(plan.valueWei))} ETH for both transactions
+          </span></div>
+          {!preview.ok && (
+            <div class="obey badver" style={{ fontSize: 13 }}>
+              SIMULATION OF THE {next === plan.transfer ? 'TRANSFER' : 'ANNOUNCEMENT'} FAILED: {preview.error}
+            </div>
+          )}
+          <div class="btnrow">
+            <button class="btn ghost" disabled={busy} onClick={() => setPreview(null)}>LEAVE IT</button>
+            <button class="btn danger" disabled={busy || !preview.ok} onClick={() => void finish()}>
+              {busy ? '[ WAITING ]' : 'SIGN & SEND'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -149,122 +271,81 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
  */
 function StealthInbox() {
   const acct = account.value;
-  const [scanning, setScanning] = useState(false);
-  const [scanned, setScanned] = useState(false);
-  const [found, setFound] = useState<StealthPaymentWire[]>([]);
+  const meta = stealthMeta.value;
+  const [busy, setBusy] = useState<'scan' | 'hash' | null>(null);
+  const [left, setLeft] = useState<bigint | null>(null);
+  const [result, setResult] = useState<ScanOutcome | null>(null);
+  const [found, setFound] = useState<FoundPayment[]>([]);
+  const [hash, setHash] = useState('');
   const [pending, setPending] = useState<StoredStealthSend[]>([]);
+  // one scan at a time, and none after the screen closes or the wallet changes
+  const run = useRef(0);
 
-  const mainnetEndpoint = (addr: string): string => {
-    const p = poolsAll.value[1] ?? { endpoints: [...CHAINS[1].defaultEndpoints], epoch: 0 };
-    return endpointFor(p, addr);
-  };
-
-  async function scan() {
-    if (DEMO) { say('demo mode: no chain to scan. the math is real though.'); setScanned(true); return; }
-    setScanning(true);
+  async function scan(fresh = false) {
+    if (DEMO) { say('demo mode: no chain to scan. the math is real though.'); return; }
+    const mine = ++run.current;
+    const current = () => mine === run.current;
+    setBusy('scan');
+    setResult(null);
+    setLeft(null);
     try {
-      setFound(await session.scanStealth(acct!.index, mainnetEndpoint(acct!.address)));
-      setScanned(true);
+      const r = await scanForStealth({
+        index: acct!.index,
+        meta: meta!,
+        endpoints: endpointsForChain(1),
+        fresh,
+        onProgress: (n) => { if (current()) setLeft(n); },
+        stopped: () => !current(),
+      });
+      if (!current()) return;
+      setResult(r);
+      setFound(r.payments);
     } catch (e) {
-      sayError(e);
+      if (current()) sayError(e);
     } finally {
-      setScanning(false);
+      if (current()) setBusy(null);
+    }
+  }
+
+  async function lookUp() {
+    if (DEMO) { say('demo mode: no chain to read.'); return; }
+    const mine = ++run.current;
+    setBusy('hash');
+    try {
+      const r = await findStealthByHash(acct!.index, meta!, endpointsForChain(1), hash as `0x${string}`);
+      if (mine !== run.current) return;
+      setFound(r.payments);
+      say(r.matched ? 'found it. the payment is listed below.' : 'that transaction announces nothing for this wallet.');
+      if (r.matched) setHash('');
+    } catch (e) {
+      if (mine === run.current) sayError(e);
+    } finally {
+      if (mine === run.current) setBusy(null);
     }
   }
 
   async function loadPending() {
-    if (!acct) {
-      setPending([]);
-      return;
-    }
-    const all = await listPendingStealthSends();
-    setPending(all.filter((p) => p.from.toLowerCase() === acct.address.toLowerCase()));
+    const all = acct ? await listPendingStealthSends() : [];
+    setPending(all.filter((p) => p.from.toLowerCase() === acct!.address.toLowerCase()));
   }
 
   useEffect(() => {
+    run.current += 1;
+    setBusy(null);
+    setResult(null);
+    setFound([]);
     void loadPending();
+    return () => { run.current += 1; };
   }, [acct?.address]);
 
-  if (!acct || !stealthMeta.value) return null;
+  if (!acct || !meta) return null;
 
-  async function finishStealthSend(p: StoredStealthSend) {
+  async function sweep(p: FoundPayment) {
     try {
-      if (p.from.toLowerCase() !== acct!.address.toLowerCase()) {
-        throw new Error('this stealth send belongs to a different wallet');
-      }
-      if (!p.plan.from || p.plan.from.toLowerCase() !== p.from.toLowerCase()) {
-        throw new Error('stealth recovery plan is not bound to its stored sender');
-      }
-      if (p.transferHash) {
-        await recordTx({ hash: p.transferHash, chainId: 1, kind: 'stealth', to: p.plan.stealthAddress });
-        await removePendingStealthSend(p.id);
-        await loadPending();
-        say('stealth transfer was already recorded. check the chain.');
-        return;
-      }
-      const ep = mainnetEndpoint(acct!.address);
-      let announceHash = p.announceHash;
-      if (!announceHash) {
-        try {
-          announceHash = await session.announceStealthPlan(acct!.index, ep, p.plan);
-        } catch (e) {
-          const reason = e instanceof Error ? e.message.split('\n')[0] : String(e);
-          await savePendingStealthSend({ ...p, status: 'prepared' });
-          throw new Error(reason);
-        }
-        const announced = { ...p, status: 'announce_sent' as const, announceHash };
-        await savePendingStealthSend(announced);
-        await recordTx({ hash: announceHash, chainId: 1, kind: 'stealth', to: 'announcer' });
-      }
-      say('checking the announcement. ETH moves once Ethereum finalizes it, in about 15 minutes. keep this open.');
-      try {
-        await session.confirmStealthAnnouncement(ep, announceHash, p.plan);
-      } catch (e) {
-        const confirmationError = e instanceof Error ? e.message.split('\n')[0] : String(e);
-        await savePendingStealthSend({
-          ...p,
-          status: 'announce_sent',
-          announceHash,
-          transferHash: undefined,
-          transferError: confirmationError,
-        });
-        throw new Error(`announcement is not finalized; ETH was not sent: ${confirmationError}`);
-      }
-      try {
-        const transferHash = await session.transferStealthPlan(acct!.index, ep, p.plan, announceHash);
-        await savePendingStealthSend({
-          ...p,
-          status: 'transfer_sent',
-          announceHash,
-          transferHash,
-          transferError: undefined,
-        });
-        await recordTx({ hash: transferHash, chainId: 1, kind: 'stealth', to: p.plan.stealthAddress });
-      } catch (e) {
-        const transferError = e instanceof Error ? e.message.split('\n')[0] : String(e);
-        await savePendingStealthSend({
-          ...p,
-          status: 'transfer_failed',
-          announceHash,
-          transferHash: p.transferHash,
-          transferError,
-        });
-        throw new Error(transferError);
-      }
-      await removePendingStealthSend(p.id);
-      await loadPending();
-      say('stealth transfer finished with the same one-time address. check the chain.');
-    } catch (e) {
-      sayError(e);
-    }
-  }
-
-  async function sweep(p: StealthPaymentWire) {
-    try {
-      const hash = await session.sweepStealth(
-        acct!.index, mainnetEndpoint(acct!.address), p, acct!.address as `0x${string}`,
+      const swept = await session.sweepStealth(
+        acct!.index, endpointForChain(1), p, acct!.address as `0x${string}`,
       );
-      await recordTx({ hash, chainId: 1, kind: 'stealth', to: acct!.address });
+      await recordTx({ hash: swept, chainId: 1, kind: 'stealth', to: acct!.address });
       say('swept home. check the chain.');
       setFound(found.filter((f) => f.stealthAddress !== p.stealthAddress));
     } catch (e) {
@@ -272,40 +353,41 @@ function StealthInbox() {
     }
   }
 
+  const unreadBlocks = (result?.unread ?? []).reduce((n, r) => n + r.toBlock - r.fromBlock + 1n, 0n);
   return (
-    <div class="panel">
+    <div class="panel stealthinbox">
       <div class="hd">STEALTH INBOX · ETHEREUM</div>
       <div class="note">
         scan for ETH payments on Ethereum sent using your stealth receiving address.
         the sender knows each payment address, and transactions stay public.
-        RADWALLET checks announcement logs through your configured RPC to find your payments.
+        RADWALLET reads announcement logs through your RPC pool, newest first, and
+        asks a node for the balance of each address that is yours.
       </div>
       {pending.length > 0 && (
         <div style={{ marginBottom: 8 }}>
-          {pending.map((p) => (
-            <div class="simrow" key={p.id}>
-              <span class="what" style={{ fontSize: 11 }}>
-                {p.status === 'prepared' ? 'pending announce' : 'pending transfer'} ·{' '}
-                {p.plan.stealthAddress.slice(0, 10)}… · {p.amountEth} ETH
-                {p.transferError ? ` · ${p.transferError}` : ''}
-              </span>
-              <button
-                class="redlink"
-                style={{ marginLeft: 'auto' }}
-                onClick={() => void finishStealthSend(p)}
-              >
-                {p.transferHash ? 'finish' : p.announceHash ? 'verify + finish' : 'retry announce'}
-              </button>
-            </div>
-          ))}
+          {pending.map((p) => <PendingStealth key={p.id} entry={p} onDone={() => void loadPending()} />)}
         </div>
       )}
-      <button class="btn ghost block" disabled={scanning} onClick={() => void scan()}>
-        {scanning ? '[ SCANNING ]' : '⌕ SCAN FOR PAYMENTS'}
+      <button class="btn ghost block" disabled={busy === 'hash'} onClick={() => {
+        if (busy === 'scan') { run.current += 1; setBusy(null); } else void scan();
+      }}>
+        {busy === 'scan'
+          ? `[ SCANNING${left === null ? '' : ` · ${left.toLocaleString('en-US')} BLOCKS LEFT`} ] STOP`
+          : '⌕ SCAN FOR PAYMENTS'}
       </button>
-      {scanned && found.length === 0 && (
+      {result && found.length === 0 && (
         <div class="note" style={{ marginTop: 6 }}>
-          no stealth payments found.
+          {unreadBlocks > 0n ? 'no stealth payments found in the blocks that were read.' : 'no stealth payments found.'}
+        </div>
+      )}
+      {result && unreadBlocks > 0n && (
+        <div class="obey badver scanunread" style={{ fontSize: 12 }}>
+          NOT READ: {result.unread.slice(0, 3)
+            .map((r) => `blocks ${r.fromBlock}–${r.toBlock}`).join(', ')}
+          {result.unread.length > 3 ? ` and ${result.unread.length - 3} more ranges` : ''}.
+          {result.reason ? ` a node said: ${result.reason.slice(0, 120)}.` : ''}{' '}
+          a payment in there would not show. the free nodes serve little history: add a node
+          that keeps old logs in SETTINGS → NETWORKS, or look up the announcement transaction below.
         </div>
       )}
       {found.map((p) => (
@@ -314,6 +396,18 @@ function StealthInbox() {
           <button class="redlink" style={{ marginLeft: 'auto' }} onClick={() => void sweep(p)}>sweep home</button>
         </div>
       ))}
+      {result && busy === null && (
+        <button class="act" onClick={() => void scan(true)}>read every block again</button>
+      )}
+      <div class="note" style={{ marginTop: 8 }}>
+        know the payment? ask the sender for the hash of the announcement transaction.
+      </div>
+      <input class="field" placeholder="announcement transaction hash (0x…)" aria-label="announcement transaction hash"
+        value={hash} onInput={(e) => setHash((e.target as HTMLInputElement).value.trim())} />
+      <button class="btn ghost block" disabled={busy !== null || !/^0x[0-9a-fA-F]{64}$/.test(hash)}
+        onClick={() => void lookUp()}>
+        {busy === 'hash' ? '[ LOOKING ]' : 'LOOK UP THAT TRANSACTION'}
+      </button>
     </div>
   );
 }

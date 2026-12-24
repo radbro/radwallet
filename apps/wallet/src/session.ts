@@ -13,8 +13,8 @@
  *
  * The session also owns the vault KEY (see core/vault.ts). Anything that
  * mutates the vault — adding a wallet, renaming one, editing labels — happens
- * behind this boundary and comes back as a re-sealed blob for the UI to
- * persist. The password itself never lives anywhere but the unlock call.
+ * behind this boundary, which also writes the vault. The page is told what
+ * changed and never writes a vault itself. The password itself never lives anywhere but the unlock call.
  */
 import {
   type VaultSecret,
@@ -25,7 +25,9 @@ import {
   type VaultBlob,
   type VaultKey,
   openVault,
-  openVaultKeyed,
+  openVaultWithKey,
+  currentIndex,
+  currentGroup,
   newVaultKey,
   resealVault,
   normalizeSecret,
@@ -45,11 +47,14 @@ import {
   removeSeedGroup,
   removeImported,
   sendDappTxDetailed,
-  bestEthToRadRoute,
-  executeBestRoute,
   deriveStealthKeys,
-  scanStealthPayments,
   sweepStealth,
+  scanStealthRange,
+  findStealthPayments,
+  chainClient,
+  withFailover,
+  type StealthKeys,
+  type StealthPayment,
   announceStealthPlan as coreAnnounceStealthPlan,
   confirmStealthAnnouncement as coreConfirmStealthAnnouncement,
   transferStealthPlan as coreTransferStealthPlan,
@@ -57,8 +62,10 @@ import {
   type StealthSendPlan,
 } from '@radwallet/core';
 import { toHex } from 'viem';
-import { ext, IS_EXTENSION, call as extCall } from './ext.js';
-import { kv, readVault, sealedVaultOnDisk, VAULT_EXISTS } from './storage.js';
+import { ext, IS_EXTENSION, call as extCall, onWalletSession } from './ext.js';
+import {
+  kv, openStoredVault, readVault, sealedVaultOnDisk, withVaultLock, writeVault, VAULT_EXISTS,
+} from './storage.js';
 import { rememberSent } from './sent.js';
 
 export interface SessionStatus {
@@ -70,7 +77,7 @@ export interface SessionStatus {
   labels: string[];
 }
 
-/** a status plus the re-sealed vault the caller must persist */
+/** a status plus the re-sealed vault, already on disk */
 export interface SessionWrite {
   status: SessionStatus;
   vault: VaultBlob;
@@ -96,7 +103,13 @@ export interface StealthPaymentWire {
   stealthAddress: `0x${string}`;
   ephemeralPubKey: `0x${string}`;
   blockNumber: string;
-  balanceEth: string;
+}
+
+/** one scanned stretch; block numbers are decimal strings */
+export interface StealthScanWire {
+  payments: StealthPaymentWire[];
+  read: Array<[string, string]>;
+  failed: Array<{ from: string; to: string; error: string }>;
 }
 
 export interface SendTxOptions {
@@ -112,6 +125,7 @@ interface DappTxWire {
   nonce?: number;
   maxFeePerGas?: `0x${string}`;
   maxPriorityFeePerGas?: `0x${string}`;
+  gasSeen?: `0x${string}`;
 }
 
 export interface StealthSendPlanWire {
@@ -152,18 +166,23 @@ export interface WalletSession {
   /** Restart the unlocked session's timer with a newly saved interval. */
   setAutoLock(minutes: number): Promise<void>;
   /** reveal the next BIP-44 account inside one seed group */
-  addAccount(groupId: string): Promise<SessionWrite>;
+  addAccount(groupId: string, address?: string): Promise<SessionWrite>;
   /** add another seed phrase as its own group */
   addSeed(mnemonic: string, nick?: string): Promise<SessionWrite>;
   /** import a raw private key as a loose key */
   importKey(privateKey: string, nick?: string): Promise<SessionWrite>;
+  /*
+    `address` names the wallet (or one wallet of the group) that the window was
+    showing. The session finds it again by that, because the index or group id
+    may have moved since the window last read the list.
+  */
   /** nickname and/or labels for one account */
-  editAccount(index: number, patch: AccountMeta): Promise<SessionWrite>;
-  renameGroup(groupId: string, nick: string): Promise<SessionWrite>;
+  editAccount(index: number, patch: AccountMeta, address?: string): Promise<SessionWrite>;
+  renameGroup(groupId: string, nick: string, address?: string): Promise<SessionWrite>;
   /** forget a whole seed group (never the last one) */
-  forgetGroup(groupId: string): Promise<SessionWrite>;
+  forgetGroup(groupId: string, address?: string): Promise<SessionWrite>;
   /** forget one loose key */
-  forgetAccount(index: number): Promise<SessionWrite>;
+  forgetAccount(index: number, address?: string): Promise<SessionWrite>;
   /**
    * REVEAL A SECRET — the private key behind one wallet, or a seed group's
    * phrase. Both take the password and the sealed vault, and both open THAT
@@ -171,8 +190,8 @@ export interface WalletSession {
    * must never ride on a session someone else left unlocked, and a wrong
    * password has to fail as a wrong password rather than as a permission.
    */
-  revealKey(vault: VaultBlob, password: string, index: number): Promise<`0x${string}`>;
-  revealPhrase(vault: VaultBlob, password: string, groupId: string): Promise<string>;
+  revealKey(vault: VaultBlob, password: string, index: number, address?: string): Promise<`0x${string}`>;
+  revealPhrase(vault: VaultBlob, password: string, groupId: string, address?: string): Promise<string>;
   signMessage(index: number, message: string): Promise<`0x${string}`>;
   signTypedData(index: number, typedJson: string): Promise<`0x${string}`>;
   sendTx(
@@ -182,22 +201,18 @@ export interface WalletSession {
     tx: DappTxRequest,
     options?: SendTxOptions,
   ): Promise<`0x${string}`>;
-  swapBest(
-    index: number,
-    endpoint: string,
-    amountInEth: string,
-    slippagePct: number,
-    options?: SendTxOptions,
-  ): Promise<`0x${string}`>;
-  scanStealth(index: number, endpoint: string): Promise<StealthPaymentWire[]>;
+  /** read ONE stretch of announcements; the screen walks the chain */
+  scanStealth(index: number, endpoints: string[], from: string, to: string): Promise<StealthScanWire>;
+  /** the payments announced in one transaction */
+  findStealth(index: number, endpoints: string[], hash: `0x${string}`): Promise<StealthPaymentWire[]>;
   sweepStealth(index: number, endpoint: string, payment: StealthPaymentWire, to: `0x${string}`):
     Promise<`0x${string}`>;
   announceStealthPlan(index: number, endpoint: string, plan: StealthSendPlanWire): Promise<`0x${string}`>;
   confirmStealthAnnouncement(
-    endpoint: string, announceHash: `0x${string}`, plan: StealthSendPlanWire,
+    endpoints: string[], announceHash: `0x${string}`, plan: StealthSendPlanWire,
   ): Promise<void>;
   transferStealthPlan(
-    index: number, endpoint: string, plan: StealthSendPlanWire, announceHash: `0x${string}`,
+    index: number, endpoints: string[], plan: StealthSendPlanWire, announceHash: `0x${string}`,
   ): Promise<`0x${string}`>;
   /**
    * Connect, switch or disconnect a site from inside the wallet. Returns the
@@ -205,11 +220,25 @@ export interface WalletSession {
    * refuses rather than pretending.
    */
   setConnection(origin: string, addresses: string[]): Promise<Record<string, string[]>>;
-  /** fires in LocalSession when the auto-lock timer trips */
+  /** fires in LocalSession when the auto-lock deadline passes */
   onAutoLock?: () => void;
+  /** another window changed the vault: these are the wallets now */
+  onChanged?: (status: SessionStatus) => void;
+  /** another window locked the wallet */
+  onLockedElsewhere?: () => void;
 }
 
 const isExtension = IS_EXTENSION;
+
+/** tabs of the web app tell each other about locks and vault changes here */
+function openTabChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  try {
+    return new BroadcastChannel('radwallet:session');
+  } catch {
+    return null;
+  }
+}
 
 export function checkedAutoLockMinutes(value: unknown): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 240) {
@@ -227,103 +256,196 @@ export function statusOf(secret: VaultSecret | null): SessionStatus {
 }
 
 // ---------------------------------------------------------------- local ----
-class LocalSession implements WalletSession {
+type TabNews = { type: 'locked' } | { type: 'vault-changed' };
+
+export class LocalSession implements WalletSession {
   private secret: VaultSecret | null = null;
   private vaultKey: VaultKey | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private lockMin = 15;
+  /** wall-clock end of the session: a timer sleeps when the computer does */
+  private expiresAt = 0;
+  /** moves on every lock and unlock, so a slow write cannot revive a session */
+  private generation = 0;
+  private readonly tabs: BroadcastChannel | null;
   onAutoLock?: () => void;
+  onChanged?: (status: SessionStatus) => void;
+  onLockedElsewhere?: () => void;
 
-  private arm(minutes: number): void {
-    this.lockMin = minutes;
-    if (this.timer) clearTimeout(this.timer);
-    if (minutes > 0) {
-      this.timer = setTimeout(() => {
-        this.secret = null;
-        this.vaultKey = null;
-        this.onAutoLock?.();
-      }, minutes * 60_000);
+  constructor() {
+    this.tabs = openTabChannel();
+    if (this.tabs) {
+      this.tabs.onmessage = (e: MessageEvent<TabNews>) => { void this.hear(e.data); };
+      // node only: an open channel would keep a test run alive
+      (this.tabs as unknown as { unref?: () => void }).unref?.();
     }
   }
 
+  private tell(news: TabNews): void {
+    try { this.tabs?.postMessage(news); } catch { /* the disk is still right; only the news is lost */ }
+  }
+
+  /** another tab locked the wallet, or changed the vault under this one */
+  private async hear(news: TabNews | undefined): Promise<void> {
+    if (!this.secret) return;
+    if (news?.type === 'locked') {
+      this.drop();
+      this.onLockedElsewhere?.();
+    } else if (news?.type === 'vault-changed') {
+      const generation = this.generation;
+      try {
+        const now = await this.readDisk();
+        if (generation !== this.generation) return;
+        this.secret = now;
+        this.onChanged?.(statusOf(now));
+      } catch { /* the next edit reads the disk itself and says what is wrong */ }
+    }
+  }
+
+  private drop(): void {
+    this.generation += 1;
+    this.secret = null;
+    this.vaultKey = null;
+    this.expiresAt = 0;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private expire(): void {
+    if (!this.secret || Date.now() < this.expiresAt) return;
+    this.drop();
+    this.onAutoLock?.();
+  }
+
+  private arm(minutes: number): void {
+    this.lockMin = minutes;
+    this.expiresAt = Date.now() + minutes * 60_000;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.expire(), minutes * 60_000 + 5);
+    (this.timer as unknown as { unref?: () => void }).unref?.();
+  }
+
+  /** what the vault on disk holds now, read with the key this session keeps */
+  private async readDisk(): Promise<VaultSecret> {
+    if (!this.vaultKey) throw new Error('locked');
+    return normalizeSecret(await openVaultWithKey<VaultSecret>(await sealedVaultOnDisk(), this.vaultKey));
+  }
+
   async status(): Promise<SessionStatus> {
+    this.expire();
     return statusOf(this.secret);
   }
 
-  async unlock(_vault: VaultBlob, password: string, autoLockMin: number): Promise<SessionStatus> {
+  unlock(_vault: VaultBlob, password: string, autoLockMin: number): Promise<SessionStatus> {
     const minutes = checkedAutoLockMinutes(autoLockMin);
-    // the vault on disk, not the page's copy (see sealedVaultOnDisk)
-    const opened = await openVaultKeyed<VaultSecret>(await sealedVaultOnDisk(), password);
-    this.secret = normalizeSecret(opened.secret);
-    this.vaultKey = opened.vaultKey;
-    this.arm(minutes);
-    return this.status();
+    // the vault on disk, not the page's copy (see sealedVaultOnDisk), and with
+    // no edit from another tab landing between the read and the session
+    return withVaultLock(async () => {
+      const opened = await openStoredVault(password);
+      this.generation += 1;
+      this.secret = opened.secret;
+      this.vaultKey = opened.vaultKey;
+      this.arm(minutes);
+      return statusOf(this.secret);
+    });
   }
 
-  async create(init: VaultInit, password: string, autoLockMin: number): Promise<SessionWrite> {
+  create(init: VaultInit, password: string, autoLockMin: number): Promise<SessionWrite> {
     const minutes = checkedAutoLockMinutes(autoLockMin);
-    // a second tab left on the welcome screen must not replace a vault made since
-    if ((await readVault()).blob) throw new Error(VAULT_EXISTS);
-    this.vaultKey = await newVaultKey(password);
-    this.secret = secretFrom(init);
-    this.arm(minutes);
-    return this.write(this.secret);
+    return withVaultLock(async () => {
+      // a second tab left on the welcome screen must not replace a vault made since
+      if ((await readVault()).blob) throw new Error(VAULT_EXISTS);
+      const secret = secretFrom(init);
+      const vaultKey = await newVaultKey(password);
+      const vault = await resealVault(secret, vaultKey);
+      await writeVault(vault);
+      this.generation += 1;
+      this.secret = secret;
+      this.vaultKey = vaultKey;
+      this.arm(minutes);
+      return { status: statusOf(secret), vault };
+    });
   }
 
   async lock(): Promise<void> {
-    this.secret = null;
-    this.vaultKey = null;
-    if (this.timer) clearTimeout(this.timer);
+    this.drop();
+    this.tell({ type: 'locked' });
   }
 
   async setAutoLock(minutes: number): Promise<void> {
     const interval = checkedAutoLockMinutes(minutes);
-    if (!this.secret) throw new Error('locked');
+    void this.open;
     this.arm(interval);
   }
 
-  /** commit a mutated secret: re-seal, re-arm, hand the blob back to persist */
-  private async write(next: VaultSecret): Promise<SessionWrite> {
-    if (!this.vaultKey) throw new Error('locked');
-    this.secret = next;
-    this.arm(this.lockMin);
-    return { status: statusOf(next), vault: await resealVault(next, this.vaultKey) };
+  /**
+   * Every vault edit. The change is applied to the vault ON DISK, inside a lock
+   * that every tab shares, never to this tab's copy: two unlocked tabs each
+   * kept their own, and a rename in the older one erased a key the other had
+   * just imported.
+   */
+  private edit(change: (current: VaultSecret) => VaultSecret): Promise<SessionWrite> {
+    return withVaultLock(async () => {
+      void this.open;
+      const generation = this.generation;
+      let current: VaultSecret;
+      try {
+        current = await this.readDisk();
+      } catch (e) {
+        if (!(e instanceof Error) || e.message !== 'VAULT_CHANGED') throw e;
+        this.drop();
+        this.onLockedElsewhere?.();
+        throw new Error('locked');
+      }
+      const next = change(current);
+      const vault = await resealVault(next, this.vaultKey!);
+      // a lock that arrived meanwhile wins, and nothing has been written yet
+      if (generation !== this.generation) throw new Error('locked');
+      await writeVault(vault);
+      this.tell({ type: 'vault-changed' });
+      if (generation !== this.generation) throw new Error('locked');
+      this.secret = next;
+      this.arm(this.lockMin);
+      return { status: statusOf(next), vault };
+    });
   }
 
   private get open(): VaultSecret {
+    this.expire();
     if (!this.secret) throw new Error('locked');
     return this.secret;
   }
 
-  addAccount(groupId: string): Promise<SessionWrite> {
-    return this.write(addHdAccount(this.open, groupId));
+  addAccount(groupId: string, address?: string): Promise<SessionWrite> {
+    return this.edit((s) => addHdAccount(s, currentGroup(s, groupId, address)));
   }
   addSeed(mnemonic: string, nick?: string): Promise<SessionWrite> {
-    return this.write(addSeedGroup(this.open, mnemonic, nick));
+    return this.edit((s) => addSeedGroup(s, mnemonic, nick));
   }
   importKey(privateKey: string, nick?: string): Promise<SessionWrite> {
-    return this.write(addImportedKey(this.open, privateKey, nick));
+    return this.edit((s) => addImportedKey(s, privateKey, nick));
   }
-  editAccount(index: number, patch: AccountMeta): Promise<SessionWrite> {
-    return this.write(editAccount(this.open, index, patch));
+  editAccount(index: number, patch: AccountMeta, address?: string): Promise<SessionWrite> {
+    return this.edit((s) => editAccount(s, currentIndex(s, index, address), patch));
   }
-  renameGroup(groupId: string, nick: string): Promise<SessionWrite> {
-    return this.write(renameGroup(this.open, groupId, nick));
+  renameGroup(groupId: string, nick: string, address?: string): Promise<SessionWrite> {
+    return this.edit((s) => renameGroup(s, currentGroup(s, groupId, address), nick));
   }
-  forgetGroup(groupId: string): Promise<SessionWrite> {
-    return this.write(removeSeedGroup(this.open, groupId));
+  forgetGroup(groupId: string, address?: string): Promise<SessionWrite> {
+    return this.edit((s) => removeSeedGroup(s, currentGroup(s, groupId, address)));
   }
-  forgetAccount(index: number): Promise<SessionWrite> {
-    return this.write(removeImported(this.open, index));
-  }
-
-  async revealKey(_vault: VaultBlob, password: string, index: number): Promise<`0x${string}`> {
-    return privateKeyAt(normalizeSecret(await openVault<VaultSecret>(await sealedVaultOnDisk(), password)), index);
+  forgetAccount(index: number, address?: string): Promise<SessionWrite> {
+    return this.edit((s) => removeImported(s, currentIndex(s, index, address)));
   }
 
-  async revealPhrase(_vault: VaultBlob, password: string, groupId: string): Promise<string> {
+  async revealKey(_vault: VaultBlob, password: string, index: number, address?: string): Promise<`0x${string}`> {
     const secret = normalizeSecret(await openVault<VaultSecret>(await sealedVaultOnDisk(), password));
-    const m = mnemonicOfGroup(secret, groupId);
+    return privateKeyAt(secret, currentIndex(secret, index, address));
+  }
+
+  async revealPhrase(_vault: VaultBlob, password: string, groupId: string, address?: string): Promise<string> {
+    const secret = normalizeSecret(await openVault<VaultSecret>(await sealedVaultOnDisk(), password));
+    const m = mnemonicOfGroup(secret, currentGroup(secret, groupId, address));
     if (!m) throw new Error('that group has no seed phrase');
     return m;
   }
@@ -353,10 +475,6 @@ class LocalSession implements WalletSession {
     return hash;
   }
 
-  async swapBest(index: number, endpoint: string, amountInEth: string, slippagePct: number): Promise<`0x${string}`> {
-    const route = await bestEthToRadRoute(endpoint, amountInEth, slippagePct);
-    return executeBestRoute(endpoint, this.signer(index), route);
-  }
 
   private stealthKeys(index: number) {
     const seed = seedOf(this.open, index);
@@ -365,8 +483,12 @@ class LocalSession implements WalletSession {
     return deriveStealthKeys(seed.mnemonic);
   }
 
-  async scanStealth(index: number, endpoint: string): Promise<StealthPaymentWire[]> {
-    return wirePayments(await scanStealthPayments(endpoint, this.stealthKeys(index)));
+  async scanStealth(index: number, endpoints: string[], from: string, to: string): Promise<StealthScanWire> {
+    return scanStealthWire(this.stealthKeys(index), endpoints, from, to);
+  }
+
+  async findStealth(index: number, endpoints: string[], hash: `0x${string}`): Promise<StealthPaymentWire[]> {
+    return findStealthWire(this.stealthKeys(index), endpoints, hash);
   }
 
   async sweepStealth(
@@ -380,30 +502,43 @@ class LocalSession implements WalletSession {
   }
 
   confirmStealthAnnouncement(
-    endpoint: string, announceHash: `0x${string}`, plan: StealthSendPlanWire,
+    endpoints: string[], announceHash: `0x${string}`, plan: StealthSendPlanWire,
   ): Promise<void> {
-    return coreConfirmStealthAnnouncement(endpoint, announceHash, planFromWire(plan));
+    return coreConfirmStealthAnnouncement(endpoints, announceHash, planFromWire(plan));
   }
 
   async transferStealthPlan(
-    index: number, endpoint: string, plan: StealthSendPlanWire, announceHash: `0x${string}`,
+    index: number, endpoints: string[], plan: StealthSendPlanWire, announceHash: `0x${string}`,
   ): Promise<`0x${string}`> {
-    return coreTransferStealthPlan(endpoint, this.signer(index), planFromWire(plan), announceHash);
+    return coreTransferStealthPlan(endpoints, this.signer(index), planFromWire(plan), announceHash);
   }
 }
 
 export const STEALTH_REFUSAL =
   'imported keys have no stealth address. use a wallet from a seed phrase.';
 
-export function wirePayments(
-  found: Array<{ stealthAddress: `0x${string}`; ephemeralPubKey: `0x${string}`; blockNumber: bigint; balanceEth: string }>,
-): StealthPaymentWire[] {
-  return found.map((f) => ({
-    stealthAddress: f.stealthAddress,
-    ephemeralPubKey: f.ephemeralPubKey,
-    blockNumber: String(f.blockNumber),
-    balanceEth: f.balanceEth,
-  }));
+function wirePayments(found: StealthPayment[]): StealthPaymentWire[] {
+  return found.map((f) => ({ ...f, blockNumber: String(f.blockNumber) }));
+}
+
+/** both sessions scan through these; only the keys live in different places */
+export async function scanStealthWire(
+  keys: StealthKeys, endpoints: string[], from: string, to: string,
+): Promise<StealthScanWire> {
+  const r = await scanStealthRange(
+    endpoints.map((e) => chainClient(e, 1, 30_000)), keys, { fromBlock: BigInt(from), toBlock: BigInt(to) },
+  );
+  return {
+    payments: wirePayments(r.payments),
+    read: r.read.map((x) => [String(x.fromBlock), String(x.toBlock)]),
+    failed: r.failed.map((x) => ({ from: String(x.fromBlock), to: String(x.toBlock), error: x.error })),
+  };
+}
+
+export async function findStealthWire(
+  keys: StealthKeys, endpoints: string[], hash: `0x${string}`,
+): Promise<StealthPaymentWire[]> {
+  return wirePayments(await withFailover(endpoints, (e) => findStealthPayments(chainClient(e, 1, 30_000), keys, hash)));
 }
 
 function txToWire(tx: DappTxRequest): DappTxWire {
@@ -449,7 +584,7 @@ export function planToWire(plan: StealthSendPlan): StealthSendPlanWire {
   };
 }
 
-function planFromWire(plan: StealthSendPlanWire): StealthSendPlan {
+export function planFromWire(plan: StealthSendPlanWire): StealthSendPlan {
   return {
     chainId: 1,
     from: plan.from,
@@ -486,7 +621,7 @@ export async function listPendingStealthSends(): Promise<StoredStealthSend[]> {
 export async function savePendingStealthSend(entry: StoredStealthSend): Promise<void> {
   const list = (await listPendingStealthSends()).filter((x) => x.id !== entry.id);
   list.unshift(entry);
-  await kv.set(PENDING_STEALTH_KEY, JSON.stringify(list.slice(0, 20)));
+  await kv.set(PENDING_STEALTH_KEY, JSON.stringify(list.slice(0, 100)));
 }
 
 export async function removePendingStealthSend(id: string): Promise<void> {
@@ -523,6 +658,16 @@ function sessionCall<T>(msg: Record<string, unknown>): Promise<T> {
 }
 
 class RemoteSession implements WalletSession {
+  onChanged?: (status: SessionStatus) => void;
+  onLockedElsewhere?: () => void;
+
+  constructor() {
+    onWalletSession((news) => {
+      if (news === 'locked') { this.onLockedElsewhere?.(); return; }
+      void this.status().then((st) => { if (!st.locked) this.onChanged?.(st); }).catch(() => {});
+    });
+  }
+
   status(): Promise<SessionStatus> {
     return sessionCall({ t: 'sess.status' });
   }
@@ -538,8 +683,8 @@ class RemoteSession implements WalletSession {
   setAutoLock(minutes: number): Promise<void> {
     return sessionCall({ t: 'sess.setAutoLock', minutes });
   }
-  addAccount(groupId: string): Promise<SessionWrite> {
-    return sessionCall({ t: 'sess.addAccount', groupId });
+  addAccount(groupId: string, address?: string): Promise<SessionWrite> {
+    return sessionCall({ t: 'sess.addAccount', groupId, address });
   }
   addSeed(mnemonic: string, nick?: string): Promise<SessionWrite> {
     return sessionCall({ t: 'sess.addSeed', mnemonic, nick });
@@ -547,24 +692,24 @@ class RemoteSession implements WalletSession {
   importKey(privateKey: string, nick?: string): Promise<SessionWrite> {
     return sessionCall({ t: 'sess.importKey', privateKey, nick });
   }
-  editAccount(index: number, patch: AccountMeta): Promise<SessionWrite> {
-    return sessionCall({ t: 'sess.editAccount', index, patch });
+  editAccount(index: number, patch: AccountMeta, address?: string): Promise<SessionWrite> {
+    return sessionCall({ t: 'sess.editAccount', index, patch, address });
   }
-  renameGroup(groupId: string, nick: string): Promise<SessionWrite> {
-    return sessionCall({ t: 'sess.renameGroup', groupId, nick });
+  renameGroup(groupId: string, nick: string, address?: string): Promise<SessionWrite> {
+    return sessionCall({ t: 'sess.renameGroup', groupId, nick, address });
   }
-  forgetGroup(groupId: string): Promise<SessionWrite> {
-    return sessionCall({ t: 'sess.forgetGroup', groupId });
+  forgetGroup(groupId: string, address?: string): Promise<SessionWrite> {
+    return sessionCall({ t: 'sess.forgetGroup', groupId, address });
   }
-  forgetAccount(index: number): Promise<SessionWrite> {
-    return sessionCall({ t: 'sess.forgetAccount', index });
+  forgetAccount(index: number, address?: string): Promise<SessionWrite> {
+    return sessionCall({ t: 'sess.forgetAccount', index, address });
   }
-  revealKey(vault: VaultBlob, password: string, index: number): Promise<`0x${string}`> {
-    return sessionCall<{ secret: `0x${string}` }>({ t: 'sess.revealKey', vault, password, index })
+  revealKey(vault: VaultBlob, password: string, index: number, address?: string): Promise<`0x${string}`> {
+    return sessionCall<{ secret: `0x${string}` }>({ t: 'sess.revealKey', vault, password, index, address })
       .then((r) => r.secret);
   }
-  revealPhrase(vault: VaultBlob, password: string, groupId: string): Promise<string> {
-    return sessionCall<{ secret: string }>({ t: 'sess.revealPhrase', vault, password, groupId })
+  revealPhrase(vault: VaultBlob, password: string, groupId: string, address?: string): Promise<string> {
+    return sessionCall<{ secret: string }>({ t: 'sess.revealPhrase', vault, password, groupId, address })
       .then((r) => r.secret);
   }
   signMessage(index: number, message: string): Promise<`0x${string}`> {
@@ -594,25 +739,11 @@ class RemoteSession implements WalletSession {
       trackOnSuccess: options?.trackOnSuccess,
     }).then((r) => r.hash);
   }
-  swapBest(
-    index: number,
-    endpoint: string,
-    amountInEth: string,
-    slippagePct: number,
-    options?: SendTxOptions,
-  ): Promise<`0x${string}`> {
-    return sessionCall<{ hash: `0x${string}` }>({
-      t: 'sess.swapBest',
-      index,
-      endpoint,
-      amountInEth,
-      slippagePct,
-      trackOnSuccess: options?.trackOnSuccess,
-    })
-      .then((r) => r.hash);
+  scanStealth(index: number, endpoints: string[], from: string, to: string): Promise<StealthScanWire> {
+    return sessionCall({ t: 'sess.scanStealth', index, endpoints, from, to });
   }
-  scanStealth(index: number, endpoint: string): Promise<StealthPaymentWire[]> {
-    return sessionCall<{ payments: StealthPaymentWire[] }>({ t: 'sess.scanStealth', index, endpoint })
+  findStealth(index: number, endpoints: string[], hash: `0x${string}`): Promise<StealthPaymentWire[]> {
+    return sessionCall<{ payments: StealthPaymentWire[] }>({ t: 'sess.findStealth', index, endpoints, hash })
       .then((r) => r.payments);
   }
   sweepStealth(
@@ -632,17 +763,17 @@ class RemoteSession implements WalletSession {
     return this.sendTx(index, endpoint, 1, txFromWire(plan.announce));
   }
   confirmStealthAnnouncement(
-    endpoint: string, announceHash: `0x${string}`, plan: StealthSendPlanWire,
+    endpoints: string[], announceHash: `0x${string}`, plan: StealthSendPlanWire,
   ): Promise<void> {
-    return coreConfirmStealthAnnouncement(endpoint, announceHash, planFromWire(plan));
+    return coreConfirmStealthAnnouncement(endpoints, announceHash, planFromWire(plan));
   }
   async transferStealthPlan(
-    index: number, endpoint: string, plan: StealthSendPlanWire, announceHash: `0x${string}`,
+    index: number, endpoints: string[], plan: StealthSendPlanWire, announceHash: `0x${string}`,
   ): Promise<`0x${string}`> {
     const from = await this.accountAddress(index);
     validateWirePlanSender(plan, from);
-    await coreConfirmStealthAnnouncement(endpoint, announceHash, planFromWire(plan));
-    return this.sendTx(index, endpoint, 1, txFromWire(plan.transfer));
+    await coreConfirmStealthAnnouncement(endpoints, announceHash, planFromWire(plan));
+    return this.sendTx(index, endpoints[0], 1, txFromWire(plan.transfer));
   }
 }
 

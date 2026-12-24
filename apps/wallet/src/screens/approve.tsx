@@ -27,6 +27,8 @@ import {
   dropSiteGas,
   chainClient,
   swapOutputTokens,
+  signInDomain,
+  isSignInFor,
   type DappTxRequest,
   type TxPreview,
   CHAINS,
@@ -156,6 +158,20 @@ export function Approve() {
   const [rewriteAmt, setRewriteAmt] = useState('100');
   const [signUnlimited, setSignUnlimited] = useState(false);
   const [working, setWorking] = useState(false);
+  // A window that opens under a click or a key press the user aimed at the
+  // page must not take it as an answer. REFUSE works at once; SIGN waits.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => {
+      setSettled(false);
+      clearTimeout(timer);
+      timer = setTimeout(() => setSettled(true), 700);
+    };
+    wait();
+    window.addEventListener('focus', wait);
+    return () => { clearTimeout(timer); window.removeEventListener('focus', wait); };
+  }, []);
   useEffect(() => {
     if (!approveId || !ext?.runtime?.sendMessage) return;
     ext.runtime.sendMessage({ type: 'get-approval', id: approveId }, (r: ApprovalRequest | null) =>
@@ -276,7 +292,7 @@ export function Approve() {
     ext.runtime.sendMessage(
       {
         type: 'resolve-approval', id: req!.id, refuse,
-        reason: 'user refused. rad.', override,
+        reason: 'user refused. rad.', override, gasSeen: prev?.gasLimit,
         autoTrack: !refuse && moves?.ok ? swapOutputTokens(moves.moves) : [],
       },
       () => window.close(),
@@ -291,6 +307,8 @@ export function Approve() {
   // call shapes decodeApprove does not know, and permit-style signatures.
   const scan = scanGrants(isTx ? tx.to : undefined, tx.data);
   const typedReading = isTyped ? readTypedData(typed) : null;
+  const signInFor = isMsg ? signInDomain(hexToUtf8(rawMsg)) : null;
+  const wrongSite = signInFor !== null && !isSignInFor(signInFor, req.origin);
   const hasCalldata = isTx && Boolean(tx.data && tx.data !== '0x');
   // What the CALLDATA says, plus what the SIMULATION says happened: approval
   // events for this wallet are the ground truth for wrappers and encodings the
@@ -361,6 +379,15 @@ export function Approve() {
           <br />
           <span style={{ fontSize: 10, fontWeight: 'normal' }}>
             RADWALLET signs only for your own wallets connected to this site.
+          </span>
+        </div>
+      )}
+      {wrongSite && (
+        <div class="obey badver" style={{ fontSize: 13 }}>
+          THIS SIGNS YOU IN TO <span style={ADDR}>{signInFor}</span>. THE SITE ASKING IS <span style={ADDR}>{req.origin}</span>.
+          <br />
+          <span style={{ fontSize: 10, fontWeight: 'normal' }}>
+            whoever holds this signature can log in there as you. REFUSE unless you know why they differ.
           </span>
         </div>
       )}
@@ -614,7 +641,7 @@ export function Approve() {
           class="btn"
           style={{ flex: 1 }}
           disabled={
-            working
+            working || !settled
             || (isConnect && !acct)
             || (needsSigner && (!signer || missingSigner || unknownSigner))
             || (isTx && (!prev || !prev.ok))

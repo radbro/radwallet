@@ -757,7 +757,7 @@ test('transfers: malformed or zero-value sends are refused before signing', () =
 import {
   deriveStealthKeys, parseMetaAddress, generateStealthAddress, checkAnnouncement,
   announceCalldata, ANNOUNCER, broadcastStealthPlan, newStealthSendPlan,
-  scanStealthPaymentRange, verifyStealthAnnouncement, confirmStealthAnnouncementWithClient,
+  scanStealthRange, findStealthPayments, agreeAcrossNodes, preflightStealthSend, verifyStealthAnnouncement, confirmStealthAnnouncementWithClient,
   ANNOUNCEMENT_EVENT, ANNOUNCER_DEPLOY_BLOCK,
 } from '../src/stealth.js';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -1012,57 +1012,103 @@ test('stealth: only a post-finality receipt in the canonical block releases the 
   assert.equal(receiptReads, 1, 'receipt must be re-read after finality advances');
 });
 
-test('stealth: full-range scan finds announcements older than the old lookback window', async () => {
+const paidLog = (p: ReturnType<typeof generateStealthAddress>, blockNumber: bigint) => ({
+  blockNumber,
+  args: {
+    stealthAddress: p.stealthAddress,
+    ephemeralPubKey: p.ephemeralPubKey,
+    metadata: `0x${p.viewTag.toString(16).padStart(2, '0')}` as const,
+  },
+});
+type Range = { fromBlock: bigint; toBlock: bigint };
+
+test('stealth: a node that caps ranges is asked in pieces, and the next node fills its gaps', async () => {
   const keys = deriveStealthKeys(TEST_MNEMONIC);
   const p = generateStealthAddress(keys.metaAddress);
-  const metadata = `0x${p.viewTag.toString(16).padStart(2, '0')}` as const;
-  const oldBlock = 12_345n;
-  const fake = {
-    getBlockNumber: async () => 100_000n,
-    getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => (
-      fromBlock <= oldBlock && oldBlock <= toBlock
-        ? [{ blockNumber: oldBlock, args: { stealthAddress: p.stealthAddress, ephemeralPubKey: p.ephemeralPubKey, metadata } }]
-        : []
-    ),
-    getBalance: async () => 987n,
-  };
-
-  const result = await scanStealthPaymentRange(fake as never, keys, { fromBlock: 0n, chunkBlocks: 10_000n });
-  assert.equal(result.complete, true);
-  assert.equal(result.fromBlock, 0n);
-  assert.equal(result.payments.length, 1);
-  assert.equal(result.payments[0].stealthAddress, p.stealthAddress);
-  assert.equal(result.payments[0].balanceWei, 987n);
+  const narrow = { getBlockNumber: async () => 1n << 60n, getLogs: async ({ fromBlock, toBlock }: Range) => {
+    if (toBlock - fromBlock + 1n > 2_000n) throw new Error('block range greater than 2000 max');
+    if (fromBlock >= 6_000n) throw new Error('pruned history unavailable');
+    return fromBlock <= 1_234n && 1_234n <= toBlock ? [paidLog(p, 1_234n)] : [];
+  } };
+  const other = { getBlockNumber: async () => 1n << 60n, getLogs: async ({ fromBlock }: Range) => {
+    if (fromBlock !== 6_000n) throw new Error('archive requests require a token');
+    return [];
+  } };
+  const r = await scanStealthRange([narrow, other] as never, keys, { fromBlock: 0n, toBlock: 9_999n });
+  assert.equal(r.payments.length, 1);
+  assert.equal(r.payments[0].stealthAddress, p.stealthAddress);
+  assert.deepEqual(r.failed.map((f) => [f.fromBlock, f.toBlock]), [[8_000n, 9_999n]]);
+  assert.equal(r.read.length, 4);
 });
 
-test('stealth: default scan starts at the measured announcer deployment floor', async () => {
+test('stealth: a rate-limited node is left alone for the rest of the stretch', async () => {
+  let asked = 0;
+  const busy = { getBlockNumber: async () => 1n << 60n, getLogs: async () => { asked++; throw new Error('over rate limit'); } };
+  const r = await scanStealthRange([busy] as never, deriveStealthKeys(TEST_MNEMONIC), { fromBlock: 0n, toBlock: 9_999n });
+  assert.equal(asked, 1);
+  assert.equal(r.failed.length, 5);
+  assert.match(r.failed[0].error, /rate limit/);
+});
+
+test('stealth: one receipt finds the payment, and a malformed announcement hides nothing', async () => {
+  const plan = preparedStealthPlan(deriveStealthKeys(TEST_MNEMONIC).metaAddress, 123n);
+  const hash = `0x${'ab'.repeat(32)}` as const;
+  const { receipt } = announcementProof(plan, hash);
+  const found = await findStealthPayments({ getTransactionReceipt: async () => receipt } as never,
+    deriveStealthKeys(TEST_MNEMONIC), hash);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].stealthAddress, plan.stealthAddress);
   const keys = deriveStealthKeys(TEST_MNEMONIC);
-  let firstFrom: bigint | null = null;
-  const fake = {
-    getBlockNumber: async () => ANNOUNCER_DEPLOY_BLOCK + 2n,
-    getLogs: async ({ fromBlock }: { fromBlock: bigint; toBlock: bigint }) => {
-      firstFrom ??= fromBlock;
-      return [];
-    },
-    getBalance: async () => 0n,
+  const p = generateStealthAddress(keys.metaAddress);
+  const bad = paidLog(p, 5n);
+  bad.args.ephemeralPubKey = `0x02${'ff'.repeat(32)}`;
+  const r = await scanStealthRange([{ getBlockNumber: async () => 1n << 60n, getLogs: async () => [bad, paidLog(p, 6n)] }] as never, keys, { fromBlock: 0n, toBlock: 9n });
+  assert.equal(r.payments.length, 1);
+});
+
+test('stealth: one node\'s word does not release the ETH when there is another to ask', async () => {
+  const pool = ['https://liar.test/a', 'https://honest.test/', 'https://slow.test/'];
+  const ask = (ok: string[]) => async (e: string) => {
+    if (!ok.some((h) => e.includes(h))) throw new Error('receipt not found');
   };
-  const result = await scanStealthPaymentRange(fake as never, keys);
-  assert.equal(result.fromBlock, ANNOUNCER_DEPLOY_BLOCK);
-  assert.equal(firstFrom, ANNOUNCER_DEPLOY_BLOCK);
+  await assert.rejects(agreeAcrossNodes(pool, ask(['liar'])), /two nodes must agree/);
+  await assert.rejects(agreeAcrossNodes([pool[0], 'https://liar.test/b'], ask([])), /receipt not found/);
+  await agreeAcrossNodes(pool, ask(['honest', 'slow']));
+  await agreeAcrossNodes([pool[0]], ask(['liar']));
+  // two URLs of one host are one witness
+  let asked = 0;
+  await agreeAcrossNodes([pool[0], 'https://liar.test/b'], async () => { asked++; });
+  assert.equal(asked, 1);
+});
+
+test('stealth: the preflight clamps the tip a node asks for', async (t) => {
+  const answers: Record<string, unknown> = {
+    eth_call: '0x', eth_estimateGas: '0x5208', eth_getBalance: '0x56bc75e2d63100000', eth_getTransactionCount: '0x1',
+    eth_maxPriorityFeePerGas: '0xde0b6b3a7640000', eth_chainId: '0x1',
+    eth_getBlockByNumber: { number: '0x10', baseFeePerGas: '0x3b9aca00', transactions: [], timestamp: '0x1' },
+  };
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: { body: string }) => {
+    const req = JSON.parse(init.body);
+    const one = (r: { id: number; method: string }) => ({ jsonrpc: '2.0', id: r.id, result: answers[r.method] });
+    return new Response(JSON.stringify(Array.isArray(req) ? req.map(one) : one(req)), { headers: { 'content-type': 'application/json' } });
+  });
+  const plan = await preflightStealthSend('https://node.test', '0x1111111111111111111111111111111111111111',
+    deriveStealthKeys(TEST_MNEMONIC).metaAddress, 10n ** 18n);
+  assert.equal(BigInt(plan.transfer.maxPriorityFeePerGas!), 10_000_000_000n);
+  assert.equal(BigInt(plan.transfer.maxFeePerGas!), 11_200_000_000n);
+  assert.equal(plan.announce.maxFeePerGas, plan.transfer.maxFeePerGas);
 });
 
 test('send sheet: stealth preview signs through the stealth broadcaster', () => {
-  const source = readFileSync(new URL('../../../apps/wallet/src/screens/send.tsx', import.meta.url), 'utf8');
+  const read = (f: string) => readFileSync(new URL(`../../../apps/wallet/src/${f}`, import.meta.url), 'utf8');
+  const source = read('screens/send.tsx');
   assert.match(source, /onClick=\{\(\) => void \(isStealth \? fireStealth\(\) : fireIt\(\)\)\}/);
   assert.doesNotMatch(source, /prev\?\.ok[\s\S]{0,240}onClick=\{\(\) => void fireIt\(\)\}/);
-  const confirmAt = source.indexOf('session.confirmStealthAnnouncement');
-  const transferAt = source.indexOf('session.transferStealthPlan');
-  assert.ok(confirmAt >= 0 && confirmAt < transferAt, 'confirmation must precede the transfer call');
-  const activity = readFileSync(new URL('../../../apps/wallet/src/screens/activity.tsx', import.meta.url), 'utf8');
-  assert.ok(
-    activity.indexOf('session.confirmStealthAnnouncement') < activity.indexOf('session.transferStealthPlan'),
-    'recovery must confirm the announcement before retrying the transfer',
-  );
+  // both screens go through the one sequence that keeps the recovery record
+  for (const f of ['screens/send.tsx', 'screens/activity.tsx']) {
+    assert.match(read(f), /runStealthSend\(/);
+    assert.doesNotMatch(read(f), /session\.transferStealthPlan/);
+  }
 });
 
 test('tokens: dust never renders as a flat zero', async () => {
@@ -1445,11 +1491,11 @@ test('router: the ETH/$RAD house route fails over and keeps the winning endpoint
 test('media: tokenURI is a document, not a picture', async () => {
   const { imageFromMetadata, toLoadableUrl } = await import('../src/media.js');
   // pointing an <img> at the tokenURI renders nothing — the image is INSIDE
-  const radbro = { name: 'Radbro #874', image: 'https://host/da11.png' };
-  assert.equal(imageFromMetadata(radbro), 'https://host/da11.png');
+  const radbro = { name: 'Radbro #874', image: 'https://host.example/da11.png' };
+  assert.equal(imageFromMetadata(radbro), 'https://host.example/da11.png');
   // the wild has other spellings
   assert.equal(imageFromMetadata({ image_url: 'ipfs://cid/x.png' }), 'https://ipfs.io/ipfs/cid/x.png');
-  assert.equal(imageFromMetadata({ imageUrl: 'https://h/y.png' }), 'https://h/y.png');
+  assert.equal(imageFromMetadata({ imageUrl: 'https://h.example/y.png' }), 'https://h.example/y.png');
   // and plenty of junk
   assert.equal(imageFromMetadata({}), null);
   assert.equal(imageFromMetadata(null), null);
@@ -1458,10 +1504,13 @@ test('media: tokenURI is a document, not a picture', async () => {
 
   assert.equal(toLoadableUrl('ipfs://bafy1/pic.png'), 'https://ipfs.io/ipfs/bafy1/pic.png');
   assert.equal(toLoadableUrl('ipfs://ipfs/bafy1/pic.png'), 'https://ipfs.io/ipfs/bafy1/pic.png');
-  assert.equal(toLoadableUrl('https://h/a.png'), 'https://h/a.png');
+  assert.equal(toLoadableUrl('https://h.example/a.png'), 'https://h.example/a.png');
   assert.equal(toLoadableUrl('data:image/svg+xml;base64,AAA'), 'data:image/svg+xml;base64,AAA');
   // schemes a browser cannot load are refused, not guessed at
   assert.equal(toLoadableUrl('ar://tx'), null);
+  // the deployer picks this text: it must not aim a request at the user's network
+  for (const bad of ['http://h/a.png', 'https://localhost/a', 'https://127.0.0.1/a', 'https://192.168.1.1/a',
+    'https://[::1]/a', 'https://user:pw@h/a']) assert.equal(toLoadableUrl(bad), null, bad);
   assert.equal(toLoadableUrl(''), null);
   // the gateway is swappable, because ipfs.io is someone else's server
   assert.equal(toLoadableUrl('ipfs://cid/x', 'https://my.gw/'), 'https://my.gw/cid/x');
@@ -1515,7 +1564,14 @@ test('price: WETH is the unit, unknown chains have no on-chain price', async () 
 // ---- swapping any pair ----
 test('swapany: builds the right shape for each direction', async () => {
   const { buildSwapTx, buildApproveTx, canSwapOn, routerFor } = await import('../src/swapany.js');
-  const { parseUnits } = await import('viem');
+  const { parseUnits, decodeFunctionData, parseAbi } = await import('viem');
+  const DEADLINE = 1_001_200n;
+  /** what the router runs, after checking that the deadline went in */
+  const inner = (data?: `0x${string}`): readonly `0x${string}`[] => {
+    const { args } = decodeFunctionData({ abi: parseAbi(['function multicall(uint256 deadline, bytes[] data)']), data: data! });
+    assert.equal(args[0], DEADLINE, 'every v3 swap carries a deadline');
+    return args[1];
+  };
   const ME = '0x2Bc7ac8C41F86f4c27F06F090eC2F42e9aA4f29B' as `0x${string}`;
   const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' as `0x${string}`;
   const WBTC = '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599' as `0x${string}`;
@@ -1526,19 +1582,19 @@ test('swapany: builds the right shape for each direction', async () => {
   const q = { amountOut: 1000n, feeTier: 500, minOut: 990n, hops: [WETH, USDC], fees: [500] };
 
   // native in: the ETH rides along as value
-  const a = buildSwapTx(1, ME, native, usdc, parseUnits('0.1', 18), q);
+  const a = buildSwapTx(1, ME, native, usdc, parseUnits('0.1', 18), q, DEADLINE);
   assert.equal(a.to, routerFor(1));
   assert.equal(BigInt(a.value!), parseUnits('0.1', 18));
-  assert.equal(a.data?.slice(0, 10), '0x04e45aaf', 'exactInputSingle');
+  assert.equal(inner(a.data)[0].slice(0, 10), '0x04e45aaf', 'exactInputSingle');
 
   // erc20 -> erc20: no value at all
-  const b = buildSwapTx(1, ME, usdc, wbtc, parseUnits('100', 6), q);
+  const b = buildSwapTx(1, ME, usdc, wbtc, parseUnits('100', 6), q, DEADLINE);
   assert.equal(b.value, undefined, 'an ERC-20 input must not send ETH');
-  assert.equal(b.data?.slice(0, 10), '0x04e45aaf');
+  assert.equal(inner(b.data)[0].slice(0, 10), '0x04e45aaf');
 
   // native out has to unwrap, or you silently end up holding WETH
-  const c = buildSwapTx(1, ME, usdc, native, parseUnits('100', 6), q);
-  assert.equal(c.data?.slice(0, 10), '0xac9650d8', 'multicall(swap, unwrapWETH9)');
+  const c = buildSwapTx(1, ME, usdc, native, parseUnits('100', 6), q, DEADLINE);
+  assert.deepEqual(inner(c.data).map((d) => d.slice(0, 10)), ['0x04e45aaf', '0x49404b7c'], 'swap, then unwrapWETH9');
 
   // approval is for the exact amount, never unlimited
   const ap = buildApproveTx(1, USDC, parseUnits('250', 6));
@@ -1564,16 +1620,16 @@ test('swapany: builds the right shape for each direction', async () => {
     amountOut: 1000n, feeTier: 3000, minOut: 990n,
     hops: [USDC, WETH, WBTC], fees: [500, 3000],
   };
-  const m = buildSwapTx(1, ME, usdc, wbtc, parseUnits('100', 6), q2);
-  assert.equal(m.data?.slice(0, 10), '0xb858183f', 'exactInput, not exactInputSingle');
+  const m = buildSwapTx(1, ME, usdc, wbtc, parseUnits('100', 6), q2, DEADLINE);
+  assert.equal(inner(m.data)[0].slice(0, 10), '0xb858183f', 'exactInput, not exactInputSingle');
   // the packed path has to appear verbatim in the calldata: 20+3+20+3+20 bytes
   const packed = (USDC + '0001f4' + WETH.slice(2) + '000bb8' + WBTC.slice(2)).toLowerCase();
   assert.ok(m.data!.toLowerCase().includes(packed.slice(2)), 'token,fee,token,fee,token');
   // and a two-hop route out to native still unwraps
   const mn = buildSwapTx(1, ME, usdc, native, parseUnits('100', 6), {
     ...q2, hops: [USDC, WETH, WETH], fees: [500, 3000],
-  });
-  assert.equal(mn.data?.slice(0, 10), '0xac9650d8', 'multicall(exactInput, unwrapWETH9)');
+  }, DEADLINE);
+  assert.deepEqual(inner(mn.data).map((d) => d.slice(0, 10)), ['0xb858183f', '0x49404b7c'], 'exactInput, then unwrapWETH9');
 });
 
 test('swapany: the route search covers direct and two-hop, and stays one call', async () => {
@@ -1880,7 +1936,7 @@ test('swapv4: pools are discovered, not guessed, and a v4 quote is never signed 
   };
   assert.throws(
     () => buildSwapTx(4663, ME, { address: URU, symbol: 'URU', decimals: 18 },
-      { address: null, symbol: 'ETH', decimals: 18 }, parseUnits('1', 18), v4quote),
+      { address: null, symbol: 'ETH', decimals: 18 }, parseUnits('1', 18), v4quote, 1n),
     /v4/,
     'a v4 quote must never be built as a v3 transaction',
   );
@@ -2028,12 +2084,29 @@ test('swapany: a v4 plan takes its deadline from the CHAIN, not this machine', a
   const deadline = BigInt('0x' + data.slice(10 + 128, 10 + 192));
   assert.equal(deadline, chainNow + 1200n, 'twenty minutes from CHAIN time');
 
-  // and the unwrap must be able to size itself to what actually arrived:
-  // minOut is only the floor, so unwrapping that strands the difference
-  assert.ok(plan.unwrap, 'a wrapped route back to ETH unwraps');
-  assert.equal(typeof plan.unwrapAll, 'function', 'and can re-size to the real balance');
-  const floor = BigInt('0x' + plan.unwrap!.tx.data!.slice(10));
-  assert.equal(floor, quote.minOut, 'the fallback unwrap is the guaranteed floor');
+  // the unwrap is sized by the caller, from what the receipt says arrived
+  assert.equal(plan.unwrap?.weth, WETH);
+  const unwrap = plan.unwrap!.build(995n);
+  assert.equal(unwrap.to, WETH);
+  assert.equal(BigInt('0x' + unwrap.data!.slice(10)), 995n);
+});
+
+test('swapany: the unwrap covers what the swap paid, not WETH already held', async () => {
+  const { netReceived } = await import('../src/swapany.js');
+  const { pad } = await import('viem');
+  const WETH = '0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73' as `0x${string}`;
+  const ME = '0x2Bc7ac8C41F86f4c27F06F090eC2F42e9aA4f29B' as `0x${string}`;
+  const POOL = '0x00000000000000000000000000000000000000aa' as `0x${string}`;
+  const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const log = (address: string, from: `0x${string}`, to: `0x${string}`, n: bigint) => ({
+    address, topics: [TRANSFER, pad(from), pad(to)], data: `0x${n.toString(16).padStart(64, '0')}`,
+  });
+  assert.equal(netReceived([
+    log(WETH, POOL, ME, 1000n), log(WETH, ME, POOL, 40n),
+    log(POOL, POOL, ME, 7n), log(WETH, POOL, POOL, 9n),
+    { address: WETH, topics: ['0x01'], data: '0x' },
+  ], WETH, ME), 960n);
+  assert.equal(netReceived([], WETH, ME), 0n);
 });
 
 test('price: one lookup for a whole chain, and zero balances cost nothing', async () => {
@@ -2824,4 +2897,66 @@ test('swap tracking: persisted targets merge by chain address without duplicatin
       symbol: 'TWO', name: 'Second Token', decimals: 6,
     },
   ]);
+});
+
+test('artwork: no cookies or referrer, no private redirect, and only the gateway under Tor', async () => {
+  const { resolveArt } = await import('../src/media.js');
+  const real = globalThis.fetch;
+  const seen: { url: string; init?: RequestInit }[] = [];
+  let finalUrl = 'https://meta.example/1';
+  let image = 'https://img.example/1.png';
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    seen.push({ url, init });
+    return { ok: true, url: finalUrl, text: async () => JSON.stringify({ image }) };
+  }) as unknown as typeof fetch;
+  try {
+    assert.equal(await resolveArt('https://meta.example/1', { allowed: true }), image);
+    assert.equal(seen[0].init?.credentials, 'omit');
+    assert.equal(seen[0].init?.referrerPolicy, 'no-referrer');
+    finalUrl = 'http://192.168.1.1/admin';
+    assert.equal(await resolveArt('https://meta.example/1', { allowed: true }), null, 'redirected inside');
+    seen.length = 0;
+    assert.equal(await resolveArt('https://meta.example/1', { allowed: true, gatewayOnly: true }), null);
+    assert.equal(seen.length, 0, 'a host outside the Tor rule is not asked');
+    finalUrl = 'https://ipfs.io/ipfs/cid';
+    assert.equal(await resolveArt('ipfs://cid', { allowed: true, gatewayOnly: true }), null, 'nor is its image');
+    image = 'ipfs://pic';
+    assert.equal(await resolveArt('ipfs://cid', { allowed: true, gatewayOnly: true }), 'https://ipfs.io/ipfs/pic');
+  } finally { globalThis.fetch = real; }
+});
+
+test('allowance: calldata with its tail cut off is read as the EVM reads it', async () => {
+  const { decodeApprove, scanGrants } = await import('../src/allowance.js');
+  const token = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' as `0x${string}`;
+  const spender = '00000000000000000000000000000000000000aa';
+  // amount word of 1 byte: the EVM sees 0xff followed by 31 zero bytes
+  const cut = `0x095ea7b3${spender.padStart(64, '0')}ff` as `0x${string}`;
+  assert.equal(decodeApprove(token, cut)?.amount, 0xffn << 248n);
+  const all = `0xa22cb465${spender.padStart(64, '0')}${'0'.repeat(62)}` as `0x${string}`;
+  assert.equal(scanGrants(token, all).grants.length, 0, 'a missing true is false');
+  assert.equal(scanGrants(token, `0x39509351${spender.padStart(64, '0')}ff`).grants[0]?.kind, 'increaseAllowance');
+});
+
+test('sign-in messages: the site named in the text is compared with the site asking', async () => {
+  const { signInDomain, isSignInFor } = await import('../src/links.js');
+  const text = (d: string) => `${d} wants you to sign in with your Ethereum account:\n0xabc`;
+  assert.equal(signInDomain(text('Bank.example')), 'bank.example');
+  assert.equal(signInDomain(text('https://bank.example:8443')), 'bank.example:8443');
+  assert.equal(signInDomain('hello'), null);
+  assert.equal(isSignInFor('bank.example', 'https://bank.example'), true);
+  assert.equal(isSignInFor('localhost', 'http://localhost:3000'), true);
+  assert.equal(isSignInFor('bank.example:8443', 'https://bank.example'), false);
+  assert.equal(isSignInFor('bank.example', 'https://evil.example'), false);
+  assert.equal(isSignInFor('bank.example', 'https://bank.example.evil.example'), false);
+});
+
+test('stealth: a node that is behind the range does not count as having read it', async () => {
+  const { scanStealthRange, deriveStealthKeys } = await import('../src/stealth.js');
+  const keys = deriveStealthKeys('test test test test test test test test test test test junk');
+  const range = { fromBlock: 100n, toBlock: 200n };
+  const at = (head: bigint) => ({ getLogs: async () => [], getBlockNumber: async () => head });
+  const late = await scanStealthRange([at(199n)] as never, keys, range);
+  assert.deepEqual([late.read.length, late.failed.length], [0, 1]);
+  assert.match(late.failed[0].error, /behind/);
+  assert.equal((await scanStealthRange([at(199n), at(200n)] as never, keys, range)).read.length, 1);
 });

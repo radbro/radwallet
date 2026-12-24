@@ -14,12 +14,12 @@ import {
   openNft, prefs, persistPrefs, CHAINS, openSend, nfts, account, endpointForChain, say, sayError,
 } from '../state.js';
 import {
-  resolveArt, explorerTokenUrl, explorerNftUrl,
+  resolveArt, safeExternalUrl, explorerTokenUrl, explorerNftUrl,
   readCollectionTokenIdPage, verifyCollectionTokenId,
   type NftHolding,
 } from '@radwallet/core';
 import { ChainIcon, useModalDialog } from '../bits.js';
-import { safeExternalUrl } from '../links.js';
+import { torOn } from '../tor.js';
 
 /**
  * tokenURI points at a metadata DOCUMENT, not a picture — the image is a field
@@ -33,13 +33,13 @@ function useArt(uris: string[], on: boolean): Record<string, string> {
     let live = true;
     void (async () => {
       for (const uri of uris) {
-        const src = await resolveArt(uri, { allowed: true });
+        const src = await resolveArt(uri, { allowed: true, gatewayOnly: torOn.value });
         if (!live) return;
         if (src) setArt((prev) => ({ ...prev, [uri]: src }));
       }
     })();
     return () => { live = false; };
-  }, [on, uris.join('|')]);
+  }, [on, torOn.value, uris.join('|')]);
   return art;
 }
 
@@ -232,7 +232,8 @@ export function NftSheet() {
               <div class="nftitem" key={id}>
                 {showArt && uri && (
                   art[uri]
-                    ? <img class="nftart" src={art[uri]} alt={`${n.name} #${id}`} loading="lazy" />
+                    ? <img class="nftart" src={art[uri]} alt={`${n.name} #${id}`} loading="lazy"
+                        referrerpolicy="no-referrer" />
                     : <span class="nftart pending" aria-hidden="true">…</span>
                 )}
                 <div class="nftitemtext">

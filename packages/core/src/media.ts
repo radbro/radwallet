@@ -18,19 +18,25 @@
  * user asks, per collection, per session.
  */
 
+import { safeExternalUrl } from './links.js';
+
 /** every entry point takes this, and returns empty without it */
 export interface MediaGate {
   /** the user pressed the button. Nothing here runs on `false`. */
   allowed: boolean;
   /** which gateway stands in for ipfs://; the user can point this elsewhere */
   gateway?: string;
+  /** while Tor routing is on: only the gateway is in the proxy rule, so only it is asked */
+  gatewayOnly?: boolean;
 }
 
 export const DEFAULT_GATEWAY = 'https://ipfs.io/ipfs/';
 
 /**
- * Turn an ipfs:// URI into something a browser can load. Anything already
- * http(s) is left alone; anything else is refused rather than guessed at.
+ * Turn an ipfs:// URI into something a browser can load. A public https: URL is
+ * kept. Everything else is refused: the contract's deployer chose this text, so
+ * plain http, localhost and private addresses would let a token aim a request
+ * from this browser at the user's own network.
  */
 export function toLoadableUrl(uri: string, gateway = DEFAULT_GATEWAY): string | null {
   const raw = (uri ?? '').trim();
@@ -39,8 +45,8 @@ export function toLoadableUrl(uri: string, gateway = DEFAULT_GATEWAY): string | 
     return gateway + raw.slice('ipfs://'.length).replace(/^ipfs\//, '');
   }
   if (raw.startsWith('data:image/')) return raw; // already inline, no fetch
-  if (/^https?:\/\//i.test(raw)) return raw;
-  return null; // ar://, ipns://, relative paths — not ours to invent
+  // ar://, ipns://, relative paths — not ours to invent
+  return /^https:/i.test(raw) ? safeExternalUrl(raw) : null;
 }
 
 /** pull the image out of a metadata document without trusting its shape */
@@ -67,17 +73,23 @@ export async function resolveArt(tokenUri: string, gate: MediaGate): Promise<str
 
   const metaUrl = toLoadableUrl(tokenUri, gateway);
   if (!metaUrl) return null;
+  const reachable = (url: string | null): string | null =>
+    (url && gate.gatewayOnly && !url.startsWith('data:') && !url.startsWith(gateway) ? null : url);
+  if (!reachable(metaUrl)) return null;
 
   // some collections put a data: image straight in tokenURI (on-chain art);
   // there is nothing to fetch in that case
   if (metaUrl.startsWith('data:image/')) return metaUrl;
 
   try {
-    const res = await fetch(metaUrl, { headers: { accept: 'application/json' } });
-    if (!res.ok) return null;
+    const res = await fetch(metaUrl, {
+      headers: { accept: 'application/json' }, credentials: 'omit', referrerPolicy: 'no-referrer',
+    });
+    // a public host can redirect to a private one; its answer is not used
+    if (!res.ok || (res.url && !safeExternalUrl(res.url))) return null;
     const text = await res.text();
     // base64 data: URIs holding JSON are common for on-chain collections
-    return imageFromMetadata(JSON.parse(text), gateway);
+    return reachable(imageFromMetadata(JSON.parse(text), gateway));
   } catch {
     return null;
   }

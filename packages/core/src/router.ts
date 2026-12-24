@@ -2,9 +2,8 @@
  * Best execution: quote V3 and V4 in parallel, route to whichever pays more.
  * Both quotes are shown to the user — the route table is the receipt.
  */
-import type { SignerAccount } from './keyring.js';
-import { quoteEthToRad, swapEthToRad, type SwapQuote } from './swap.js';
-import { quoteEthToRadV4, swapEthToRadV4, type SwapQuoteV4 } from './swapv4.js';
+import { quoteEthToRad, type SwapQuote } from './swap.js';
+import { quoteEthToRadV4, type SwapQuoteV4 } from './swapv4.js';
 import { withFailover } from './tokens.js';
 import { buildSwapTx } from './swapany.js';
 import { encodeV4SwapCalldata, UNIVERSAL_ROUTER } from './swapv4.js';
@@ -42,6 +41,7 @@ export function buildBestRouteTx(
       { address: RAD_TOKEN.address, symbol: RAD_TOKEN.symbol, decimals: RAD_TOKEN.decimals },
       parseTokenAmount(route.v3.amountInEth, 18),
       { ...route.v3, protocol: 'v3', hops: [WETH, RAD_TOKEN.address], fees: [route.v3.feeTier] },
+      deadline,
     );
   }
   throw new Error('No displayed swap route is available.');
@@ -85,14 +85,4 @@ export async function bestEthToRadRouteAcross(
     if (!route.best) throw new Error('no ETH/$RAD route from this endpoint');
     return { ...route, endpoint };
   });
-}
-
-export async function executeBestRoute(
-  endpoint: string,
-  account: SignerAccount,
-  route: RouteComparison,
-): Promise<`0x${string}`> {
-  if (route.best === 'v4' && route.v4) return swapEthToRadV4(endpoint, account, route.v4);
-  if (route.best === 'v3' && route.v3) return swapEthToRad(endpoint, account, route.v3);
-  throw new Error('no ETH → $RAD route right now. nothing was sent.');
 }

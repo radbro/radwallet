@@ -11,9 +11,11 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { formatEther, isAddress as _isAddress } from 'viem';
 import {
   account, chainId, say, scheduleBalanceRefresh, DEMO, sayError, endpointForChain,
+  endpointsForChain,
   balances, nfts, sendIntent, closeSheet, type SendIntent,
 } from '../state.js';
 import { session } from '../session.js';
+import { runStealthSend } from '../stealthflow.js';
 import { recordTx } from '../history.js';
 import { AddressBookList, LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
@@ -34,9 +36,8 @@ import {
 import { ChainIcon, EthIcon, TxLink, useModalDialog } from '../bits.js';
 import {
   planToWire,
-  removePendingStealthSend,
-  savePendingStealthSend,
   type StealthSendPlanWire,
+  type StoredStealthSend,
 } from '../session.js';
 
 interface AssetChoice {
@@ -151,6 +152,8 @@ export function SendSheet() {
   const [to, setTo] = useState('');
   const [contactsOpen, setContactsOpen] = useState(false);
   const [amt, setAmt] = useState('');
+  // the name an address came from: the field shows only the address after it
+  const [named, setNamed] = useState<{ name: string; address: string } | null>(null);
   const [prev, setPrev] = useState<TxPreview | null>(null);
   const [sim, setSim] = useState(false);
   const [sending, setSending] = useState(false);
@@ -238,6 +241,7 @@ export function SendSheet() {
       if (!current()) return;
       if (looksEns) {
         setTo(dest);
+        setNamed({ name: to, address: dest });
         say(`${to} → ${dest.slice(0, 8)}… (ENS, resolved via your own RPC)`);
       }
       setPrepared({ key: keyFor(dest), tx, endpoint: ep });
@@ -259,94 +263,41 @@ export function SendSheet() {
   async function fireStealth() {
     if (sending || !valid || !currentPreview?.ok || !stealthPlan || !prepared) return;
     setSending(true);
-    let pendingId: string | null = null;
+    let started = false;
     try {
       if (DEMO) {
         say('demo mode: stealth address was derived for real, nothing broadcast.');
         setSent({ hash: '0xdemo…nothing was actually sent', chainId: currentChain });
         return;
       }
-      const ep = prepared.endpoint;
       if (!stealthPlan.from || stealthPlan.from.toLowerCase() !== activeAccount.address.toLowerCase()) {
         throw new Error('stealth plan sender changed; preview again before signing');
       }
       const createdAt = Date.now();
-      pendingId = `${Date.now()}-${stealthPlan.stealthAddress.toLowerCase()}`;
-      await savePendingStealthSend({
-        id: pendingId,
+      const entry: StoredStealthSend = {
+        id: `${createdAt}-${stealthPlan.stealthAddress.toLowerCase()}`,
         from: activeAccount.address,
         amountEth: amt,
         createdAt,
         status: 'prepared',
         plan: stealthPlan,
+      };
+      const endpoints = [prepared.endpoint, ...endpointsForChain(1).filter((e) => e !== prepared.endpoint)];
+      started = true;
+      const { hash, confirmed } = await runStealthSend(entry, activeAccount.index, endpoints, (stage) => {
+        setWaitingFinal(stage === 'announced');
+        if (stage === 'announced') {
+          say('announcement sent. ETH moves once Ethereum finalizes it, in about 15 minutes. keep this open, or finish it later in ACTIVITY.');
+        }
       });
-      const announceHash = await session.announceStealthPlan(activeAccount.index, ep, stealthPlan);
-      await savePendingStealthSend({
-        id: pendingId,
-        from: activeAccount.address,
-        amountEth: amt,
-        createdAt,
-        status: 'announce_sent',
-        plan: stealthPlan,
-        announceHash,
-      });
-      await recordTx({ hash: announceHash, chainId: 1, kind: 'stealth', to: 'announcer' });
-      say('announcement sent. ETH moves once Ethereum finalizes it, in about 15 minutes. keep this open, or finish it later in ACTIVITY.');
-      setWaitingFinal(true);
-      try {
-        await session.confirmStealthAnnouncement(ep, announceHash, stealthPlan);
-      } catch (e) {
-        const confirmationError = e instanceof Error ? e.message.split('\n')[0] : String(e);
-        await savePendingStealthSend({
-          id: pendingId,
-          from: activeAccount.address,
-          amountEth: amt,
-          createdAt,
-          status: 'announce_sent',
-          plan: stealthPlan,
-          announceHash,
-          transferError: confirmationError,
-        });
-        setSent({ hash: announceHash, chainId: 1 });
-        say(`ETH has not moved: ${confirmationError}. finish it in ACTIVITY.`);
-        return;
-      }
-      setWaitingFinal(false);
-      try {
-        const transferHash = await session.transferStealthPlan(activeAccount.index, ep, stealthPlan, announceHash);
-        await savePendingStealthSend({
-          id: pendingId,
-          from: activeAccount.address,
-          amountEth: amt,
-          createdAt,
-          status: 'transfer_sent',
-          plan: stealthPlan,
-          announceHash,
-          transferHash,
-        });
-        await recordTx({ hash: transferHash, chainId: 1, kind: 'stealth', to: stealthPlan.stealthAddress });
-        await removePendingStealthSend(pendingId);
-        setSent({ hash: transferHash, chainId: 1 });
-        say('sent to a fresh stealth address. the transaction remains public.');
-      } catch (e) {
-        const transferError = e instanceof Error ? e.message.split('\n')[0] : String(e);
-        await savePendingStealthSend({
-          id: pendingId,
-          from: activeAccount.address,
-          amountEth: amt,
-          createdAt,
-          status: 'transfer_failed',
-          plan: stealthPlan,
-          announceHash,
-          transferError,
-        });
-        setSent({ hash: announceHash, chainId: 1 });
-        say(`the announcement went through, the ETH transfer did not: ${transferError}. retry it in ACTIVITY.`);
-      }
+      setSent({ hash, chainId: 1 });
+      say(confirmed
+        ? 'sent to a fresh stealth address. the transaction remains public.'
+        : 'the ETH transfer is broadcast but not confirmed yet. check it in ACTIVITY.');
     } catch (e) {
       // one toast: a second say() would replace this one in the same tick
       const msg = e instanceof Error ? e.message.split('\n')[0] : String(e);
-      if (pendingId && msg !== 'locked') say(`stealth send stopped before ETH moved: ${msg}. finish it in ACTIVITY.`);
+      if (started && msg !== 'locked') say(`stealth send is not finished: ${msg}. finish it in ACTIVITY.`);
       else sayError(e);
     } finally {
       setWaitingFinal(false);
@@ -408,7 +359,7 @@ export function SendSheet() {
         return;
       }
       const asset = toTransferAsset(choice, amt);
-      const hash = await session.sendTx(activeAccount.index, prepared.endpoint, currentChain, prepared.tx);
+      const hash = await session.sendTx(activeAccount.index, prepared.endpoint, currentChain, { ...prepared.tx, from: activeAccount.address, gasSeen: currentPreview.gasLimit });
       await recordTx({ hash, chainId: currentChain, kind: 'send', to });
       setSent({ hash, chainId: currentChain });
       say(`${transferLabel(asset).asset} broadcast. check the chain.`);
@@ -531,6 +482,18 @@ export function SendSheet() {
                   <div class="panel">
                     <div class="hd">TRANSACTION PREVIEW</div>
                     {!isStealth && <div class="simrow"><span class="dir">TO</span><LabeledAddress address={to} /></div>}
+                    {!isStealth && named?.address === to && (
+                      <div class="note">{named.name}, from ENS on Ethereum.</div>
+                    )}
+                    {!isStealth && named?.address === to && currentChain !== 1 && (
+                      <div class="obey badver" style={{ fontSize: 12 }}>
+                        THAT NAME GIVES AN ETHEREUM ADDRESS. YOU ARE SENDING ON {chainInfo(currentChain).name.toUpperCase()}.
+                        <br />
+                        <span style={{ fontSize: 10, fontWeight: 'normal' }}>
+                          a contract wallet or an exchange address can be out of its owner's reach there. ask them first.
+                        </span>
+                      </div>
+                    )}
                     {currentPreview.out.map((x) => (
                       <div class="simrow out" key={`out-${x.asset}`}><span class="dir">− OUT</span><span class="what">{x.amount} {x.asset}</span></div>
                     ))}

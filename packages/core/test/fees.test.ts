@@ -7,7 +7,7 @@ import {
 } from 'viem';
 import { deriveAccount } from '../src/keyring.js';
 import {
-  sendDappTx, sendEth, dropSiteGas, MAX_PRIORITY_FEE_WEI,
+  sendDappTx, sendEth, dropSiteGas, sanitizeDappTx, MAX_PRIORITY_FEE_WEI,
 } from '../src/chain.js';
 import { deriveStealthKeys, generateStealthAddress, sweepStealth } from '../src/stealth.js';
 
@@ -289,4 +289,17 @@ test('fees: the plain send path goes through the same bounds', async () => {
     assert.equal(tx.maxFeePerGas, (GWEI * 12n) / 10n + 10n * GWEI);
     assert.equal(count(mock, 'eth_fillTransaction'), 0);
   });
+});
+
+test('gas: an estimate far above the previewed limit is refused before signing', async () => {
+  await withFeeRpc({ estimate: 200_000n }, async (endpoint, mock) => {
+    // 240,000 is what would be signed; 1.5 times 160,000 is the most allowed
+    await assert.rejects(
+      sendDappTx(endpoint, deriveAccount(TEST_MNEMONIC, 0), { to: DEAD, value: '0x1', gasSeen: toHex(159_999n) }, 1), /far more gas/,
+    );
+    assert.equal(mock.raw.length, 0, 'nothing was broadcast');
+    await sendDappTx(endpoint, deriveAccount(TEST_MNEMONIC, 0), { to: DEAD, value: '0x1', gasSeen: toHex(160_000n) }, 1);
+    assert.equal(mock.raw.length, 1);
+  });
+  assert.equal('gasSeen' in sanitizeDappTx({ gasSeen: '0xffffff' }), false, 'a site cannot raise the limit');
 });

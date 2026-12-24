@@ -17,7 +17,8 @@ import {
   type DappTxRequest,
   type KnownToken,
   openVault,
-  openVaultKeyed,
+  currentIndex,
+  currentGroup,
   newVaultKey,
   resealVault,
   normalizeSecret,
@@ -39,10 +40,7 @@ import {
   canonicalizeTypedData,
   canonicalizePersonalSign,
   dropSiteGas,
-  bestEthToRadRoute,
-  executeBestRoute,
   deriveStealthKeys,
-  scanStealthPayments,
   sweepStealth,
   CHAINS,
   CHAIN_IDS,
@@ -52,9 +50,9 @@ import {
   chainClient,
   withFailover,
 } from '@radwallet/core';
-import { statusOf, secretFrom, wirePayments, STEALTH_REFUSAL, checkedAutoLockMinutes } from './session.js';
+import { statusOf, secretFrom, scanStealthWire, findStealthWire, STEALTH_REFUSAL, checkedAutoLockMinutes } from './session.js';
 import { ext, call, store, showBrowserNotification } from './ext.js';
-import { writeVault, readVault, sealedVaultOnDisk, VAULT_EXISTS } from './storage.js';
+import { writeVault, readVault, openStoredVault, sealedVaultOnDisk, VAULT_EXISTS } from './storage.js';
 import { rememberSent } from './sent.js';
 import {
   confirmationWatchKey,
@@ -359,7 +357,14 @@ function armAutoLock(): Promise<void> {
   return rememberSession(expiresAt);
 }
 
-async function forgetSession(): Promise<void> {
+/** open wallet windows follow the session: a revealed secret must not outlive it */
+function tellWalletPages(news: 'locked' | 'vault-changed'): void {
+  ext.runtime.sendMessage({ type: 'wallet-session', news }, () => void ext.runtime.lastError);
+}
+
+/** `announce` is off for an unlock or a create that never became a session */
+async function forgetSession(announce = true): Promise<void> {
+  if (announce && secret) tellWalletPages('locked');
   sessionGen += 1;
   secret = null;
   vaultKey = null;
@@ -379,7 +384,12 @@ function forget(): void {
 }
 
 ext.alarms.onAlarm.addListener((a: { name: string }) => {
-  if (a.name === 'radlock') forget();
+  if (a.name === 'radlock') {
+    // told even when this worker just woke with nothing in memory: the windows
+    // that are still open cannot know that
+    tellWalletPages('locked');
+    void forgetSession(false);
+  }
   if (a.name === CONFIRMATION_ALARM) void checkConfirmationWatches();
 });
 
@@ -396,29 +406,34 @@ void (async () => {
   } catch { /* no prefs yet: leave the default popup behavior */ }
 })();
 
+/** the alarm can be late (a computer asleep, a busy browser), so the clock decides */
+function expire(): void {
+  if (secret && Date.now() >= sessionExpiresAt) forget();
+}
+
 function sessionStatus() {
+  expire();
   return statusOf(secret);
 }
 
 /** the open secret, or a refusal */
 function open(): VaultSecret {
+  expire();
   if (!secret) throw new Error('locked');
   return secret;
 }
 
 /**
- * Commit a mutated secret: re-seal under the key we already hold and hand the
- * blob back so the UI can persist it. The password is never kept for this.
+ * Commit a mutated secret: re-seal it under the key we already hold and write
+ * it. This is the only writer; the UI gets the blob back to show, not to store.
+ * The password is never kept for this.
  */
 async function write(next: VaultSecret): Promise<{ status: ReturnType<typeof statusOf>; vault: VaultBlob }> {
   if (!vaultKey) throw new Error('locked');
   const gen = sessionGen;
   const vault = await resealVault(next, vaultKey);
-  // the UI persists this too, but it can be closed mid-flight — and a change
-  // that lives only in worker memory is a change the next unlock loses.
   // Through the boundary, never `store.set` directly: it is what rotates the
-  // previous copy into `vaultPrev`, and a raw write here would drop that copy
-  // on the floor for the UI as well.
+  // previous copy into `vaultPrev`.
   await writeVault(vault);
   // A lock that arrived while the disk was busy wins: the vault on disk has the
   // change, and the next unlock reads it from there, but this session is over.
@@ -428,6 +443,7 @@ async function write(next: VaultSecret): Promise<{ status: ReturnType<typeof sta
   // wallet/import that the vault on disk never received.
   secret = next;
   await armAutoLock();
+  tellWalletPages('vault-changed');
   return { status: statusOf(next), vault };
 }
 
@@ -438,10 +454,18 @@ async function write(next: VaultSecret): Promise<{ status: ReturnType<typeof sta
  * write erased the first: both replies said success, one wallet was gone.
  */
 let vaultEdits: Promise<unknown> = Promise.resolve();
-function editVault(change: (current: VaultSecret) => VaultSecret): Promise<{ status: ReturnType<typeof statusOf>; vault: VaultBlob }> {
-  const run = vaultEdits.then(() => write(change(open())), () => write(change(open())));
+/**
+ * Unlock and create take their turn here too. Both read the disk and then spend
+ * a second deriving a key, and an edit that landed in that second was missing
+ * from the session that followed.
+ */
+function inVaultQueue<T>(work: () => Promise<T>): Promise<T> {
+  const run = vaultEdits.then(work, work);
   vaultEdits = run.catch(() => undefined);
   return run;
+}
+function editVault(change: (current: VaultSecret) => VaultSecret): Promise<{ status: ReturnType<typeof statusOf>; vault: VaultBlob }> {
+  return inVaultQueue(async () => write(change(open())));
 }
 
 function stealthKeys(index: number) {
@@ -785,14 +809,26 @@ function broadcastAccounts(origin: string, accounts: string[]): void {
   });
 }
 
-function broadcastChainChanged(hexId: string): void {
-  ext.tabs.query({}, (tabs: Array<{ id?: number }>) => {
-    for (const t of tabs) {
-      if (t.id !== undefined) {
-        ext.tabs.sendMessage(t.id, { type: 'chain-changed', chainId: hexId }, () => void ext.runtime.lastError);
-      }
+/**
+ * Only connected sites hear about a switch. Every other open page would learn
+ * that this browser has a wallet and what its user is doing in it. As with
+ * accounts, the message names the origin and each content script checks it.
+ * A site whose own switch request was approved is told too, connected or not.
+ */
+async function broadcastChainChanged(hexId: string, asked?: string): Promise<void> {
+  const stored = await store.get<string>('connections');
+  let map: Record<string, string[]> = {};
+  try { map = stored ? JSON.parse(stored) : {}; } catch { /* nobody is connected */ }
+  const origins = new Set(Object.keys(map).filter((o) => map[o]?.length));
+  if (asked) origins.add(asked);
+  if (!origins.size) return;
+  const tabs = await new Promise<Array<{ id?: number }>>((resolve) => ext.tabs.query({}, resolve));
+  for (const t of tabs) {
+    if (t.id === undefined) continue;
+    for (const origin of origins) {
+      ext.tabs.sendMessage(t.id, { type: 'chain-changed', origin, chainId: hexId }, () => void ext.runtime.lastError);
     }
-  });
+  }
 }
 
 /** Persist the receipt watch, then tell open wallet pages about the broadcast. */
@@ -846,11 +882,31 @@ async function rememberConnection(origin: string, addresses: string[]): Promise<
 function openApproval(id: string): void {
   ext.windows.create(
     { url: ext.runtime.getURL(`index.html?approve=${id}`), type: 'popup', width: 390, height: 680 },
-    (win: { id: number }) => {
+    (win?: { id: number }) => {
+      void ext.runtime.lastError;
       const entry = pending.get(id);
-      if (entry) entry.windowId = win.id;
+      if (!entry) return;
+      if (win) { entry.windowId = win.id; return; }
+      // no window means nobody can answer, and a request left here counts
+      // against the site's limit for as long as this worker lives
+      pending.delete(id);
+      entry.sendResponse({ code: -32603, error: 'the browser did not open the approval window. try again.' });
     },
   );
+}
+
+/**
+ * A page can ask in a loop, and each request opens a window. -32002 is the
+ * provider error for "one of these is already open"; a dapp waits on it.
+ */
+const MAX_PENDING_PER_ORIGIN = 3;
+const MAX_PENDING = 12;
+function assertRoomForApproval(origin: string): void {
+  let mine = 0;
+  for (const entry of pending.values()) if (entry.request.origin === origin) mine += 1;
+  if (mine >= MAX_PENDING_PER_ORIGIN || pending.size >= MAX_PENDING) {
+    throw new RpcError(-32002, 'too many requests are already open. answer those first.');
+  }
 }
 
 ext.windows.onRemoved.addListener((windowId: number) => {
@@ -870,11 +926,10 @@ ext.windows.onRemoved.addListener((windowId: number) => {
  * through to wallet 0, which is precisely the wrong fail-open behavior.
  */
 function resolveSigner(from: unknown) {
-  if (!secret) throw new Error('locked');
+  const held = open();
   const addr = hexAddr(from);
   if (!addr) throw new RpcError(4100, 'request did not name an explicit signer address. refused.');
-  const accounts = listAccounts(secret);
-  const hit = accounts.find((a) => sameAddress(a.address, addr));
+  const hit = listAccounts(held).find((a) => sameAddress(a.address, addr));
   if (!hit) throw new RpcError(4100, `signer ${addr} is not one of your wallets. refused.`);
   return hit;
 }
@@ -944,6 +999,7 @@ async function performApproved(
     address?: string;
   },
   autoTrack?: unknown,
+  gasSeen?: unknown,
 ): Promise<unknown> {
   const method = request.method as string;
   if (method === 'wallet_switchEthereumChain') {
@@ -955,13 +1011,13 @@ async function performApproved(
     if ((await selectedChain()) === wanted) return null;
     await store.set({ chainId: String(wanted) });
     const hexId = `0x${wanted.toString(16)}`;
-    broadcastChainChanged(hexId);
+    // before the answer, so the site hears both in order
+    await broadcastChainChanged(hexId, request.origin);
     ext.runtime.sendMessage({ type: 'wallet-chain-changed', chainId: wanted }, () => void ext.runtime.lastError);
     return null;
   }
   if (method === 'eth_requestAccounts') {
-    if (!secret) throw new Error('locked');
-    const accounts = listAccounts(secret);
+    const accounts = listAccounts(open());
     const wanted = override?.address ? hexAddr(override.address) : accounts[0]?.address;
     if (!wanted) throw new RpcError(4100, 'connect did not name one of your wallets. refused.');
     const hit = accounts.find((a) => sameAddress(a.address, wanted));
@@ -988,9 +1044,11 @@ async function performApproved(
     // A site's own gas limit never reaches the signer when the request came from
     // the site itself: the preview priced the node's estimate, so the limit is
     // chosen from that estimate too.
-    const tx = override?.tx
+    const tx: DappTxRequest = override?.tx
       ? sanitizeDappTx(override.tx)
       : dropSiteGas(sanitizeDappTx(original));
+    // from OUR window, after everything the site sent has been stripped
+    if (typeof gasSeen === 'string' && /^0x[0-9a-f]+$/i.test(gasSeen)) tx.gasSeen = gasSeen as `0x${string}`;
     const account = await resolveConnectedSigner(request.origin, original.from);
     const chainId = await assertChainUnchanged(request);
     // a dapp does not get to choose the nonce or the fees: picking a nonce
@@ -1032,7 +1090,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
         }
         await store.set({ chainId: String(wanted) });
         const hexId = `0x${wanted.toString(16)}`;
-        broadcastChainChanged(hexId);
+        void broadcastChainChanged(hexId);
         ext.runtime.sendMessage({ type: 'wallet-chain-changed', chainId: wanted }, () => void ext.runtime.lastError);
         sendResponse({ ok: true });
       } catch (error) {
@@ -1057,34 +1115,35 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
           case 'sess.status':
             sendResponse(sessionStatus());
             break;
-          case 'sess.unlock': {
+          case 'sess.unlock': await inVaultQueue(async () => {
             const minutes = checkedAutoLockMinutes(msg.autoLockMin ?? 15);
             // The vault is read from storage, never taken from the page. A page
             // reads its copy once at boot; a second wallet window that imported
             // a key in the meantime made that copy stale, and unlocking with it
             // produced a session without the key, whose next edit re-sealed the
             // stale secret over the newer vault (measured in a real extension).
-            const opened = await openVaultKeyed<VaultSecret>(await sealedVaultOnDisk(), msg.password);
+            const opened = await openStoredVault(msg.password);
             sessionGen += 1;
-            secret = normalizeSecret(opened.secret);
+            sessionExpiresAt = Date.now() + minutes * 60_000;
+            secret = opened.secret;
             vaultKey = opened.vaultKey;
             // pre-multi-wallet installs mirrored the account count in plaintext
             // storage; fold it in once, then let the vault carry it
             const saved = Number((await store.get<string>('accountCount')) ?? '0');
-            const first = secret.seeds[0];
+            const first = opened.secret.seeds[0];
             while (first && saved > first.accounts.length) first.accounts.push({ labels: [] });
             autoLockMin = minutes;
             try {
               await beginSessionCache();
               await armAutoLock();
             } catch {
-              await forgetSession();
+              await forgetSession(false);
               throw new Error('unlock failed: this browser blocked the wallet\'s storage. restart the browser and try again.');
             }
             sendResponse(sessionStatus());
+          });
             break;
-          }
-          case 'sess.create': {
+          case 'sess.create': await inVaultQueue(async () => {
             const minutes = checkedAutoLockMinutes(msg.autoLockMin ?? 15);
             // A wallet window left open on the welcome screen does not know a
             // vault has been made since. Creating over it replaced the vault,
@@ -1094,6 +1153,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             }
             try {
               vaultKey = await newVaultKey(msg.password);
+              sessionExpiresAt = Date.now() + minutes * 60_000;
               secret = secretFrom(msg.init);
               autoLockMin = minutes;
               try {
@@ -1106,11 +1166,11 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
               // A create that failed must not leave an unlocked session with an
               // address and no vault on disk: it would look like a wallet until
               // the worker is evicted and then be gone.
-              await forgetSession();
+              await forgetSession(false);
               throw e;
             }
+          });
             break;
-          }
           case 'sess.setConnection': {
             // wallet-initiated connect / switch / disconnect. The sender check
             // above already refused anything that is not our own UI.
@@ -1140,7 +1200,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             break;
           }
           case 'sess.addAccount':
-            sendResponse(await editVault((s) => addHdAccount(s, msg.groupId)));
+            sendResponse(await editVault((s) => addHdAccount(s, currentGroup(s, msg.groupId, msg.address))));
             break;
           case 'sess.addSeed':
             sendResponse(await editVault((s) => addSeedGroup(s, msg.mnemonic, msg.nick)));
@@ -1149,16 +1209,16 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             sendResponse(await editVault((s) => addImportedKey(s, msg.privateKey, msg.nick)));
             break;
           case 'sess.editAccount':
-            sendResponse(await editVault((s) => editAccount(s, msg.index, msg.patch)));
+            sendResponse(await editVault((s) => editAccount(s, currentIndex(s, msg.index, msg.address), msg.patch)));
             break;
           case 'sess.renameGroup':
-            sendResponse(await editVault((s) => renameGroup(s, msg.groupId, msg.nick)));
+            sendResponse(await editVault((s) => renameGroup(s, currentGroup(s, msg.groupId, msg.address), msg.nick)));
             break;
           case 'sess.forgetGroup':
-            sendResponse(await editVault((s) => removeSeedGroup(s, msg.groupId)));
+            sendResponse(await editVault((s) => removeSeedGroup(s, currentGroup(s, msg.groupId, msg.address))));
             break;
           case 'sess.forgetAccount':
-            sendResponse(await editVault((s) => removeImported(s, msg.index)));
+            sendResponse(await editVault((s) => removeImported(s, currentIndex(s, msg.index, msg.address))));
             break;
           /*
             REVEALS. These deliberately do NOT read the unlocked session: they
@@ -1172,12 +1232,12 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
           */
           case 'sess.revealKey': {
             const secret = normalizeSecret(await openVault<VaultSecret>(await sealedVaultOnDisk(), msg.password));
-            sendResponse({ secret: privateKeyAt(secret, msg.index) });
+            sendResponse({ secret: privateKeyAt(secret, currentIndex(secret, msg.index, msg.address)) });
             break;
           }
           case 'sess.revealPhrase': {
             const secret = normalizeSecret(await openVault<VaultSecret>(await sealedVaultOnDisk(), msg.password));
-            const m = mnemonicOfGroup(secret, msg.groupId);
+            const m = mnemonicOfGroup(secret, currentGroup(secret, msg.groupId, msg.address));
             if (!m) throw new Error('that group has no seed phrase');
             sendResponse({ secret: m });
             break;
@@ -1205,22 +1265,12 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             sendResponse({ hash });
             break;
           }
-          case 'sess.swapBest': {
-            const route = await bestEthToRadRoute(msg.endpoint, msg.amountInEth, msg.slippagePct);
-            const account = signer(msg.index);
-            const hash = await executeBestRoute(msg.endpoint, account, route);
-            await broadcastWalletTransaction(
-              1,
-              hash,
-              msg.endpoint,
-              normalizeSwapTrackTokens(msg.trackOnSuccess, account.address, 'bind'),
-            );
-            sendResponse({ hash });
+          case 'sess.scanStealth': {
+            sendResponse(await scanStealthWire(stealthKeys(msg.index), msg.endpoints, msg.from, msg.to));
             break;
           }
-          case 'sess.scanStealth': {
-            const found = await scanStealthPayments(msg.endpoint, stealthKeys(msg.index));
-            sendResponse({ payments: wirePayments(found) });
+          case 'sess.findStealth': {
+            sendResponse({ payments: await findStealthWire(stealthKeys(msg.index), msg.endpoints, msg.hash) });
             break;
           }
           case 'sess.sweepStealth': {
@@ -1275,7 +1325,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
           // spinner over an error they can't classify.
           entry.sendResponse({ code: 4001, error: msg.reason ?? 'user refused. rad.' });
         } else {
-          const result = await performApproved(entry.request, msg.override, msg.autoTrack);
+          const result = await performApproved(entry.request, msg.override, msg.autoTrack, msg.gasSeen);
           entry.sendResponse({ result });
           outcome = { ok: true, result };
         }
@@ -1342,10 +1392,11 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             sendResponse({ result: null });
             return;
           }
+          const endpoint = await poolEndpoint(current);
+          // after the last await, so a burst cannot all pass at once
           if (pending.size > 0) {
             throw new RpcError(4001, 'finish or refuse the open wallet request before switching chains');
           }
-          const endpoint = await poolEndpoint(current);
           const id = crypto.randomUUID();
           pending.set(id, {
             request: { id, origin, method, params, chainId: current, endpoint },
@@ -1372,6 +1423,8 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             await assertApprovalRequestAllowed(origin, method, canonicalParams);
           }
           const endpoint = await poolEndpoint(chainId);
+          // after the last await, so a burst cannot all pass at once
+          assertRoomForApproval(origin);
           const id = crypto.randomUUID();
           pending.set(id, {
             request: { id, origin, method, params: canonicalParams, chainId, endpoint },

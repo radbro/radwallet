@@ -1,0 +1,112 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { currentIndex, listAccounts, normalizeSecret, openVault, removeImported, sealVault, type VaultSecret } from '@radwallet/core';
+
+// two tabs of the web app: one storage, two sessions
+const disk = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', { value: {
+  getItem: (k: string) => disk.get(k) ?? null,
+  setItem: (k: string, v: string) => { disk.set(k, v); },
+  removeItem: (k: string) => { disk.delete(k); },
+} });
+const { LocalSession } = await import('../src/session.js');
+const { openStoredVault } = await import('../src/storage.js');
+
+const PASSWORD = 'correct horse battery staple';
+const PHRASE = 'test test test test test test test test test test test junk';
+const KEY = `0x${'11'.repeat(32)}`;
+const KEY2 = `0x${'22'.repeat(32)}`;
+const blob = () => JSON.parse(disk.get('vault')!);
+const onDisk = async () => listAccounts(normalizeSecret(await openVault<VaultSecret>(blob(), PASSWORD))).map((a) => a.address);
+const settle = () => new Promise((done) => setTimeout(done, 60));
+
+async function twoTabs() {
+  disk.clear();
+  const a = new LocalSession();
+  const b = new LocalSession();
+  await a.create({ mnemonic: PHRASE }, PASSWORD, 15);
+  await b.unlock(blob(), PASSWORD, 15);
+  return { a, b };
+}
+
+test('two tabs: an edit in the older tab keeps a key the other tab imported', async () => {
+  const { a, b } = await twoTabs();
+  const imported = (await a.importKey(KEY)).status.accounts[1].address;
+  await b.renameGroup('s1', 'one').catch(async () => b.editAccount(0, { nick: 'one' }));
+  await b.editAccount(0, { nick: 'two' });
+  assert.ok((await onDisk()).includes(imported));
+});
+
+test('two tabs: edits at the same moment are both kept', async () => {
+  const { a, b } = await twoTabs();
+  await Promise.all([a.importKey(KEY), b.importKey(KEY2)]);
+  assert.equal((await onDisk()).length, 3);
+});
+
+test('two tabs: the other tab learns of a change, and of a lock', async () => {
+  const { a, b } = await twoTabs();
+  let seen = 0; let locked = 0;
+  b.onChanged = (st) => { seen = st.accounts.length; };
+  b.onLockedElsewhere = () => { locked++; };
+  await a.importKey(KEY);
+  await settle();
+  assert.equal(seen, 2);
+  await a.lock();
+  await settle();
+  assert.equal(locked, 1);
+  assert.equal((await b.status()).locked, true);
+  await assert.rejects(b.signMessage(0, 'hi'), /locked/);
+});
+
+test('a stale list never forgets somebody else\'s key', async () => {
+  const { a, b } = await twoTabs();
+  await a.importKey(KEY);
+  const list = (await a.importKey(KEY2)).status.accounts;
+  await a.forgetAccount(1, list[1].address);
+  // tab b still thinks index 1 is the key that is gone
+  await assert.rejects(b.forgetAccount(1, list[1].address), /changed in another window/);
+  assert.ok((await onDisk()).includes(list[2].address));
+  await b.editAccount(2, { nick: 'found' }, list[2].address);
+  assert.equal((await b.status()).accounts[1].nick ?? (await b.status()).accounts[1].label, 'found');
+});
+
+test('the session ends at its deadline even if the timer never ran', async (t) => {
+  const { a } = await twoTabs();
+  let told = 0;
+  a.onAutoLock = () => { told++; };
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 16 * 60_000);
+  await assert.rejects(a.signMessage(0, 'hi'), /locked/);
+  assert.equal((await a.status()).locked, true);
+  assert.equal(told, 1);
+});
+
+test('a lock during an edit wins, and the vault stays as it was', async () => {
+  const { a } = await twoTabs();
+  const edit = a.importKey(KEY);
+  await a.lock();
+  await assert.rejects(edit, /locked/);
+  assert.equal((await a.status()).locked, true);
+  assert.equal((await onDisk()).length, 1);
+});
+
+test('the last wallet cannot be forgotten, and an emptied vault opens from its last copy', async () => {
+  disk.clear();
+  const a = new LocalSession();
+  const w = await a.create({ privateKey: KEY }, PASSWORD, 15);
+  await assert.rejects(a.forgetAccount(0), /last wallet/);
+  assert.throws(() => removeImported({ seeds: [], imported: [{ privateKey: KEY }] } as never, 0), /last wallet/);
+  // what an older build left behind
+  disk.set('vaultPrev', disk.get('vault')!);
+  disk.set('vault', JSON.stringify(await sealVault({ seeds: [], imported: [] }, PASSWORD)));
+  const opened = await openStoredVault(PASSWORD);
+  assert.equal(listAccounts(opened.secret)[0].address, w.status.accounts[0].address);
+  assert.equal(currentIndex(opened.secret, 7, w.status.accounts[0].address), 0);
+  // and the next edit must build on the recovered key, not on the empty vault
+  const b = new LocalSession();
+  await b.unlock({} as never, PASSWORD, 15);
+  await b.importKey(`0x${'5'.repeat(64)}`);
+  const after = listAccounts((await openStoredVault(PASSWORD)).secret).map((x) => x.address);
+  assert.equal(after.length, 2);
+  assert.ok(after.includes(w.status.accounts[0].address), 'the recovered key survives an edit');
+});

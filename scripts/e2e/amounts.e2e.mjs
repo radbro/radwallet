@@ -43,8 +43,7 @@ try {
         else if (message.t === 'sess.sendTx') {
           window.__sends.push(message);
           callback({ hash: `0x${'a'.repeat(64)}` });
-        } else if (message.t === 'sess.swapBest') throw new Error('Signing must not replace the displayed quote');
-        else callback?.(null);
+        } else callback?.(null);
       },
     };
     chrome.storage = { local: {
@@ -152,16 +151,23 @@ try {
   assert.ok((await minRow.textContent()).includes(minString), 'displayed minimum must retain exact token units');
   const slippage = page.getByRole('textbox', { name: 'maximum slippage percent' });
   await slippage.fill('0.005');
-  assert.equal(await page.getByRole('button', { name: 'SWAP ETH → $RAD', exact: true }).isEnabled(), false, 'slippage must not silently round to a basis point');
+  assert.equal(await page.getByRole('button', { name: 'REVIEW SWAP', exact: true }).isEnabled(), false, 'slippage must not silently round to a basis point');
   await slippage.fill('1.0');
   await minRow.waitFor();
   quoteOut = 1n; // a fresh quote would now be much worse
-  await page.getByRole('button', { name: 'SWAP ETH → $RAD', exact: true }).click();
+  await page.getByRole('button', { name: 'REVIEW SWAP', exact: true }).click();
+  const review = page.locator('.swapreview.direct');
+  await review.waitFor();
+  assert.ok((await review.textContent()).includes(minString), 'the review shows the exact minimum');
+  assert.equal(await page.evaluate(() => window.__sends.length), 2, 'a review signs nothing');
+  await review.getByRole('button', { name: 'SIGN & SEND', exact: true }).click();
   await page.waitForFunction(() => window.__sends.length === 3);
   const [, , swap] = await page.evaluate(() => window.__sends);
+  const outer = decodeFunctionData({ abi: parseAbi(['function multicall(uint256 deadline, bytes[] data) payable']), data: swap.tx.data });
+  assert.ok(outer.args[0] > 0n, 'the swap carries a deadline');
   const swapDecoded = decodeFunctionData({ abi: parseAbi([
     'function exactInputSingle((address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params) payable returns(uint256)',
-  ]), data: swap.tx.data });
+  ]), data: outer.args[1][0] });
   assert.equal(swapDecoded.args[0].amountOutMinimum, exactMinimum, 'signing must preserve displayed minOut instead of re-quoting');
   assert.equal(swapDecoded.args[0].amountIn, parseUnits('0.10', 18));
   assert.equal(swapDecoded.args[0].tokenOut.toLowerCase(), rad.toLowerCase());

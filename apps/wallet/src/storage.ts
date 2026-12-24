@@ -32,7 +32,9 @@
 import { IS_EXTENSION, store as extStore } from './ext.js';
 import { IS_NATIVE } from './native.js';
 import { Preferences } from '@capacitor/preferences';
-import { isVaultBlob, type VaultBlob } from '@radwallet/core';
+import {
+  isVaultBlob, listAccounts, normalizeSecret, openVaultKeyed, type VaultBlob, type VaultKey, type VaultSecret,
+} from '@radwallet/core';
 
 /**
  * Every key the wallet persists. The list exists because migration has to know
@@ -40,7 +42,7 @@ import { isVaultBlob, type VaultBlob } from '@radwallet/core';
  */
 export const PERSISTED_KEYS = [
   'vault', 'vaultPrev', 'prefs', 'pools', 'pool', 'chainId',
-  'customTokens', 'customCollections', 'customNetworks', 'selectedAddress', 'history', 'sentTxs', 'backupPending', 'bio',
+  'customTokens', 'customCollections', 'customNetworks', 'selectedAddress', 'history', 'sentTxs', 'stealthPending', 'stealthScan', 'backupPending', 'bio',
   'balanceCache', 'confirmationWatches', 'portfolioSettings', 'addressBook', 'walletList',
 ] as const;
 
@@ -220,9 +222,11 @@ export const kv = {
  *
  * One key overwritten in place means one interrupted or malformed write costs
  * the wallet, and an imported private key has no seed phrase to restore it
- * from. `vaultPrev` is that second chance. Both the UI and the background
- * worker re-seal vaults, so both must come through here — a direct write from
- * either one loses the rotation for the other.
+ * from. `vaultPrev` is that second chance.
+ *
+ * Only a SESSION calls this: the background worker in the extension, the page's
+ * own session elsewhere. A screen never does. Pages used to write the blob a
+ * second time, and a late one put an older vault over a newer edit.
  */
 export async function writeVault(blob: VaultBlob): Promise<void> {
   const next = JSON.stringify(blob);
@@ -269,6 +273,48 @@ export async function sealedVaultOnDisk(): Promise<VaultBlob> {
   const { blob } = await readVault();
   if (!blob) throw new Error('there is no wallet on this device');
   return blob;
+}
+
+/**
+ * Open the vault on disk with a password. A build before this one could forget
+ * the only key in a wallet and leave an empty vault, which opened onto a blank
+ * screen; the copy before that write still has the key, so it is put back.
+ * Call this inside the vault lock.
+ */
+export async function openStoredVault(password: string): Promise<{ secret: VaultSecret; vaultKey: VaultKey }> {
+  const opened = await openVaultKeyed<VaultSecret>(await sealedVaultOnDisk(), password);
+  const secret = normalizeSecret(opened.secret);
+  if (listAccounts(secret).length > 0) return { secret, vaultKey: opened.vaultKey };
+  const previous = parse(await kv.get('vaultPrev'));
+  if (previous) {
+    const back = await openVaultKeyed<VaultSecret>(previous, password).catch(() => null);
+    const found = back && normalizeSecret(back.secret);
+    if (back && found && listAccounts(found).length > 0) {
+      // Put it back before anything else can write: the next edit reads the
+      // disk, and an edit of the empty vault would rotate that over this copy.
+      await kv.set('vault', JSON.stringify(previous));
+      return { secret: found, vaultKey: back.vaultKey };
+    }
+  }
+  throw new Error('the saved wallet has no keys in it. restore from your backup.');
+}
+
+interface LockManagerLike {
+  request<T>(name: string, options: { mode: 'exclusive' }, fn: () => Promise<T>): Promise<T>;
+}
+let vaultQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * One vault change at a time, across every tab of this origin. The queue is for
+ * a browser with no Web Locks, where it still orders the changes of one page.
+ */
+export function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined'
+    ? undefined
+    : (navigator as unknown as { locks?: LockManagerLike }).locks;
+  const run = vaultQueue.then(() => (locks?.request ? locks.request('radwallet:vault', { mode: 'exclusive' }, fn) : fn()));
+  vaultQueue = run.catch(() => undefined);
+  return run;
 }
 
 // ----------------------------------------------------------- persistence ----

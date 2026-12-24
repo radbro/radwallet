@@ -20,7 +20,7 @@ import type { PublicClient } from 'viem';
 import type { SignerAccount } from './keyring.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import { chainClient } from './tokens.js';
-import { sendDappTx, MAX_PRIORITY_FEE_WEI, type DappTxRequest } from './chain.js';
+import { sendDappTx, FALLBACK_PRIORITY_FEE_WEI, MAX_PRIORITY_FEE_WEI, type DappTxRequest } from './chain.js';
 
 /** canonical ERC-5564 announcer singleton (verified on-chain, vanity 0x5564…5564) */
 export const ANNOUNCER = '0x55649E01B5Df198D18D95b5cc5051630cfD45564' as const;
@@ -59,31 +59,16 @@ export interface StealthPayment {
   stealthAddress: `0x${string}`;
   ephemeralPubKey: `0x${string}`;
   blockNumber: bigint;
-  balanceWei: bigint;
-  balanceEth: string;
-}
-
-export interface StealthScanOptions {
-  /** Inclusive start block. Defaults to the full chain, not a recent lookback. */
-  fromBlock?: bigint;
-  /** Inclusive end block. Defaults to the current head. */
-  toBlock?: bigint;
-  /** Public RPCs commonly cap log ranges; keep chunks modest by default. */
-  chunkBlocks?: bigint;
-  /**
-   * False by default: a failed chunk means the wallet does not know whether
-   * older payments exist, so returning "none" would be a lie.
-   */
-  allowIncomplete?: boolean;
 }
 
 export interface StealthScanResult {
   payments: StealthPayment[];
-  fromBlock: bigint;
-  toBlock: bigint;
-  complete: boolean;
-  failedRanges: { fromBlock: bigint; toBlock: bigint; error: string }[];
+  /** inclusive ranges a node answered for, with the pieces that failed left out */
+  read: BlockRange[];
+  failed: Array<BlockRange & { error: string }>;
 }
+
+export interface BlockRange { fromBlock: bigint; toBlock: bigint }
 
 export interface StealthSendPlan {
   chainId: 1;
@@ -246,8 +231,6 @@ export function announceCalldata(
   });
 }
 
-type LogClient = Pick<PublicClient, 'getBlockNumber' | 'getLogs' | 'getBalance'>;
-
 function errLine(e: unknown): string {
   return e instanceof Error ? e.message.split('\n')[0] : String(e);
 }
@@ -398,6 +381,7 @@ export async function confirmStealthAnnouncementWithClient(
   c: StealthConfirmationClient,
   announceHash: `0x${string}`,
   plan: StealthSendPlan,
+  stopped: () => boolean = () => false,
 ): Promise<void> {
   validateStealthSendPlan(plan);
   let receipt = await c.waitForTransactionReceipt({
@@ -410,6 +394,7 @@ export async function confirmStealthAnnouncementWithClient(
 
   const deadline = Date.now() + STEALTH_FINALITY_TIMEOUT_MS;
   while (true) {
+    if (stopped()) throw new Error('no longer needed');
     const finalized = await c.getBlock({ blockTag: 'finalized' });
     if (finalized.number !== null && finalized.number >= receipt.blockNumber) {
       // A shallow reorg can invalidate the proof object above while finalized
@@ -436,79 +421,167 @@ export async function confirmStealthAnnouncementWithClient(
   }
 }
 
+/**
+ * Ask nodes run by different people, and stop when two of them agree.
+ *
+ * One node can invent a receipt and a finalized block. The wallet then signed
+ * the transfer for an announcement that was never mined, to an address the
+ * receiver has no way to find. A pool with one host in it has nobody else to
+ * ask; that is usually the user's own node.
+ */
+export async function agreeAcrossNodes(
+  endpoints: string[],
+  ask: (endpoint: string, stopped: () => boolean) => Promise<void>,
+): Promise<void> {
+  const byHost = new Map<string, string>();
+  for (const endpoint of endpoints) {
+    const host = new URL(endpoint).host;
+    if (!byHost.has(host)) byHost.set(host, endpoint);
+  }
+  const asked = [...byHost];
+  if (asked.length === 0) throw new Error('no RPC endpoint configured');
+  const needed = Math.min(2, asked.length);
+  await new Promise<void>((resolve, reject) => {
+    let agreed = 0;
+    let done = false;
+    const failures: string[] = [];
+    for (const [host, endpoint] of asked) {
+      ask(endpoint, () => done).then(() => {
+        agreed += 1;
+        if (agreed < needed) return;
+        done = true;
+        resolve();
+      }, (e) => {
+        failures.push(`${host}: ${errLine(e)}`);
+        if (done || asked.length - failures.length >= needed) return;
+        done = true;
+        reject(new Error(needed === 1 ? errLine(e) : `two nodes must agree, and they do not (${failures.join(' · ')})`));
+      });
+    }
+  });
+}
+
 export function confirmStealthAnnouncement(
-  endpoint: string,
+  endpoints: string[],
   announceHash: `0x${string}`,
   plan: StealthSendPlan,
 ): Promise<void> {
-  return confirmStealthAnnouncementWithClient(
-    chainClient(endpoint, 1, 30_000),
-    announceHash,
-    plan,
-  );
+  return agreeAcrossNodes(endpoints, (endpoint, stopped) =>
+    confirmStealthAnnouncementWithClient(chainClient(endpoint, 1, 30_000), announceHash, plan, stopped));
 }
 
-/** Scan the announcer's logs for payments to us; check balances of matches. */
-export async function scanStealthPaymentRange(
-  c: LogClient,
+/** The transfer is in a block and paid the one-time address, by two nodes' word. */
+export function confirmStealthTransfer(
+  endpoints: string[],
+  hash: `0x${string}`,
+  plan: StealthSendPlan,
+  timeout = STEALTH_RECEIPT_TIMEOUT_MS,
+): Promise<void> {
+  validateStealthSendPlan(plan);
+  return agreeAcrossNodes(endpoints, async (endpoint) => {
+    const c = chainClient(endpoint, 1, 30_000);
+    const receipt = await c.waitForTransactionReceipt({ hash, confirmations: 2, timeout });
+    if (!sameHex(receipt.transactionHash, hash) || receipt.status !== 'success'
+      || !sameAddress(receipt.from, plan.from!) || !receipt.to || !sameAddress(receipt.to, plan.stealthAddress)) {
+      throw new Error('the ETH transfer was replaced or it failed');
+    }
+  });
+}
+
+/** the widest range the narrowest default node accepts (measured: flashbots, 2,000) */
+const NARROW_RANGE = 2_000n;
+
+function paymentFromLog(
   keys: StealthKeys,
-  opts: StealthScanOptions = {},
+  args: { stealthAddress?: `0x${string}`; ephemeralPubKey?: `0x${string}`; metadata?: `0x${string}` },
+  blockNumber: bigint | null,
+): StealthPayment | null {
+  if (!args.stealthAddress || !args.ephemeralPubKey) return null;
+  try {
+    if (!checkAnnouncement(keys, args.stealthAddress, args.ephemeralPubKey, args.metadata)) return null;
+  } catch {
+    return null; // anyone can announce a key that is not a point on the curve
+  }
+  return { stealthAddress: args.stealthAddress, ephemeralPubKey: args.ephemeralPubKey, blockNumber: blockNumber ?? 0n };
+}
+
+/**
+ * Read one stretch of the announcer's logs.
+ *
+ * The free nodes differ in what they allow: one refuses history, one takes 100
+ * blocks at a time, one takes 2,000 and then rate-limits. So every node is
+ * asked for the whole stretch first, then for narrow pieces of it. A piece that
+ * nobody reads is RETURNED as failed, and what was found in the rest is kept:
+ * "could not look" must never read as "nothing there", and one bad range must
+ * not hide the payments beside it.
+ */
+export async function scanStealthRange(
+  clients: Array<Pick<PublicClient, 'getLogs' | 'getBlockNumber'>>,
+  keys: StealthKeys,
+  range: BlockRange,
 ): Promise<StealthScanResult> {
-  const head = opts.toBlock ?? await c.getBlockNumber();
-  const from = opts.fromBlock ?? ANNOUNCER_DEPLOY_BLOCK;
-  const out: StealthPayment[] = [];
-  const failedRanges: StealthScanResult['failedRanges'] = [];
-  const chunk = opts.chunkBlocks ?? 10_000n; // public RPCs cap getLogs ranges
-  for (let start = from; start <= head; start += chunk) {
-    const end = start + chunk - 1n > head ? head : start + chunk - 1n;
-    let logs;
-    try {
-      logs = await c.getLogs({
-        address: ANNOUNCER,
-        event: ANNOUNCEMENT_EVENT,
-        args: { schemeId: SCHEME_ID },
-        fromBlock: start,
-        toBlock: end,
-      });
-    } catch (e) {
-      failedRanges.push({ fromBlock: start, toBlock: end, error: errLine(e) });
-      continue;
+  const out: StealthScanResult = { payments: [], read: [], failed: [] };
+  const limited = new Set<number>();
+  const heads = new Map<number, bigint>();
+  const attempt = async (r: BlockRange): Promise<string | null> => {
+    let error = 'no node could be asked';
+    for (const [i, c] of clients.entries()) {
+      if (limited.has(i)) continue;
+      try {
+        const logs = await c.getLogs({
+          address: ANNOUNCER, event: ANNOUNCEMENT_EVENT, args: { schemeId: SCHEME_ID }, ...r,
+        });
+        for (const log of logs) {
+          const hit = paymentFromLog(keys, log.args, log.blockNumber);
+          if (hit && !out.payments.some((p) => sameAddress(p.stealthAddress, hit.stealthAddress))) out.payments.push(hit);
+        }
+        // a node that has not seen these blocks answers "no logs" for them too:
+        // keep what it found, but the range is not read
+        if (!heads.has(i)) heads.set(i, await c.getBlockNumber());
+        if (heads.get(i)! < r.toBlock) throw new Error('this node is behind the end of the range');
+        out.read.push(r);
+        return null;
+      } catch (e) {
+        error = errLine(e);
+        // asking a node again right after it said "too many" only extends that
+        if (/rate limit|too many requests|\b429\b/i.test(e instanceof Error ? e.message : String(e))) limited.add(i);
+      }
     }
-    for (const log of logs) {
-      const { stealthAddress, ephemeralPubKey, metadata } = log.args as {
-        stealthAddress: `0x${string}`;
-        ephemeralPubKey: `0x${string}`;
-        metadata: `0x${string}`;
-      };
-      if (!stealthAddress || !ephemeralPubKey) continue;
-      const priv = checkAnnouncement(keys, stealthAddress, ephemeralPubKey, metadata);
-      if (!priv) continue;
-      const balanceWei = await c.getBalance({ address: stealthAddress });
-      out.push({
-        stealthAddress,
-        ephemeralPubKey,
-        blockNumber: log.blockNumber ?? 0n,
-        balanceWei,
-        balanceEth: formatEther(balanceWei),
-      });
-    }
+    return error;
+  };
+
+  const whole = await attempt(range);
+  if (whole === null) return out;
+  if (range.toBlock - range.fromBlock + 1n <= NARROW_RANGE) {
+    out.failed.push({ ...range, error: whole });
+    return out;
   }
-  return { payments: out, fromBlock: from, toBlock: head, complete: failedRanges.length === 0, failedRanges };
+  for (let to = range.toBlock; to >= range.fromBlock; to -= NARROW_RANGE) {
+    const from = to - NARROW_RANGE + 1n;
+    const piece = { fromBlock: from < range.fromBlock ? range.fromBlock : from, toBlock: to };
+    const error = await attempt(piece);
+    if (error !== null) out.failed.push({ ...piece, error: limited.size === clients.length ? whole : error });
+  }
+  return out;
 }
 
-export async function scanStealthPayments(
-  endpoint: string,
+/** The payments announced in ONE transaction. A receipt needs no log history. */
+export async function findStealthPayments(
+  c: Pick<PublicClient, 'getTransactionReceipt'>,
   keys: StealthKeys,
-  opts: StealthScanOptions = {},
+  hash: `0x${string}`,
 ): Promise<StealthPayment[]> {
-  const result = await scanStealthPaymentRange(chainClient(endpoint, 1, 30_000), keys, opts);
-  if (!result.complete && !opts.allowIncomplete) {
-    const first = result.failedRanges[0];
-    throw new Error(
-      `stealth scan incomplete at blocks ${first.fromBlock}-${first.toBlock}: ${first.error}`,
-    );
+  const receipt = await c.getTransactionReceipt({ hash });
+  const out: StealthPayment[] = [];
+  for (const log of receipt.logs) {
+    if (!sameAddress(log.address, ANNOUNCER)) continue;
+    try {
+      const { args } = decodeEventLog({ abi: [ANNOUNCEMENT_EVENT], data: log.data, topics: log.topics });
+      const hit = args.schemeId === SCHEME_ID ? paymentFromLog(keys, args, receipt.blockNumber) : null;
+      if (hit) out.push(hit);
+    } catch { /* another event of the same contract */ }
   }
-  return result.payments;
+  return out;
 }
 
 /** Sweep a discovered stealth payment to a destination address. */
@@ -580,19 +653,24 @@ export async function preflightStealthSend(
   const c = chainClient(endpoint, 1, 30_000);
   try {
     await c.call({ account: from, to: plan.announce.to, data: plan.announce.data });
-    const [transferEstimate, announceEstimate, gasPriceWei, fees, balance, nonce] = await Promise.all([
+    const [transferEstimate, announceEstimate, block, askedTip, balance, nonce] = await Promise.all([
       c.estimateGas({ account: from, to: plan.transfer.to, value: valueWei }),
       c.estimateGas({ account: from, to: plan.announce.to, data: plan.announce.data }),
-      c.getGasPrice(),
-      c.estimateFeesPerGas(),
+      c.getBlock({ blockTag: 'latest' }),
+      c.estimateMaxPriorityFeePerGas().catch(() => FALLBACK_PRIORITY_FEE_WEI),
       c.getBalance({ address: from }),
       c.getTransactionCount({ address: from, blockTag: 'pending' }),
     ]);
     const transferGas = withGasHeadroom(transferEstimate);
     const announceGas = withGasHeadroom(announceEstimate);
-    const maxFeePerGas = fees.maxFeePerGas ?? gasPriceWei;
-    const maxPriorityFeePerGas = fees.maxPriorityFeePerGas ?? 0n;
-    const feeCap = maxFeePerGas > maxPriorityFeePerGas ? maxFeePerGas : maxPriorityFeePerGas;
+    // The same limits as an ordinary send (completeDappTx): the node's tip is
+    // clamped, because the whole tip is paid whatever the base fee does.
+    if (block.baseFeePerGas === null || block.baseFeePerGas === undefined) {
+      throw new Error('that node answered a block with no base fee, but this chain has one');
+    }
+    const maxPriorityFeePerGas = askedTip > MAX_PRIORITY_FEE_WEI ? MAX_PRIORITY_FEE_WEI : askedTip;
+    const feeCap = (block.baseFeePerGas * 12n) / 10n + maxPriorityFeePerGas;
+    const gasPriceWei = block.baseFeePerGas + maxPriorityFeePerGas;
     const totalMaxWei = valueWei + ((transferGas + announceGas) * feeCap);
     if (balance < totalMaxWei) {
       throw new Error(
@@ -672,7 +750,7 @@ export async function announceStealthPlan(
 }
 
 export async function transferStealthPlan(
-  endpoint: string,
+  endpoints: string[],
   sender: SignerAccount,
   plan: StealthSendPlan,
   announceHash: `0x${string}`,
@@ -680,6 +758,6 @@ export async function transferStealthPlan(
   validateStealthSendPlan(plan, sender.address);
   // This primitive is safe on its own: callers cannot accidentally release
   // the transfer merely by forgetting the UI-level confirmation step.
-  await confirmStealthAnnouncement(endpoint, announceHash, plan);
-  return sendDappTx(endpoint, sender, plan.transfer, 1);
+  await confirmStealthAnnouncement(endpoints, announceHash, plan);
+  return sendDappTx(endpoints[0], sender, plan.transfer, 1);
 }

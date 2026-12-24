@@ -119,8 +119,9 @@ export async function isTorOn(): Promise<boolean> {
   if (!HAS_PROXY_API) return false;
   const d = await call<any>((cb) => ext.proxy.settings.get({}, cb));
   return IS_FIREFOX
-    ? d?.value?.proxyType === 'autoConfig' && String(d?.value?.autoConfigUrl ?? '').startsWith(PAC_DATA_PREFIX)
-    : d?.value?.mode === 'pac_script';
+    ? d?.levelOfControl === 'controlled_by_this_extension' && d?.value?.proxyType === 'autoConfig' && String(d?.value?.autoConfigUrl ?? '').startsWith(PAC_DATA_PREFIX)
+    // another extension, or the user, can have a script of their own
+    : d?.value?.mode === 'pac_script' && d?.levelOfControl === 'controlled_by_this_extension';
 }
 
 export async function setTorPac(pac: string): Promise<void> {
@@ -288,6 +289,13 @@ export function onTabChanged(fn: () => void): () => void {
       ext.tabs.onUpdated?.removeListener(ping);
     } catch { /* already gone */ }
   };
+}
+
+/** The worker says when the session ends, or when the vault changes under a window. */
+export function onWalletSession(fn: (news: 'locked' | 'vault-changed') => void): void {
+  ext?.runtime?.onMessage?.addListener((msg: any) => {
+    if (msg?.type === 'wallet-session' && (msg.news === 'locked' || msg.news === 'vault-changed')) fn(msg.news);
+  });
 }
 
 /** Keep every open wallet surface honest when a dapp-approved switch lands. */

@@ -15,6 +15,15 @@ export interface ApproveCall {
 
 const APPROVE_SELECTOR = '0x095ea7b3';
 
+/**
+ * The EVM reads calldata past its end as zeros, so an approve() with its last
+ * bytes cut off is still an approve() to a contract that does not check the
+ * length. A strict decoder called it "not an approval". Read it as the EVM does.
+ */
+function zeroPadded(data: string, words: number): `0x${string}` {
+  return data.padEnd(10 + 64 * words, '0') as `0x${string}`;
+}
+
 /** 2^256 - 1 — the classic "trust me forever" allowance */
 export const MAX_UINT256 = (1n << 256n) - 1n;
 
@@ -28,7 +37,7 @@ export function decodeApprove(
 ): ApproveCall | null {
   if (!to || !data || !data.toLowerCase().startsWith(APPROVE_SELECTOR)) return null;
   try {
-    const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data });
+    const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data: zeroPadded(data, 2) });
     if (functionName !== 'approve') return null;
     const [spender, amount] = args as readonly [`0x${string}`, bigint];
     return { token: to, spender, amount };
@@ -115,7 +124,8 @@ const UNLIMITED_RAW = 1n << 159n;
  * a strict decoder here is a bypass. Trailing bytes are ignored, as the EVM does.
  */
 function decodeSetApprovalForAll(to: `0x${string}`, data: string): Grant | null {
-  if (!/^0x[0-9a-f]+$/.test(data) || data.length < 10 + 128) return null;
+  data = zeroPadded(data, 2);
+  if (!/^0x[0-9a-f]+$/.test(data)) return null;
   const operatorWord = data.slice(10, 74);
   const approvedWord = data.slice(74, 138);
   // an address word with bits above 160 set would revert; it grants nothing
@@ -134,6 +144,8 @@ const DAI_PERMIT_SELECTOR = '0x8fcbaf0c';
 const ALLOWED_WORD = 10 + 64 * 4;
 
 function decodeDirectGrant(to: `0x${string}`, data: string): Grant | null {
+  if (data.length < 10) return null;
+  data = zeroPadded(data, 8);
   if (data.startsWith(SET_APPROVAL_FOR_ALL_SELECTOR)) return decodeSetApprovalForAll(to, data);
   if (data.startsWith(DAI_PERMIT_SELECTOR) && /[1-9a-f]/.test(data.slice(ALLOWED_WORD, ALLOWED_WORD + 64))) {
     // any nonzero word is "true" to an older contract, and viem refuses all but 1

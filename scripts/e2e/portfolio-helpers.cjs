@@ -329,7 +329,66 @@ async function setPortfolioCurrencySelection(pg, currency) {
   await assertPortfolioCurrencySelection(pg, currency, `after choosing ${currency}`);
 }
 
+// Use only the offline demo. Its asset quantities must stay tied to the
+// address when a watch becomes the first or only member of a portfolio.
+async function createDemoPortfolio(pg) {
+  const click = (name) => pg.getByRole('button', { name, exact: true }).click();
+  const watch = '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf';
+  const key = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+  await click('Manage portfolios');
+  await click('+ Track wallet');
+  const input = pg.getByLabel('EVM address or public key');
+  await input.fill(key.slice(2));
+  await click('Track wallet');
+  await pg.getByRole('alert').waitFor();
+  await input.fill(key);
+  await pg.getByText(watch, { exact: true }).waitFor();
+  await pg.getByLabel('Label (optional)').fill('Treasury');
+  await click('Track wallet');
+  await click('Wallets');
+  const row = pg.locator('.portfolio-row-toggle').filter({ hasText: 'Treasury' });
+  const value = await row.locator('.portfolio-row-value').textContent();
+  assert((await row.textContent()).includes('Watch only'), 'missing read-only label');
+  await click('Manage portfolios');
+  await click('+ New portfolio');
+  await pg.getByLabel('Portfolio name').fill('Shared');
+  await pg.getByRole('checkbox', { name: /Include wallet Treasury/ }).check();
+  await pg.locator('.portfolio-filter-members input').first().check();
+  await click('Save');
+  await pg.locator('.portfolio-scope').filter({ hasText: '2 wallets' }).waitFor();
+  await click('Manage portfolios');
+  await click('Edit Shared');
+  await pg.getByLabel('Portfolio name').fill('Public');
+  await pg.locator('.portfolio-filter-members input').first().uncheck();
+  await click('Save');
+  await pg.locator('.portfolio-scope').filter({ hasText: '1 wallet' }).waitFor();
+  assert(await row.locator('.portfolio-row-value').textContent() === value, 'watch balance changed in subset');
+  await resetPortfolioFilters(pg);
+  assert(await pg.locator('.portfolio-row-toggle').count() === 1, 'reset escaped subset');
+}
+
+async function verifyDemoPortfolioAfterReload(pg) {
+  const click = (name) => pg.getByRole('button', { name, exact: true }).click();
+  await pg.getByRole('heading', { name: 'Public', exact: true }).waitFor();
+  await pg.locator('.portfolio-row-toggle').filter({ hasText: 'Treasury' }).waitFor();
+  assert(await pg.locator('.portfolio-row-toggle').count() === 1, 'reload escaped subset');
+  await click('Manage portfolios');
+  await click('Edit watch Treasury');
+  await click('Stop tracking');
+  await click('Confirm');
+  await pg.getByText('No wallets selected.').waitFor();
+  await click('Manage portfolios');
+  await click('Edit Public');
+  await click('Delete portfolio');
+  await click('Confirm');
+  await click('Assets');
+  await pg.locator('.portfolio-row-toggle').first().waitFor();
+  console.log('PORTFOLIO: public key, mixed membership, rename, reload, watch removal and deletion passed');
+}
+
 module.exports = {
+  createDemoPortfolio,
+  verifyDemoPortfolioAfterReload,
   assert,
   assertWalletHeaderVisible,
   assertNoHorizontalScroll,

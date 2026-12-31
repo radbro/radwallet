@@ -52,7 +52,6 @@ import {
   type PriceFeedConfig,
   type DexChartConfig,
   type CustomChainConfig,
-  type PortfolioGrouping,
   type PortfolioHolding,
   type SpotPrice,
   discoverAssets,
@@ -85,6 +84,10 @@ import { mergeAdded, mergeFields, parseAdded, sharedValue } from './shared.js';
 import { kv, readVault, requestPersistence, VAULT_EXISTS } from './storage.js';
 import { savedContacts, loadAddressBook, saveContact, type AddressBookContact } from './addressbook.js';
 import { loadWalletList, forgetWalletGroupLayout, resetWalletList } from './wallet-list.js';
+import {
+  cleanPortfolioSettings, hydratePortfolioSettings, portfolioSettings, selectedPortfolio,
+  trackedWallets, removeWallets, type PortfolioWallet,
+} from './portfolio-settings.js';
 import { updateStatus } from './history.js';
 import { readBalanceSnapshot, writeBalanceSnapshot, pruneBalanceSnapshots } from './balancecache.js';
 import { trackTokensForSettledReceipt, type SwapTrackToken } from './swaptrack.js';
@@ -421,25 +424,15 @@ export const portfolioUpdatedAt = signal<number | null>(null);
 export const portfolioErrors = signal<Record<string, string>>({});
 export const portfolioStale = signal(true);
 
-export interface PortfolioSettings {
-  active: boolean;
-  currency: 'usd' | 'eth';
-  groupBy: PortfolioGrouping;
-  excludedWallets: string[];
-  excludedAssets: string[];
-  excludedChains: number[];
-}
+// This list never enters the vault, signer picker, or site permissions.
+export const portfolioWallets = computed(() => trackedWallets(accounts.value, portfolioSettings.value.watches));
+export const portfolioMembers = computed(() => {
+  const item = selectedPortfolio.value;
+  if (!item) return portfolioWallets.value;
+  const ids = new Set(item.members);
+  return portfolioWallets.value.filter((a) => ids.has(a.address.toLowerCase()));
+});
 
-const DEFAULT_PORTFOLIO_SETTINGS: PortfolioSettings = {
-  active: false,
-  currency: 'usd',
-  groupBy: 'assets',
-  excludedWallets: [],
-  excludedAssets: [],
-  excludedChains: [],
-};
-
-export const portfolioSettings = signal<PortfolioSettings>({ ...DEFAULT_PORTFOLIO_SETTINGS });
 /**
  * The address whose LIVE sweep is on screen, '' while the rows are a cached
  * snapshot or nothing. A cache read that lands after the chain has answered
@@ -792,50 +785,12 @@ export async function confirmBackup(): Promise<void> {
   screen.value = approveMode ? 'approve' : 'home';
 }
 
-function cleanStrings(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value
-    .filter((v): v is string => typeof v === 'string')
-    .map((v) => v.trim().toLowerCase())
-    .filter(Boolean))];
-}
-
-function cleanPortfolioSettings(raw: unknown): PortfolioSettings {
-  const p = raw && typeof raw === 'object' ? raw as Partial<PortfolioSettings> : {};
-  const groupBy: PortfolioGrouping = p.groupBy === 'wallets' || p.groupBy === 'groups' ? p.groupBy : 'assets';
-  return {
-    active: p.active === true,
-    currency: p.currency === 'eth' ? 'eth' : 'usd',
-    groupBy,
-    excludedWallets: cleanStrings(p.excludedWallets),
-    excludedAssets: cleanStrings(p.excludedAssets),
-    excludedChains: Array.isArray(p.excludedChains)
-      ? [...new Set(p.excludedChains.map(Number).filter((id) => CHAIN_IDS.includes(id)))]
-      : [],
-  };
-}
-
-export async function hydratePortfolioSettings(): Promise<void> {
-  await portfolioSettingsWrite;
-  const raw = await storage.get('portfolioSettings');
-  if (!raw) return;
-  try {
-    portfolioSettings.value = cleanPortfolioSettings(JSON.parse(raw));
-  } catch {
-    portfolioSettings.value = { ...DEFAULT_PORTFOLIO_SETTINGS };
-  }
-}
-
-let portfolioSettingsWrite: Promise<void> = Promise.resolve();
-
-export function setPortfolioSettings(patch: Partial<PortfolioSettings>): void {
-  const next = cleanPortfolioSettings({ ...portfolioSettings.value, ...patch });
-  portfolioSettings.value = next;
-  portfolioSettingsWrite = portfolioSettingsWrite
-    .catch(() => {})
-    .then(() => storage.set('portfolioSettings', JSON.stringify(next)))
-    .catch(sayError);
-}
+// Changing membership during a scan invalidates its in-flight results. A
+// filter or currency change uses the same balances and needs no new RPCs.
+export const portfolioScope = computed(() => JSON.stringify(portfolioMembers.value.map(
+  (a) => [a.address, a.groupId, a.groupLabel, a.label],
+)));
+portfolioScope.subscribe(clearPortfolioSnapshot);
 
 /**
  * Show an error to the user. 'locked' is not a message anyone can act on —
@@ -1129,9 +1084,12 @@ let wantedAddress = '';
  * point prompting a PWA user to keep data they have not created yet.
  */
 async function applyWrite(w: SessionWrite): Promise<void> {
+  const remaining = new Set(w.status.accounts.map((a) => a.address.toLowerCase()));
+  const forgotten = accounts.value.filter((a) => !remaining.has(a.address.toLowerCase()));
   vaultBlob.value = w.vault;
   void requestPersistence();
   applyStatus(w.status);
+  if (forgotten.length) await removeWallets(forgotten.map((a) => a.address)).catch(sayError);
   // a forgotten wallet leaves no cached rows behind
   void pruneBalanceSnapshots(accounts.value.map((a) => a.address)).catch(() => {});
   // adding or renaming a wallet changes what is on screen, so re-read it.
@@ -2053,30 +2011,13 @@ export function rotateNow(): void {
 /**
  * Value every wallet, not just the open one.
  *
- * This is the expensive, privacy-relevant one and it runs ONLY when the wallet
- * drawer is opened: it sweeps every account on every scanned chain. Each
- * account goes through ITS OWN pinned endpoint, so the pool still spreads your
- * address set across nodes rather than handing one node the lot — which is the
- * mitigation, not a cure. Wallet sweeps run two at a time; token prices contain
- * no address or balance size, so one quote map per chain is shared by all of
- * them instead of repeating the same pool calls for every account.
+ * The wallet drawer reads vault accounts only. Portfolio reads its selected
+ * members. Each address uses its own pinned endpoint. Price quotes are shared.
  */
 type WalletSweepSnapshot = {
-  account: WalletAccount;
+  account: PortfolioWallet;
   sweeps: Awaited<ReturnType<typeof sweepChains>>;
 };
-
-function uniqueAccountsForPortfolio(list: WalletAccount[]): WalletAccount[] {
-  const seen = new Set<string>();
-  const out: WalletAccount[] = [];
-  for (const a of list) {
-    const address = a.address.toLowerCase();
-    if (seen.has(address)) continue;
-    seen.add(address);
-    out.push(a);
-  }
-  return out;
-}
 
 function portfolioErrorKey(address: string, chainIdIn: number): string {
   return `${address.toLowerCase()}:${chainIdIn}`;
@@ -2100,11 +2041,13 @@ function scaledDemoBalance(b: TokenBalance, bps: number): TokenBalance {
   };
 }
 
-function demoPortfolioHoldings(snapshotAccounts: WalletAccount[]): PortfolioHolding[] {
+function demoPortfolioHoldings(snapshotAccounts: PortfolioWallet[]): PortfolioHolding[] {
   const base = demoBalances();
   const scales = [10_000, 1_250, 275, 40];
-  return snapshotAccounts.flatMap((accountIn, i) => {
-    const scale = scales[i] ?? 25;
+  // A subset must not promote its first wallet to the largest demo balance.
+  const order = portfolioWallets.value.map((a) => a.address);
+  return snapshotAccounts.flatMap((accountIn) => {
+    const scale = scales[order.indexOf(accountIn.address)] ?? 25;
     return base
       .map((b) => scaledDemoBalance(b, scale))
       .filter((b) => b.raw > 0n)
@@ -2155,30 +2098,41 @@ function holdingsFromSnapshot(
   return out;
 }
 
-export async function valueAllWallets(): Promise<void> {
-  if (!IS_EXTENSION && DEMO) {
-    const snapshotAccounts = uniqueAccountsForPortfolio(accounts.value);
-    const holdings = demoPortfolioHoldings(snapshotAccounts);
-    portfolioHoldings.value = holdings;
-    portfolioUpdatedAt.value = Date.now();
-    portfolioErrors.value = {};
-    portfolioStale.value = false;
-    walletValues.value = Object.fromEntries(snapshotAccounts.map((a) => [
-      a.address,
-      holdings
-        .filter((h) => h.walletAddress.toLowerCase() === a.address.toLowerCase())
-        .reduce((total, h) => total + (h.ethValue ?? 0), 0),
-    ]));
-    return;
+type ValuationScope = 'vault' | 'portfolio';
+let requestedScope: ValuationScope = 'vault';
+
+function valuationWallets(scope: ValuationScope): PortfolioWallet[] {
+  return scope === 'portfolio' ? portfolioMembers.value : trackedWallets(accounts.value, []);
+}
+
+export async function valueAllWallets(scope: ValuationScope = 'vault'): Promise<void> {
+  if (!accounts.value.length) return;
+  if (requestedScope !== scope) {
+    requestedScope = scope;
+    clearPortfolioSnapshot();
   }
-  if (valuingWallets.value || accounts.value.length === 0) return;
+  if (valuingWallets.value) return;
   valuingWallets.value = true;
   try {
-    // A balance change mid-run (focus, a confirmed transaction, HOME's own
-    // sweep) discards the run so it cannot publish old numbers. Start over
-    // rather than leaving a stale snapshot nobody asked to keep.
+    // A membership or balance change during pricing invalidates that pass.
     for (let attempt = 0; attempt < 3 && accounts.value.length > 0; attempt++) {
-      if (await valueAllWalletsOnce()) return;
+      const targets = valuationWallets(requestedScope);
+      if ((!IS_EXTENSION && DEMO) || !targets.length) {
+        const holdings = demoPortfolioHoldings(targets);
+        portfolioHoldings.value = holdings;
+        portfolioUpdatedAt.value = Date.now();
+        portfolioErrors.value = {};
+        portfolioStale.value = false;
+        const values = { ...walletValues.value };
+        for (const a of targets) {
+          if (a.groupId === 'watch') continue;
+          values[a.address] = holdings.filter((h) => h.walletAddress === a.address)
+            .reduce((total, h) => total + (h.ethValue ?? 0), 0);
+        }
+        walletValues.value = values;
+        return;
+      }
+      if (await valueAllWalletsOnce(targets)) return;
     }
   } finally {
     walletValueProgress.value = null;
@@ -2187,11 +2141,10 @@ export async function valueAllWallets(): Promise<void> {
 }
 
 /** one valuation pass; false when a newer balance change made it stale */
-async function valueAllWalletsOnce(): Promise<boolean> {
+async function valueAllWalletsOnce(snapshotAccounts: PortfolioWallet[]): Promise<boolean> {
   const epoch = portfolioEpoch;
   const started = ++sweepsStarted;
   portfolioStale.value = true;
-  const snapshotAccounts = uniqueAccountsForPortfolio(accounts.value);
   walletValueProgress.value = `0/${snapshotAccounts.length}`;
   if (usdRate.value === null) {
     usdRate.value = await readUsdRate();
@@ -2268,6 +2221,7 @@ async function valueAllWalletsOnce(): Promise<boolean> {
 
   const nextWalletValues = { ...walletValues.value };
   for (const a of snapshotAccounts) {
+    if (a.groupId === 'watch') continue;
     const lower = a.address.toLowerCase();
     const attempted = snapshots.find((snapshot) => snapshot.account.address.toLowerCase() === lower);
     const total = nextHoldings
@@ -2317,7 +2271,7 @@ async function valueAllWalletsOnce(): Promise<boolean> {
 
 /** every wallet added up, in ETH */
 export const allWalletsEth = computed(() =>
-  uniqueAccountsForPortfolio(accounts.value).reduce((n, a) => n + (walletValues.value[a.address] ?? 0), 0),
+  valuationWallets('vault').reduce((n, a) => n + (walletValues.value[a.address] ?? 0), 0),
 );
 
 export { usd };

@@ -889,6 +889,39 @@ async function checkSigning(popup, check) {
     check('firefox docked portfolio setting persists back to popup',
       popPortfolio.selected === 'USD' && !popPortfolio.total.eth,
       JSON.stringify(popPortfolio));
+    // The watch must survive a real popup-to-sidebar change without joining
+    // the background session's list of signers.
+    const signerAddresses = () => wd('POST', `${S()}/execute/async`, {
+      script: `const done = arguments[0];
+        chrome.runtime.sendMessage({ t: 'sess.status' }, ({ accounts }) =>
+          done(accounts.map((a) => a.address)));`,
+      args: [],
+    });
+    const beforeWatch = await signerAddresses();
+    await click('.portfolio-manage');
+    await clickText('+ Track wallet', '.portfolio-manager button');
+    await type('.portfolio-manager textarea', '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798');
+    await type('.portfolio-manager input.field', 'Treasury');
+    await clickText('Track wallet', '.portfolio-manager .drawerfoot button');
+    await waitFor(async () => !(await $('.portfolio-manager')), 'watch save');
+    await click('.portfolio-manage');
+    await clickText('+ New portfolio', '.portfolio-manager button');
+    await type('.portfolio-manager input.field', 'Public');
+    await click('.portfolio-manager input[aria-label^="Include wallet Treasury"]');
+    await clickText('Save', '.portfolio-manager .drawerfoot button');
+    await waitFor(() => $('.portfolio-heading h1[title="Public"]'), 'named portfolio selection');
+    await gotoExtensionPage(`moz-extension://${EXT_UUID}/index.html?panel=1`);
+    await waitFor(() => $('.portfolio-heading h1[title="Public"]'), 'sidebar with Public selected');
+    await clickText('FILTERS', 'button');
+    await waitFor(() => $('input[aria-label^="Include wallet Treasury"]:checked'), 'saved watch in sidebar');
+    const memberCount = await wd('POST', `${S()}/execute/sync`, {
+      script: "return document.querySelectorAll('.portfolio-filter-members input').length;", args: [],
+    });
+    check('firefox watch-only portfolio persists without changing signers',
+      memberCount === 1 && beforeWatch.length > 0 && JSON.stringify(await signerAddresses()) === JSON.stringify(beforeWatch));
+    await clickText('Done', '.portfolio-filters button');
+    await gotoExtensionPage(popup);
+    await waitFor(() => $('.portfolio-heading h1[title="Public"]'), 'return to named portfolio');
     await clickText('Wallet', '.portfolio-nav button');
     await clickText('HOME', '.tabbar .tab');
     await waitFor(async () => (await text()).includes('RECEIVE'), 'home after portfolio checks');

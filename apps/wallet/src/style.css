@@ -663,7 +663,26 @@ label.row input:disabled + span{color:#9c9c9c}
 .portfolio-page{padding:0 12px; flex:1; min-height:0; overflow-y:auto; gap:0; background:#000}
 .portfolio-heading{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:6px 0;
   min-width:0; flex-shrink:0; border-bottom:1px solid #333}
-.portfolio-heading h1{font:700 25px 'Times New Roman',serif; color:#fff; min-width:0}
+.portfolio-heading h1{font:700 25px 'Times New Roman',serif; color:#fff; min-width:0;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 1 90px}
+.portfolio-heading h1.named{font-size:19px}
+.portfolio-manager .act,.portfolio-heading .portfolio-manage{color:var(--yl); font-size:12px}
+.portfolio-heading .portfolio-manage{min-width:var(--tap-size,44px); min-height:var(--tap-size,44px); padding:0 4px}
+.portfolio-manager .drawerbody{overflow-wrap:anywhere; font-size:13px; padding-top:12px}
+.portfolio-manager h3{margin:20px 0 4px; font:700 19px 'Times New Roman',serif; color:#fff}
+.portfolio-manager .block{margin:10px 0; font:700 13px 'Courier New',monospace}
+.portfolio-manager button,.portfolio-manager input.field{min-height:var(--tap-size,44px)}
+.portfolio-manager .field{font-size:13px; margin:5px 0 10px}
+.portfolio-manager .note{margin-bottom:8px; font-size:11px}
+.portfolio-choice{display:flex; align-items:center; gap:10px; padding:4px 0; border-bottom:1px solid #333}
+.portfolio-choice > :first-child{flex:1; min-width:0; color:#eee; padding:5px 0}
+.portfolio-choice .act{min-width:var(--tap-size,44px)}
+.portfolio-choice small{display:block; color:#aaa; margin-top:3px}
+.portfolio-choice .portfolio-open{background:none; border:0; font:inherit; cursor:pointer; text-align:left; overflow-wrap:anywhere}
+.portfolio-choice .portfolio-open[aria-pressed=true]{color:var(--yl)}
+.portfolio-address{overflow-wrap:anywhere; margin-bottom:12px; color:#fff; user-select:all}
+.portfolio-warning{padding:8px 10px; color:#ff8c8c; font-size:12px; overflow-wrap:anywhere}
+.portfolio-check{overflow-wrap:anywhere}
 .portfolio-currency{display:flex; flex-shrink:0; border:1px solid var(--yl)}
 .portfolio-currency button{background:#000; color:var(--yl); border:0; font:700 12px 'Courier New',monospace;
   min-height:var(--tap-size,44px); min-width:var(--tap-size,44px); padding:0 8px; cursor:pointer}

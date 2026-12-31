@@ -1,6 +1,6 @@
 # RADWALLET privacy policy
 
-Last updated: 2026-12-28.
+Last updated: 2026-12-31.
 
 RADWALLET is a self-custody wallet for EVM blockchains. 10xdegen, an individual
 developer, develops it. The source is public under GPL-3.0 at
@@ -25,10 +25,11 @@ extension deletes it. Save your seed phrases and imported keys first.
 
 | Data | How the wallet stores it |
 |---|---|
-| Seed phrases, imported private keys, wallet names, and labels | In one vault encrypted with AES-256-GCM. The key comes from your password through PBKDF2 with 600,000 iterations. The wallet does not store your password. |
+| Seed phrases, imported private keys, and names and labels for signing wallets | In one vault encrypted with AES-256-GCM. The key comes from your password through PBKDF2 with 600,000 iterations. The wallet does not store your password. |
 | Unlocked session | In the extension's background process. An encrypted copy in memory-only session storage lets the session survive a restart of that process. Its key is non-extractable and stays in the extension's own IndexedDB. Locking the wallet deletes both. A browser restart clears the encrypted copy. |
 | Settings | Networks, RPC nodes, display choices, auto-lock time, privacy choices, and custom tokens and collections. This data is not encrypted by the wallet. |
 | Optional indexer API keys | With the settings. They are outside the encrypted vault. |
+| Portfolios | Names, member addresses, watched addresses and their labels, filters, and the selected portfolio. The wallet converts a public key to an address locally. It does not save the public key. |
 | Address book | The names and addresses you save. |
 | Connected sites | Each site you connected and the wallet addresses it can see. |
 | Selected wallet | The address of the wallet you last selected. |
@@ -77,6 +78,9 @@ hosts and needs two equal answers. It does this for an ENS name, for the decimal
 of a token that is not on its list, for a stealth send, and for the balance of a
 stealth payment that you move. Each of those nodes sees the question. If only one
 host can answer, as on Robinhood, the wallet uses that one answer.
+
+Portfolio balance checks send the member addresses to RPC nodes. This
+includes watched addresses. Display filters do not limit these requests.
 
 One node can learn that several addresses are yours. Two of your addresses can
 have the same node. A refresh of all wallets asks about each of them in a short

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { PortfolioFilters, PortfolioHolding, WalletAccount } from '../src/index.js';
-import { buildPortfolioView, portfolioAssetId } from '../src/index.js';
+import { buildPortfolioView, portfolioAddress, portfolioAssetId } from '../src/index.js';
 
 const A = '0x00000000000000000000000000000000000000a1' as const;
 const B = '0x00000000000000000000000000000000000000b2' as const;
@@ -204,4 +204,16 @@ test('portfolio: the wallets inside a row rank by what they hold, unpriced last'
   const wallets = buildPortfolioView(holdings, [a, b, c], noFilters, 'wallets');
   const walletA = wallets.rows.find((r) => r.id === A.toLowerCase())!;
   assert.deepEqual(walletA.holdings.map((h) => h.symbol), ['ETH', 'RAD', 'DUST']);
+});
+
+test('portfolio: compressed, uncompressed, raw and address forms identify the same EVM wallet', () => {
+  const x = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+  const y = '483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8';
+  const address = '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf';
+  for (const input of ['02' + x, '0x04' + x + y, x + y, address, address.toLowerCase()]) {
+    assert.equal(portfolioAddress('  ' + input + ' '), address);
+  }
+  for (const invalid of [x, '0x' + x, '04' + x, '02' + 'f'.repeat(64), x + x, 'words', address.replace('E', 'e')]) {
+    assert.equal(portfolioAddress(invalid), null);
+  }
 });

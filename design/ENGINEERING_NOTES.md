@@ -6,7 +6,13 @@ and third-party behavior before changing an integration.
 ## Wallet and session
 
 - The vault uses AES-256-GCM with PBKDF2 at 600,000 iterations.
-- Wallet labels and names belong inside the encrypted vault.
+- Keep signing wallet labels and names inside the encrypted vault.
+- Only portfolio views can include watched addresses. A watch has no signer
+  index. Keep watched addresses out of the wallet drawer and its totals.
+  Portfolio membership uses addresses. Invalidate a pending balance read
+  when the member list changes. Its length alone can stay the same.
+- The demo assigns each wallet a balance by its position in the full list.
+  Keep that position when a portfolio selects a subset.
 - Imported keys cannot be restored from a seed phrase.
 - A screen must not derive keys or re-seal a vault.
 - Secret reveal requires a fresh password check.

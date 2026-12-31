@@ -1237,6 +1237,7 @@ function assertNoHorizontalScroll(layout, label) {
     await dialog.locator('.portfolio-check input').first().uncheck();
   });
   await portfolio.assertPortfolioEmptyFilterAndReset(page, 'PWA portfolio');
+  await portfolio.createDemoPortfolio(page);
   // A page that already holds a vault must never show WELCOME while it boots.
   // The first render used to be WELCOME until storage and the session
   // answered, so a slow approval window told the user they had no wallet.
@@ -1263,6 +1264,7 @@ function assertNoHorizontalScroll(layout, label) {
     await page.press('input[placeholder="password"]', 'Enter');
   }
   await page.locator('.portfolio-page').waitFor({ timeout: 30000 });
+  await portfolio.verifyDemoPortfolioAfterReload(page);
   await portfolio.assertPortfolioCurrency(page, 'USD', 'PWA portfolio after reload');
   await page.setViewportSize({ width: 372, height: 600 });
   await page.waitForTimeout(250);

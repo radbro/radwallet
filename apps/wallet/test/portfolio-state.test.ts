@@ -16,6 +16,7 @@ import {
 } from '@radwallet/core';
 import {
   accounts,
+  allWalletsEth,
   assetEth,
   balances,
   customTokens,
@@ -24,6 +25,8 @@ import {
   portfolioErrors,
   portfolioEth,
   portfolioHoldings,
+  portfolioMembers,
+  portfolioWallets,
   portfolioStale,
   portfolioUpdatedAt,
   usdRate,
@@ -32,6 +35,11 @@ import {
   walletValueProgress,
   walletValues,
 } from '../src/state.ts';
+import {
+  cleanPortfolioSettings, deletePortfolio, hydratePortfolioSettings, portfolioFilters,
+  portfolioSettings, removeWallets, savePortfolio, saveWatch, selectPortfolio, setFilters,
+} from '../src/portfolio-settings.js';
+import { kv } from '../src/storage.js';
 
 const ADDRESS = '0x00000000000000000000000000000000000000a1' as const;
 const TOKEN = '0x00000000000000000000000000000000000000b0' as const;
@@ -302,5 +310,90 @@ test('portfolio state: stale mark during pricing discards that pass, then a fres
       id,
       { endpoints: [...CHAINS[id].defaultEndpoints], epoch: 0 },
     ]));
+  }
+});
+
+const PUBLIC_KEY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+const WATCH = '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf';
+
+test('saved portfolios isolate filters and membership, survive reload and remove watches everywhere', async (t) => {
+  let stored = JSON.stringify({ currency: 'eth', excludedChains: [1] });
+  t.mock.method(kv, 'get', async () => stored);
+  t.mock.method(kv, 'set', async (_key: string, value: string) => { stored = value; });
+  accounts.value = [account()];
+  t.after(() => {
+    portfolioSettings.value = cleanPortfolioSettings(null);
+    accounts.value = [];
+  });
+  await hydratePortfolioSettings();
+  await saveWatch(PUBLIC_KEY, 'Treasury', accounts.value, false, '');
+  assert.ok(!stored.includes(PUBLIC_KEY));
+  assert.equal(portfolioSettings.value.currency, 'eth');
+  assert.deepEqual(portfolioFilters.value.excludedChains, [1]);
+  await assert.rejects(saveWatch(WATCH.toLowerCase(), '', accounts.value, false, ''), /already tracked/);
+  await assert.rejects(saveWatch(ADDRESS, '', accounts.value, false, ''), /already tracked/);
+  await savePortfolio('', 'Shared', [WATCH, ADDRESS, WATCH.toLowerCase()]);
+  await setFilters({ excludedWallets: [ADDRESS] });
+  await savePortfolio('', 'Public', [WATCH]);
+  await assert.rejects(savePortfolio('', ' shared ', []), /different/);
+  await assert.rejects(savePortfolio('', '   ', []), /name/);
+  await savePortfolio('Public', 'Treasury', [WATCH]);
+  portfolioSettings.value = cleanPortfolioSettings(null);
+  await hydratePortfolioSettings();
+  assert.equal(portfolioSettings.value.selected, 'Treasury');
+  assert.deepEqual(portfolioMembers.value.map((a) => a.address), [WATCH]);
+  assert.deepEqual(portfolioFilters.value.excludedWallets, []);
+  assert.deepEqual(portfolioFilters.value.excludedChains, []);
+  assert.equal('index' in portfolioMembers.value[0], false);
+  await selectPortfolio('Shared');
+  assert.deepEqual(portfolioFilters.value.excludedWallets, [ADDRESS]);
+  assert.deepEqual(portfolioMembers.value.map((a) => a.address), [ADDRESS, WATCH]);
+  await removeWallets([WATCH], accounts.value);
+  assert.deepEqual(portfolioSettings.value.portfolios.map((p) => p.members), [[ADDRESS], []]);
+  await selectPortfolio('Treasury');
+  assert.deepEqual(portfolioMembers.value, []);
+  await deletePortfolio('Treasury');
+  assert.equal(portfolioSettings.value.selected, '');
+  assert.deepEqual(portfolioFilters.value.excludedChains, [1]);
+  assert.equal(portfolioSettings.value.portfolios.length, 1);
+});
+
+test('watch-only RPC results never enter vault totals or HOME, even when membership changes during pricing', async () => {
+  const rpc = await slowPricingRpc();
+  resetPortfolioState();
+  try {
+    accounts.value = [account()];
+    const configure = (address: string) => {
+      portfolioSettings.value = cleanPortfolioSettings({
+        selected: 'Watch', portfolios: [{ name: 'Watch', members: [address] }],
+        watches: [{ address: WATCH, label: 'Treasury' }, { address: ADDRESS, label: 'Duplicate' }],
+      });
+    };
+    configure(ADDRESS);
+    assert.equal(portfolioWallets.value.length, 2);
+    assert.equal(portfolioWallets.value[0].label, 'wallet 1');
+    poolsAll.value = Object.fromEntries(SCAN_CHAIN_IDS.map((id) => [id, { endpoints: [rpc.url], epoch: 0 }]));
+    customTokens.value = { 1: [{ chainId: 1, address: TOKEN, symbol: 'MOCK', name: 'Token', decimals: 18 }] };
+    usdRate.value = 2000;
+    walletValues.value = { [ADDRESS]: 7 };
+    portfolioEth.value = 7;
+    const run = valueAllWallets('portfolio');
+    await timeout(rpc.pricingRequested, 2000, 'no pricing call');
+    configure(WATCH);
+    rpc.releasePricing();
+    await timeout(run, 3000, 'watch scan did not finish');
+    assert.ok(portfolioHoldings.value.length);
+    assert.ok(portfolioHoldings.value.every((h) => h.walletAddress === WATCH && h.groupLabel === 'Watch only'));
+    assert.deepEqual(walletValues.value, { [ADDRESS]: 7 });
+    assert.equal(allWalletsEth.value, 7);
+    assert.equal(portfolioEth.value, 7);
+    assert.deepEqual(balances.value, []);
+    await valueAllWallets();
+    assert.ok(portfolioHoldings.value.every((h) => h.walletAddress === ADDRESS));
+  } finally {
+    rpc.releasePricing();
+    await rpc.close();
+    portfolioSettings.value = cleanPortfolioSettings(null);
+    resetPortfolioState();
   }
 });

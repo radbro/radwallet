@@ -1,6 +1,21 @@
 import type { TokenBalance } from './chain.js';
-import { CHAINS } from './chains.js';
+import { secp256k1 } from '@noble/curves/secp256k1';
+import { publicKeyToAddress } from 'viem/accounts';
+import { CHAINS, normalizeContract } from './chains.js';
 import type { WalletAccount } from './keyring.js';
+
+/** A watch target has no signer index. Never accept a 32-byte private key. */
+export function portfolioAddress(input: string): `0x${string}` | null {
+  const hex = input.trim().replace(/^0x/i, '');
+  if (/^[0-9a-f]{40}$/i.test(hex)) return normalizeContract(`0x${hex}`);
+  if (!/^(?:0[23][0-9a-f]{64}|(?:04)?[0-9a-f]{128})$/i.test(hex)) return null;
+  try {
+    const point = secp256k1.ProjectivePoint.fromHex(hex.length === 128 ? '04' + hex : hex);
+    return publicKeyToAddress(`0x${point.toHex(false)}`);
+  } catch {
+    return null;
+  }
+}
 
 export interface PortfolioHolding extends TokenBalance {
   walletAddress: `0x${string}`;
@@ -135,7 +150,7 @@ function makeRow(grouping: PortfolioGrouping, id: string, rowHoldings: Portfolio
 
 export function buildPortfolioView(
   holdings: PortfolioHolding[],
-  accounts: WalletAccount[],
+  accounts: Pick<WalletAccount, 'address'>[],
   filters: PortfolioFilters,
   grouping: PortfolioGrouping,
 ): PortfolioView {

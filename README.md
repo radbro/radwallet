@@ -31,8 +31,27 @@ Browser-store submission requires the review in [STORE.md](STORE.md).
 ### Wallets and assets
 
 - Keep multiple seed phrases and imported keys in one encrypted vault.
-- Save wallet names and labels inside the encrypted vault.
+- Save names and labels for signing wallets inside the encrypted vault.
 - View tokens, NFTs, portfolio balances, contacts, and local history.
+
+### Watch wallets and group them into portfolios
+
+Open **Portfolio → Manage**. Choose **+ Track wallet**. Paste an EVM address
+or a hex secp256k1 public key. You can use a compressed or uncompressed key.
+Check the address before you save it. Never paste a private key or seed
+phrase here. Watching an address gives no signing access.
+
+Choose **+ New portfolio**. Enter a name. Select any combination of your
+wallets and watched addresses. Choose **Save**. A wallet can belong to
+several portfolios. Open **Manage** to switch portfolios or edit a name
+or membership. **All wallets** includes new wallets automatically.
+Each portfolio keeps its own filters. **Reset filters** keeps the membership.
+
+The wallet saves watched addresses, optional labels, and portfolio settings
+on your device outside the encrypted vault. RPC nodes see the addresses
+during balance checks. Deleting a portfolio keeps its wallets.
+**Stop tracking** removes a watched address from all portfolios. A wallet
+that you also hold in the vault keeps its membership.
 
 ### Transactions and dapps
 

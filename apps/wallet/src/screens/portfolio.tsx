@@ -5,10 +5,14 @@ import {
   type PortfolioHolding, type PortfolioRow, type PortfolioGrouping,
 } from '@radwallet/core';
 import {
-  accounts, groups, screen, assetKey, portfolioHoldings, portfolioUpdatedAt,
-  portfolioErrors, portfolioStale, portfolioSettings, setPortfolioSettings,
+  portfolioMembers, portfolioScope, screen, assetKey, portfolioHoldings, portfolioUpdatedAt,
+  portfolioErrors, portfolioStale,
   valueAllWallets, valuingWallets, walletValueProgress, usdRate, usdRateError, usd, sayError,
 } from '../state.js';
+import {
+  portfolioSettings, portfolioFilters, updatePortfolioView, setFilters, EMPTY_FILTERS,
+} from '../portfolio-settings.js';
+import { PortfolioManager, WalletChecks, CheckRow } from './portfolio-manager.js';
 import { IconBtn, useModalDialog } from '../bits.js';
 
 const COLORS = ['#ffe000', '#fff27a', '#39ff14', '#b26bff', '#9be7ff'];
@@ -33,11 +37,11 @@ export function PortfolioNavigation() {
   const active = screen.value === 'portfolio';
   return <nav class="portfolio-nav" aria-label="Wallet and portfolio">
     <button aria-current={!active ? 'page' : undefined} onClick={() => {
-      setPortfolioSettings({ active: false });
+      void updatePortfolioView({ active: false }).catch(sayError);
       screen.value = 'home';
     }}>Wallet</button>
     <button aria-current={active ? 'page' : undefined} onClick={() => {
-      setPortfolioSettings({ active: true });
+      void updatePortfolioView({ active: true }).catch(sayError);
       screen.value = 'portfolio';
     }}>Portfolio</button>
   </nav>;
@@ -116,14 +120,8 @@ function RowDetail({ row, grouping }: { row: PortfolioRow; grouping: PortfolioGr
 
 type FilterTab = 'Wallets' | 'Assets' | 'Networks';
 
-function CheckRow({ label, title, detail, checked, mixed, onChange }: {
-  label: string; title: string; detail?: string; checked: boolean; mixed?: boolean; onChange: () => void;
-}) {
-  return <label class="portfolio-check">
-    <input type="checkbox" aria-label={label} checked={checked}
-      ref={(node) => { if (node) node.indeterminate = !!mixed; }} onChange={onChange} />
-    <span><b>{title}</b>{detail && <small>{detail}</small>}</span>
-  </label>;
+function changeFilters(patch: Parameters<typeof setFilters>[0]) {
+  void setFilters(patch).catch(sayError);
 }
 
 function PortfolioFilters({ onClose }: { onClose: () => void }) {
@@ -131,7 +129,7 @@ function PortfolioFilters({ onClose }: { onClose: () => void }) {
   useModalDialog(dialog, onClose);
   const [tab, setTab] = useState<FilterTab>('Wallets');
   const [search, setSearch] = useState('');
-  const settings = portfolioSettings.value;
+  const settings = portfolioFilters.value;
   const q = search.trim().toLowerCase();
   const assets = [...new Map(portfolioHoldings.value.map((h) => [keyOf(h), h])).values()]
     .sort((a, b) => a.symbol.localeCompare(b.symbol) || (a.chainId ?? 1) - (b.chainId ?? 1));
@@ -139,12 +137,12 @@ function PortfolioFilters({ onClose }: { onClose: () => void }) {
     const excluded = new Set(settings[kind]);
     const allIncluded = ids.every((id) => !excluded.has(id));
     for (const id of ids) { if (allIncluded) excluded.add(id); else excluded.delete(id); }
-    setPortfolioSettings({ [kind]: [...excluded] });
+    changeFilters({ [kind]: [...excluded] });
   };
   const selectTab = (all: boolean) => {
-    if (tab === 'Wallets') setPortfolioSettings({ excludedWallets: all ? [] : accounts.value.map((a) => a.address.toLowerCase()) });
-    if (tab === 'Assets') setPortfolioSettings({ excludedAssets: all ? [] : assets.map(keyOf) });
-    if (tab === 'Networks') setPortfolioSettings({ excludedChains: all ? [] : [...SCAN_CHAIN_IDS] });
+    if (tab === 'Wallets') changeFilters({ excludedWallets: all ? [] : portfolioMembers.value.map((a) => a.address.toLowerCase()) });
+    if (tab === 'Assets') changeFilters({ excludedAssets: all ? [] : assets.map(keyOf) });
+    if (tab === 'Networks') changeFilters({ excludedChains: all ? [] : [...SCAN_CHAIN_IDS] });
   };
   return <div class="drawer portfolio-filters" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div class="drawerbox" ref={dialog} role="dialog" aria-modal="true" aria-label="Portfolio filters" tabIndex={-1}>
@@ -159,22 +157,8 @@ function PortfolioFilters({ onClose }: { onClose: () => void }) {
         <div class="portfolio-filter-actions"><button onClick={() => selectTab(true)}>Select all</button><button onClick={() => selectTab(false)}>Clear selection</button></div>
       </div>
       <div class="drawerbody">
-        {tab === 'Wallets' && groups.value.map((group) => {
-          const members = group.members.filter((a) => `${group.label} ${a.label} ${a.address} ${a.labels.join(' ')}`.toLowerCase().includes(q));
-          if (members.length === 0) return null;
-          const ids = group.members.map((a) => a.address.toLowerCase());
-          const included = ids.filter((id) => !settings.excludedWallets.includes(id)).length;
-          return <section class="portfolio-filter-group" key={group.id}>
-            <CheckRow label={`Include ${group.label}`} title={group.label}
-              detail={`${included}/${ids.length} wallets${group.kind === 'imported' ? ' · imported keys' : ''}`}
-              checked={included === ids.length} mixed={included > 0 && included < ids.length}
-              onChange={() => toggle('excludedWallets', ids)} />
-            <div class="portfolio-filter-members">{members.map((a) => <CheckRow key={a.address}
-              label={`Include wallet ${a.label} ${short(a.address)}`} title={a.label} detail={short(a.address)}
-              checked={!settings.excludedWallets.includes(a.address.toLowerCase())}
-              onChange={() => toggle('excludedWallets', [a.address.toLowerCase()])} />)}</div>
-          </section>;
-        })}
+        {tab === 'Wallets' && <WalletChecks wallets={portfolioMembers.value} query={q}
+          included={(id) => !settings.excludedWallets.includes(id)} toggle={(ids) => toggle('excludedWallets', ids)} />}
         {tab === 'Assets' && assets.filter((a) => `${a.symbol} ${a.name} ${a.address ?? ''} ${network(a.chainId)}`.toLowerCase().includes(q)).map((a) =>
           <CheckRow key={keyOf(a)} label={`Include asset ${a.symbol} on ${network(a.chainId)}`} title={a.symbol}
             detail={`${network(a.chainId)}${a.address ? ` · ${short(a.address)}` : ' · native'}`}
@@ -182,13 +166,13 @@ function PortfolioFilters({ onClose }: { onClose: () => void }) {
         {tab === 'Assets' && assets.length === 0 && <p class="empty note">No assets loaded yet.</p>}
         {tab === 'Networks' && SCAN_CHAIN_IDS.filter((id) => network(id).toLowerCase().includes(q)).map((id) =>
           <CheckRow key={id} label={`Include network ${network(id)}`} title={network(id)} checked={!settings.excludedChains.includes(id)}
-            onChange={() => setPortfolioSettings({ excludedChains: settings.excludedChains.includes(id)
+            onChange={() => changeFilters({ excludedChains: settings.excludedChains.includes(id)
               ? settings.excludedChains.filter((value) => value !== id) : [...settings.excludedChains, id] })} />)}
       </div>
       <div class="drawerfoot">
-        <div class="portfolio-filter-summary">{buildPortfolioView(portfolioHoldings.value, accounts.value, settings, 'assets').walletCount} wallets included · changes apply immediately</div>
+        <div class="portfolio-filter-summary">{buildPortfolioView(portfolioHoldings.value, portfolioMembers.value, settings, 'assets').walletCount} wallets included · changes apply immediately</div>
         <div class="btnrow"><button class="btn ghost" onClick={() => {
-          setPortfolioSettings({ excludedWallets: [], excludedAssets: [], excludedChains: [] }); setSearch('');
+          changeFilters(EMPTY_FILTERS); setSearch('');
         }}>Reset filters</button><button class="btn" onClick={onClose}>Done</button></div>
       </div>
     </div>
@@ -199,8 +183,9 @@ export function Portfolio() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [reviewUnpriced, setReviewUnpriced] = useState(false);
-  const settings = portfolioSettings.value;
-  const view = buildPortfolioView(portfolioHoldings.value, accounts.value, settings, settings.groupBy);
+  const [managing, setManaging] = useState(false);
+  const settings = { ...portfolioSettings.value, ...portfolioFilters.value };
+  const view = buildPortfolioView(portfolioHoldings.value, portfolioMembers.value, settings, settings.groupBy);
   const loaded = portfolioUpdatedAt.value !== null;
   const errors = Object.entries(portfolioErrors.value).filter(([key]) => {
     const [address, chainId] = key.split(':');
@@ -209,9 +194,9 @@ export function Portfolio() {
   const refreshing = valuingWallets.value;
   const usdUnavailable = settings.currency === 'usd' && usdRate.value === null;
   const filtered = settings.excludedWallets.length + settings.excludedAssets.length + settings.excludedChains.length > 0;
-  const refreshNow = () => void valueAllWallets().catch(sayError);
-  // keyed on the wallet count: the screen can mount before the session lists them
-  useEffect(refreshNow, [accounts.value.length]);
+  const refreshNow = () => void valueAllWallets('portfolio').catch(sayError);
+  useEffect(refreshNow, [portfolioScope.value]);
+  useEffect(() => { setExpanded(null); setReviewUnpriced(false); }, [settings.selected]);
   // a zero beside a read that failed is not known to be zero
   const total = !loaded || (view.totalEth === 0 && errors.length > 0) || (!view.hasValue && (view.unpricedAssetCount > 0 || (errors.length > 0 && view.walletCount > 0)))
     ? '—' : valueText(view.totalEth);
@@ -219,10 +204,11 @@ export function Portfolio() {
   const colors = new Map(view.rows.filter((r) => r.ethValue > 0).map((row, index) => [row.id, COLORS[index] ?? OTHER_COLOR]));
   return <>
     <main class="content portfolio-page">
-      <div class="portfolio-heading"><h1>Portfolio</h1>
+      <div class="portfolio-heading"><h1 class={settings.selected ? 'named' : undefined} title={settings.selected || 'All wallets'}>{settings.selected || 'Portfolio'}</h1>
+        <button class="act portfolio-manage" aria-label="Manage portfolios" onClick={() => setManaging(true)}>Manage</button>
         <div class="portfolio-currency" role="group" aria-label="Portfolio value currency">
           {(['usd', 'eth'] as const).map((currency) => <button key={currency} aria-pressed={settings.currency === currency}
-            onClick={() => setPortfolioSettings({ currency })}>{currency.toUpperCase()}</button>)}
+            onClick={() => void updatePortfolioView({ currency }).catch(sayError)}>{currency.toUpperCase()}</button>)}
         </div>
       </div>
       <div class="portfolio-scope"><span>{view.walletCount} wallet{view.walletCount === 1 ? '' : 's'} · {view.assetCount} asset{view.assetCount === 1 ? '' : 's'}</span>
@@ -233,7 +219,7 @@ export function Portfolio() {
       </div>
       <div class="portfolio-grouping" role="group" aria-label="Portfolio breakdown">
         {GROUPINGS.map(([groupBy, label]) => <button key={groupBy} aria-pressed={settings.groupBy === groupBy}
-          onClick={() => { setPortfolioSettings({ groupBy }); setExpanded(null); }}>{label}</button>)}
+          onClick={() => { void updatePortfolioView({ groupBy }).catch(sayError); setExpanded(null); }}>{label}</button>)}
       </div>
       <Donut rows={view.rows} total={view.totalEth} value={total}
         label={!loaded ? (refreshing ? 'LOADING' : 'NOT LOADED') : errors.length ? 'PARTIAL TOTAL' : 'SELECTED TOTAL'} />
@@ -258,7 +244,7 @@ export function Portfolio() {
         </section>)}
         {loaded && view.rows.length === 0 && <div class="portfolio-empty">
           <p>{view.walletCount === 0 ? 'No wallets selected.' : filtered ? 'No holdings match these filters.' : 'No holdings found.'}</p>
-          {filtered && <button class="act" onClick={() => setPortfolioSettings({ excludedWallets: [], excludedAssets: [], excludedChains: [] })}>Reset filters</button>}
+          {filtered && <button class="act" onClick={() => changeFilters(EMPTY_FILTERS)}>Reset filters</button>}
         </div>}
       </div>
       <footer class="portfolio-footer">
@@ -280,6 +266,7 @@ export function Portfolio() {
         </div>)}
       </div>}
     </main>
+    {managing && <PortfolioManager onClose={() => setManaging(false)} />}
     {filtersOpen && <PortfolioFilters onClose={() => setFiltersOpen(false)} />}
   </>;
 }

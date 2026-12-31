@@ -4,6 +4,7 @@
  * Keep third-party data settings together so each opt-in is easy to find and
  * its disclosure stays beside the control.
  */
+import { ChoicePicker, networkChoices } from '../choice-picker.js';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import {
   prefs, pool, updatePoolFor, poolFor, persistPrefs, rotateNow, addCustomNetwork, removeCustomNetwork, customNetworks,
@@ -414,20 +415,11 @@ export function Settings() {
           </div>
 
           <div class="panel">
-            <div class="hd">
-              <span>RPC POOL</span>
-              {/* every chain has its own pool; this panel used to silently follow
-                  the network selector, which made the other chains' endpoints look
-                  like they did not exist */}
-              <select
-                class="netsel wide" value={String(poolChain)}
-                aria-label="which chain's endpoints"
-                onChange={(e) => setPoolChain(Number((e.target as HTMLSelectElement).value))}
-              >
-                {CHAIN_IDS.map((id) => (
-                  <option key={id} value={String(id)}>{CHAINS[id].name.toUpperCase()}</option>
-                ))}
-              </select>
+            <div class="poolhead">
+              <span class="hd">RPC POOL</span>
+              <ChoicePicker title="RPC NETWORK" label="which chain's endpoints"
+                value={String(poolChain)} choices={networkChoices(CHAIN_IDS)}
+                onChange={(v) => setPoolChain(Number(v))} />
             </div>
             {editing.endpoints.map((ep, i) => (
               <div class="rpcrow" key={ep}>
@@ -552,16 +544,11 @@ export function Settings() {
                 )}
 
                 <div class="addrow">
-                  <select
-                    class="netsel wide" value={newProv}
-                    onChange={(e) => setNewProv((e.target as HTMLSelectElement).value as IndexerProvider)}
-                  >
-                    {INDEXER_PROVIDERS.map((pr) => (
-                      <option key={pr.id} value={pr.id}>
-                        {pr.name}{pr.needsKey ? '' : ' (no key)'}
-                      </option>
-                    ))}
-                  </select>
+                  <ChoicePicker title="INDEXER PROVIDER" label="indexer provider"
+                    value={newProv} onChange={setNewProv}
+                    choices={INDEXER_PROVIDERS.map((pr) => ({
+                      value: pr.id, label: pr.name, detail: pr.needsKey ? 'API key required' : 'no key',
+                    }))} />
                   {newInfo?.needsKey && (
                     <input
                       class="field" placeholder="provider API key"

@@ -7,6 +7,7 @@
  * were the two people use most. This closes the way every other sheet in the
  * wallet closes: header [X], Esc, backdrop.
  */
+import { ChoicePicker } from '../choice-picker.js';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { formatEther, isAddress as _isAddress } from 'viem';
 import {
@@ -413,23 +414,19 @@ export function SendSheet() {
           : (
             <>
               <div class="drawerbody">
-                <select
-                  class="field assetpick"
-                  aria-label="asset to send" disabled={sending}
-                  value={choice.key}
-                  onChange={(e) => {
-                    setAssetKey((e.target as HTMLSelectElement).value);
+                <ChoicePicker className="assetpick" title="ASSET TO SEND" label="asset to send"
+                  value={choice.key} disabled={sending}
+                  choices={choices.map((c) => ({
+                    value: c.key, icon: <ChainIcon chainId={c.chainId} />,
+                    label: c.kind === 'erc721' ? `${c.name} #${c.tokenId}` : c.symbol,
+                    meta: c.kind === 'erc721' ? undefined : c.balance,
+                    detail: chainInfo(c.chainId).name + (c.address ? ` · ${short(c.address)}` : ''),
+                  }))}
+                  onChange={(key) => {
+                    setAssetKey(key);
                     setAmt('');
                     resetPreview();
-                  }}
-                >
-                  {choices.map((c) => (
-                    <option key={c.key} value={c.key}>
-                      {c.kind === 'erc721' ? `${c.name} #${c.tokenId}` : `${c.symbol} · ${c.balance}`}
-                      {` · ${chainInfo(c.chainId).name}`}
-                    </option>
-                  ))}
-                </select>
+                  }} />
 
                 <div class="sendasset">
                   {choice.kind === 'native'

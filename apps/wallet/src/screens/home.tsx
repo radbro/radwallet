@@ -1,3 +1,4 @@
+import { ChoicePicker, networkChoices } from '../choice-picker.js';
 import {
   screen, account, accounts, groups, cycleAccount, refresh,
   prefs, chainId, ensName, pickerOpen, say,
@@ -7,12 +8,12 @@ import {
   type AssetRow,
 } from '../state.js';
 import {
-  CHAINS, CHAIN_IDS, SCAN_CHAIN_IDS, TESTNET_CHAIN_IDS, isTestnet, formatAmount,
+  CHAINS, CHAIN_IDS, SCAN_CHAIN_IDS, isTestnet, formatAmount,
   explorerAddressUrl,
 } from '@radwallet/core';
 import { formatEther } from 'viem';
 import { AVATAR_BRO, AVATAR_CAT, RADCOIN } from '../assets.js';
-import { AssetIcon, BlockCounter, ChainIcon, EthIcon, FooterRing, IconBtn, LetterMark } from '../bits.js';
+import { AssetIcon, BlockCounter, EthIcon, FooterRing, IconBtn, LetterMark } from '../bits.js';
 import { SiteBar } from './site.js';
 
 const AVATARS = [AVATAR_BRO, AVATAR_CAT];
@@ -160,33 +161,10 @@ export function Home() {
         "which chain is this row on", and we were already drawing it.
       */}
       <div class="listbar">
-        <label class="netpill" title="which network the list shows">
-          {viewChain.value === null
-            ? <span class="allmark" aria-hidden="true">◇</span>
-            : <ChainIcon chainId={viewChain.value} />}
-          <select
-            class="netsel" aria-label="filter the asset list by network"
-            value={viewChain.value === null ? 'all' : String(viewChain.value)}
-            onChange={(e) => {
-              const v = (e.target as HTMLSelectElement).value;
-              setViewChain(v === 'all' ? null : Number(v));
-            }}
-          >
-            <option value="all">all networks</option>
-            <optgroup label="mainnet">
-              {CHAIN_IDS.filter((id) => !isTestnet(id)).map((id) => (
-                <option key={id} value={String(id)}>{CHAINS[id].name}</option>
-              ))}
-            </optgroup>
-            {/* a testnet is always switchable — a dapp under development lives
-                on one — but it is listed apart so picking one is deliberate */}
-            <optgroup label="testnet">
-              {TESTNET_CHAIN_IDS.map((id) => (
-                <option key={id} value={String(id)}>{CHAINS[id].name}</option>
-              ))}
-            </optgroup>
-          </select>
-        </label>
+        <ChoicePicker title="NETWORKS" label="filter the asset list by network"
+          value={viewChain.value === null ? 'all' : String(viewChain.value)}
+          choices={networkChoices(CHAIN_IDS, true)}
+          onChange={(v) => setViewChain(v === 'all' ? null : Number(v))} />
         <span class="lbmeta">
           {viewChain.value !== null && viewChainEth.value !== null && usdRate.value !== null
             && !isTestnet(viewChain.value)

@@ -1,5 +1,7 @@
 const { chromium } = (() => { try { return require('playwright'); } catch { return require('playwright-core'); } })();
+const assert = require('node:assert/strict');
 const portfolio = require('./portfolio-helpers.cjs');
+const { openChoices, pickChoice } = require('./choice-helpers.cjs');
 const PASSWORD = 'correct horse battery staple';
 const SHORT_PASSWORD = 'hunter2hunter2';
 /**
@@ -224,6 +226,24 @@ function assertNoHorizontalScroll(layout, label) {
   await page.setViewportSize({ width: 372, height: 600 });
   await portfolio.assertWalletHeaderVisible(page, 'PWA wallet at popup size');
   await shot('header-wallet-pwa-popup');
+
+  const network = page.locator('.listbar .netsel');
+  const networks = await openChoices(network);
+  await page.mouse.move(1, 1);
+  await shot('03-networks');
+  assert.equal(await networks.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)');
+  assert.equal(await networks.evaluate((el) => getComputedStyle(el).opacity), '1');
+  assert.deepEqual(await networks.locator('.choicegroup').allTextContents(), ['mainnet', 'testnet']);
+  assert.equal(await networks.locator('.choicerow[aria-pressed="true"]:focus').getAttribute('value'), 'all');
+  const nextNetwork = await networks.locator('.choicerow').nth(1).getAttribute('value');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await networks.locator('.choicerow:focus').getAttribute('value'), nextNetwork);
+  assert.equal(await network.getAttribute('value'), 'all', 'moving focus must not change networks');
+  await page.keyboard.press('Enter');
+  await networks.waitFor({ state: 'hidden' });
+  assert.equal(await network.getAttribute('value'), nextNetwork);
+  await page.locator('.listbar .netsel:focus').waitFor();
+  await pickChoice(network, 'all');
   await portfolio.openPortfolio(page);
   await portfolio.assertWalletHeaderVisible(page, 'PWA portfolio at popup size');
   await page.locator('.portfolio-nav button', { hasText: 'Wallet' }).click();
@@ -341,7 +361,7 @@ function assertNoHorizontalScroll(layout, label) {
     return `${u.host}${u.pathname.replace(/0x[0-9a-fA-F]{40}/, '<addr>')}`;
   };
   const onEthEx = await exHref();
-  await page.selectOption('.listbar .netsel', '8453');
+  await pickChoice(network, '8453');
   await page.waitForTimeout(300);
   const onBaseEx = await exHref();
   console.log('ADDRESS LINK FOLLOWS THE FILTER:', onEthEx, '->', onBaseEx,
@@ -360,7 +380,7 @@ function assertNoHorizontalScroll(layout, label) {
   // filtered to one network, the chain word on every row would be the same
   // word N times — the badge on the icon still carries it
   const wordWhenFiltered = await page.locator('.tokrow .tokchain').count();
-  await page.selectOption('.listbar .netsel', 'all');
+  await pickChoice(network, 'all');
   await page.waitForTimeout(300);
   const allNames = await rowNames();
   const allChains = [...new Set(await page.locator('.tokrow .tokchain').allTextContents())];
@@ -401,8 +421,18 @@ function assertNoHorizontalScroll(layout, label) {
 
   // send + simulate
   await page.click('.actions .tile >> text=SEND');
-  const sendOptions = await page.locator('.assetpick option').allTextContents();
-  console.log('SEND ASSETS:', JSON.stringify(sendOptions));
+  const assetPicker = page.locator('.assetpick');
+  const sendAsset = await assetPicker.getAttribute('value');
+  const assets = await openChoices(assetPicker);
+  await page.mouse.move(1, 1);
+  await shot('04-send-assets');
+  console.log('SEND ASSETS:', JSON.stringify(await assets.locator('.choicerow').allTextContents()));
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  await assets.waitFor({ state: 'hidden' });
+  assert.ok(await assetPicker.isVisible(), 'Escape must close only the asset list and leave SEND open');
+  await page.locator('.assetpick:focus').waitFor();
+  assert.equal(await assetPicker.getAttribute('value'), sendAsset);
   await page.fill('input[placeholder="0x… or name.eth"]', '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
   await page.fill('input[placeholder="amount in ETH"]', '0.1');
   await page.click('text=SIMULATE FIRST (ALWAYS)');
@@ -413,8 +443,8 @@ function assertNoHorizontalScroll(layout, label) {
   // ERC-20 sends use the token contract as the tx target and preserve its
   // decimals; the user still sees the asset transfer, not raw calldata.
   await page.click('text=REFUSE');
-  const radOption = await page.locator('.assetpick option', { hasText: '$RAD' }).getAttribute('value');
-  await page.selectOption('.assetpick', radOption);
+  await openChoices(assetPicker);
+  await assets.locator('.choicelabel:text-is("$RAD")').click();
   await page.fill('input[placeholder="0x… or name.eth"]', '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
   await page.fill('input[placeholder="amount in $RAD"]', '42.5');
   await page.click('text=SIMULATE FIRST (ALWAYS)');
@@ -424,8 +454,8 @@ function assertNoHorizontalScroll(layout, label) {
   // Known token ids can be sent as ERC-721 safeTransferFrom calls. There is no
   // fungible amount field because the selected item itself is the amount.
   await page.click('text=REFUSE');
-  const nftOption = await page.locator('.assetpick option', { hasText: 'Bored Ape Yacht Club #1' }).getAttribute('value');
-  await page.selectOption('.assetpick', nftOption);
+  await openChoices(assetPicker);
+  await assets.locator('.choicelabel:text-is("Bored Ape Yacht Club #1")').click();
   await page.fill('input[placeholder="0x… or name.eth"]', '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
   console.log('NFT SEND HAS NO AMOUNT FIELD:', await page.locator('input[placeholder^="amount in"]').count() === 0);
   await page.click('text=SIMULATE FIRST (ALWAYS)');
@@ -560,6 +590,14 @@ function assertNoHorizontalScroll(layout, label) {
     await page.waitForSelector('.toast', { state: 'detached' });
   }
   await shot('05a-home-180');
+  await openChoices(network);
+  assert.ok(await networks.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return box.left >= -1 && box.right <= innerWidth + 1 && box.top >= -1 && box.bottom <= innerHeight + 1
+      && el.scrollWidth <= el.clientWidth + 1;
+  }), 'the network list must fit the popup at 180% text');
+  await page.keyboard.press('Escape');
+  await networks.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 390, height: 780 });
   await page.waitForTimeout(150);
   await page.click('.tabbar .tab >> text=SETTINGS');
@@ -622,19 +660,22 @@ function assertNoHorizontalScroll(layout, label) {
   const idx = page.locator('.indexerbox').first();
   await idx.locator('input[type=checkbox]').check();
   await page.waitForTimeout(200);
-  console.log('INDEXER PROVIDERS OFFERED:', JSON.stringify(
-    await idx.locator('select option').allTextContents()));
+  const provider = idx.getByLabel('indexer provider', { exact: true });
+  const providers = await openChoices(provider);
+  console.log('INDEXER PROVIDERS OFFERED:', JSON.stringify(await providers.locator('.choicerow').allTextContents()));
+  assert.match(await providers.locator('.choicerow[value="blockscout"]').textContent(), /no key/i);
+  assert.match(await providers.locator('.choicerow[value="alchemy"]').textContent(), /API key required/i);
   console.log('   nothing contacted until one is added:',
     await idx.locator('text=No provider configured').isVisible());
   // the keyless one needs no key field at all
-  await idx.locator('select').selectOption('blockscout');
+  await providers.locator('.choicerow[value="blockscout"]').click();
   await page.waitForTimeout(150);
   console.log('   keyless provider asks for no key:',
     (await idx.locator('input.field').count()) === 0);
   await idx.locator('button:has-text("ADD PROVIDER")').click();
   await page.waitForTimeout(200);
   // one that needs a key is refused without one, rather than added broken
-  await idx.locator('select').selectOption('alchemy');
+  await pickChoice(provider, 'alchemy');
   await page.waitForTimeout(150);
   await idx.locator('button:has-text("ADD PROVIDER")').click();
   await page.waitForTimeout(250);
@@ -661,10 +702,10 @@ function assertNoHorizontalScroll(layout, label) {
   const eps = async () => rpc.locator('.rpcrow .ep').allTextContents();
   // the panel opens on whichever chain the wallet is switched to, so say which
   // one we mean rather than assuming
-  await rpc.locator('select').selectOption('1');
+  await pickChoice(rpc.locator('.netsel'), '1');
   await page.waitForTimeout(200);
   const onEth = await eps();
-  await rpc.locator('select').selectOption('8453');
+  await pickChoice(rpc.locator('.netsel'), '8453');
   await page.waitForTimeout(200);
   const onBase = await eps();
   console.log('RPC POOL IS PER CHAIN: ethereum', onEth.length, 'vs base', onBase.length,
@@ -675,7 +716,7 @@ function assertNoHorizontalScroll(layout, label) {
   await rpc.locator('button:has-text("ADD")').click();
   await page.waitForTimeout(200);
   const baseAfter = await eps();
-  await rpc.locator('select').selectOption('1');
+  await pickChoice(rpc.locator('.netsel'), '1');
   await page.waitForTimeout(200);
   console.log('   edit lands on the chosen chain only:',
     baseAfter.length === onBase.length + 1,
@@ -687,7 +728,7 @@ function assertNoHorizontalScroll(layout, label) {
 
   // SWAP FOLLOWS THE ASSET. Opening SWAP from a Base token used to show an
   // Ethereum swap page — the screen read the wallet's chain and nothing set it.
-  await page.selectOption('.listbar .netsel', '8453');
+  await pickChoice(network, '8453');
   await page.waitForTimeout(300);
   await assetRow(page, 'USD Coin').locator('.tokpick').click();
   await page.waitForSelector('.assethead');
@@ -695,20 +736,22 @@ function assertNoHorizontalScroll(layout, label) {
   await page.click('.drawerfoot .btn:not(.ghost)');   // SWAP
   await page.waitForSelector('.swaphead');
   await page.waitForTimeout(500);
+  const swapNetwork = page.locator('.swaphead .netsel');
+  const swapNetworks = await openChoices(swapNetwork);
   console.log('SWAP FOLLOWS THE ASSET:',
-    'chain', await page.locator('.swaphead .netsel').inputValue(),
+    'chain', await swapNetwork.getAttribute('value'),
     '| from', await sideSymbol(page, 0),
-    '| chains offered', JSON.stringify(await page.locator('.swaphead option').allTextContents()));
+    '| chains offered', JSON.stringify(await swapNetworks.locator('.choicelabel').allTextContents()));
   // and back to Ethereum, so what follows tests the mainnet house pair rather
   // than whichever chain the previous check left us on
-  await page.locator('.swaphead .netsel').selectOption('1');
+  await swapNetworks.locator('.choicerow[value="1"]').click();
   await page.waitForTimeout(400);
   console.log('   chain picker switches in place:',
-    await page.locator('.swaphead .netsel').inputValue(),
+    await swapNetwork.getAttribute('value'),
     '| pair re-chosen for it:', await sideSymbol(page, 0));
   await page.click('.tabbar .tab >> text=HOME');
   await page.waitForTimeout(300);
-  await page.selectOption('.listbar .netsel', 'all');
+  await pickChoice(network, 'all');
   await page.waitForTimeout(300);
 
   // swap
@@ -828,11 +871,10 @@ function assertNoHorizontalScroll(layout, label) {
   await page.waitForTimeout(250);
   // the filter lists every registered chain plus "all networks" — the titlebar
   // used to carry a hardcoded "Ethereum" that lied on every other chain
-  const chains = await page.locator('.listbar .netsel option').allTextContents();
-  console.log('NET DROPDOWN:', JSON.stringify(chains),
+  await openChoices(network);
+  const chains = await networks.locator('.choicelabel').allTextContents();
+  console.log('NET LIST:', JSON.stringify(chains),
     '| titlebar claims no chain:', !(await page.textContent('.titlebar')).includes('Ethereum'));
-  console.log('   grouped:', JSON.stringify(
-    await page.locator('.listbar .netsel optgroup').evaluateAll((gs) => gs.map((g) => g.label))));
 
   // ---- testnets are switchable, but their money is not money ---------------
   // Selecting one must not quietly start showing play-money balances: that is
@@ -840,11 +882,11 @@ function assertNoHorizontalScroll(layout, label) {
   // going blank.
   const headline = () => page.locator('.balance .big span').textContent();
   const beforeTestnet = await headline();
-  await page.selectOption('.listbar .netsel', '11155111');
+  await networks.locator('.choicerow[value="11155111"]').click();
   await page.waitForTimeout(400);
   console.log('TESTNET SELECTED, TOTAL UNMOVED:', (await headline()) === beforeTestnet,
     '| says why it is empty:', await page.isVisible('text=testnet balances stay hidden'));
-  await page.selectOption('.listbar .netsel', 'all');
+  await pickChoice(network, 'all');
   await page.waitForTimeout(300);
 
   // turn them on: the balances appear in their OWN section, below the real
@@ -873,24 +915,18 @@ function assertNoHorizontalScroll(layout, label) {
   // and back off again, so the rest of the run sees the default wallet
   await scanTestnets();
   console.log('   toggling back off hides the section:', !(await page.isVisible('.testzone')));
-  // a <select> is sized by its LONGEST option, so registering a chain with a
-  // long name used to steal width from the wallet name next to it — at three
-  // wallets the identity button collapsed to nothing and the bar looked empty.
-  // Measure it on the longest one rather than trusting that it looks fine.
-  // the select is no longer in the account bar, so the longest chain name can
-  // no longer take width from the wallet name beside it — measure it anyway,
-  // because that is how the bug was found the first time
-  await page.selectOption('.listbar .netsel', '46630');
+  // A long network name used to collapse the wallet identity button.
+  await pickChoice(network, '46630');
   await page.waitForTimeout(200);
   const whoBox = await page.locator('.acctbar button.who').boundingBox();
   console.log('IDENTITY SURVIVES THE LONGEST CHAIN NAME:', Math.round(whoBox.width), 'px wide',
     '| readable:', whoBox.width >= 64);
-  await page.selectOption('.listbar .netsel', '8453');
+  await pickChoice(network, '8453');
   await page.waitForTimeout(400);
   console.log('NET SWITCHES:',
-    (await page.locator('.listbar .netsel').inputValue()) === '8453',
-    '->', await page.locator('.listbar .netsel option:checked').textContent());
-  await page.selectOption('.listbar .netsel', 'all');
+    (await network.getAttribute('value')) === '8453',
+    '->', await network.textContent());
+  await pickChoice(network, 'all');
   await page.waitForTimeout(300);
   await page.click('.tabbar .tab >> text=ACTIVITY');
   await page.waitForSelector('.simhead:has-text("ACTIVITY")');
@@ -907,7 +943,7 @@ function assertNoHorizontalScroll(layout, label) {
   await page.click('.actions .tile >> text=SEND');
   // SEND lists every chain's holdings now, so the asset carries the chain —
   // stealth sends are mainnet ETH only, and that has to be the ETH we pick
-  await page.selectOption('.assetpick', 'native:1');
+  await pickChoice(assetPicker, 'native:1');
   await page.waitForTimeout(200);
   await page.fill('input[placeholder="0x… or name.eth"]', (meta||'').trim());
   await page.fill('input[placeholder="amount in ETH"]', '0.05');
@@ -1126,7 +1162,7 @@ function assertNoHorizontalScroll(layout, label) {
   await page.click('.tabbar .tab >> text=HOME');
   await page.waitForSelector('.balance .big');
   const walletBeforePortfolio = (await page.textContent('.acctbar button.who')).trim();
-  const networkBeforePortfolio = await page.locator('.listbar .netsel').inputValue();
+  const networkBeforePortfolio = await network.getAttribute('value');
   await portfolio.openPortfolio(page);
   await portfolio.assertPortfolioShell(page, 'PWA portfolio');
   await page.setViewportSize({ width: 372, height: 600 });
@@ -1243,7 +1279,7 @@ function assertNoHorizontalScroll(layout, label) {
   await page.click('.tabbar .tab >> text=HOME');
   await page.waitForSelector('.balance .big');
   const walletAfterPortfolio = (await page.textContent('.acctbar button.who')).trim();
-  const networkAfterPortfolio = await page.locator('.listbar .netsel').inputValue();
+  const networkAfterPortfolio = await network.getAttribute('value');
   if (walletAfterPortfolio !== walletBeforePortfolio || networkAfterPortfolio !== networkBeforePortfolio) {
     throw new Error(`portfolio changed selected wallet or network: ${JSON.stringify({
       walletBeforePortfolio, walletAfterPortfolio, networkBeforePortfolio, networkAfterPortfolio,

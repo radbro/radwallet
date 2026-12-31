@@ -5,6 +5,7 @@ const { mkdirSync } = require('node:fs');
 const { resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright-core');
+const { openChoices } = require('./choice-helpers.cjs');
 
 const PASSWORD = 'wallet management fixture password';
 const FIRST_SEED = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
@@ -93,7 +94,12 @@ const screenshotDir = process.env.WALLET_MANAGEMENT_SHOTS;
     await button('+ ADD WALLET').click();
     await snapshot('01-add-wallet-menu');
     await button('CREATE ANOTHER WALLET').click();
-    assert.equal(await drawer.getByLabel('seed phrase for new wallet').locator('option').count(), 1);
+    const seedSelect = drawer.getByLabel('seed phrase for new wallet', { exact: true });
+    const seedDialog = await openChoices(seedSelect);
+    assert.equal(await seedDialog.locator('.choicerow').count(), 1);
+    await page.keyboard.press('Escape');
+    await seedDialog.waitFor({ state: 'hidden' });
+    assert.ok(await drawer.isVisible(), 'closing the seed picker must keep the wallet drawer open');
     assert.match(await drawer.textContent(), /same seed phrase/);
     // Two events in one task must still perform only one vault mutation.
     await button('CREATE WALLET').evaluate((node) => { node.click(); node.click(); });
@@ -104,10 +110,6 @@ const screenshotDir = process.env.WALLET_MANAGEMENT_SHOTS;
     await open();
     await button('+ ADD WALLET').click();
     await button('CREATE ANOTHER WALLET').click();
-    const seedSelect = drawer.getByLabel('seed phrase for new wallet');
-    const choices = await seedSelect.locator('option').evaluateAll((options) => options.map((option) => ({ value: option.value, label: option.textContent })));
-    assert.equal(choices.length, 2);
-    assert.equal(await seedSelect.inputValue(), choices[1].value, 'creation should default to the selected wallet seed');
     const seedStyle = await seedSelect.evaluate((node) => ({
       background: getComputedStyle(node).backgroundColor,
       color: getComputedStyle(node).color,
@@ -116,7 +118,14 @@ const screenshotDir = process.env.WALLET_MANAGEMENT_SHOTS;
     assert.equal(seedStyle.background, 'rgb(0, 0, 0)', 'seed selection must preserve the black wallet skin');
     assert.equal(seedStyle.color, 'rgb(255, 224, 0)', 'seed selection must preserve the yellow wallet text');
     assert.ok(seedStyle.height >= 44, 'seed selection must keep a 44px tap target');
-    await seedSelect.selectOption(choices[0].value);
+    const defaultSeed = await seedSelect.getAttribute('value');
+    await openChoices(seedSelect);
+    const choices = seedDialog.locator('.choicerow');
+    assert.equal(await choices.count(), 2);
+    assert.equal(await choices.nth(1).getAttribute('value'), defaultSeed, 'creation should default to the selected wallet seed');
+    assert.equal(await choices.nth(1).getAttribute('aria-pressed'), 'true');
+    await choices.first().click();
+    await seedDialog.waitFor({ state: 'hidden' });
     await snapshot('02-create-address');
     await button('CREATE WALLET').click();
     await drawer.waitFor({ state: 'detached' });

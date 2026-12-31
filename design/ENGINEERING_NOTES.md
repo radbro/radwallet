@@ -28,6 +28,11 @@ and third-party behavior before changing an integration.
 
 ## Browser behavior
 
+- Open each choice list with `showModal()`. Handle Escape and Tab in the list.
+  Otherwise the wallet drawer can act on the same key. Keep the chain ID below
+  the name at large text sizes. A separate column split Sepolia across three
+  lines in a 372 px popup at 180% text.
+
 - Use wallet extension APIs only through `src/ext.ts`.
 - Callback-style APIs preserve Firefox compatibility.
 - Start sidebar opening inside the initiating user gesture.

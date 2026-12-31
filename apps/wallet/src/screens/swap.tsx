@@ -20,11 +20,12 @@
  * Still no fee address, on any pair. Uniswap takes its pool fee, a curve takes
  * its own; we take zero.
  */
+import { ChoicePicker, networkChoices } from '../choice-picker.js';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { formatUnits } from 'viem';
 import {
   screen, account, endpointForChain, endpointsForChain, chainId, setChain, say, scheduleBalanceRefresh,
-  DEMO, sayError, visibleBalances, swapIntent, CHAINS, customTokens,
+  DEMO, sayError, visibleBalances, swapIntent, customTokens,
   prefs, persistPrefs,
 } from '../state.js';
 import { recordTx } from '../history.js';
@@ -660,14 +661,10 @@ export function Swap() {
         <h1>RADSWAP</h1>
         {/* pick the chain here rather than going back to HOME for it: this
             screen is the only place the choice actually changes anything */}
-        <select
-          class="netsel wide" value={String(chain)} aria-label="network to swap on" disabled={working}
-          onChange={(e) => setChain(Number((e.target as HTMLSelectElement).value))}
-        >
-          {CHAIN_IDS.filter((id) => canSwapOn(id) || id === chain).map((id) => (
-            <option key={id} value={String(id)}>{CHAINS[id].name.toUpperCase()}</option>
-          ))}
-        </select>
+        <ChoicePicker title="SWAP NETWORK" label="network to swap on"
+          value={String(chain)} disabled={working}
+          choices={networkChoices(CHAIN_IDS.filter((id) => canSwapOn(id) || id === chain))}
+          onChange={(v) => setChain(Number(v))} />
       </div>
 
       {!swappable && (

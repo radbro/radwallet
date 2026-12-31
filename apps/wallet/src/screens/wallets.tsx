@@ -23,6 +23,7 @@
  * address is swept through its own pinned endpoint (see valueAllWallets), while
  * address-free one-token prices are shared across the resulting snapshots.
  */
+import { ChoicePicker } from '../choice-picker.js';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { WalletAccount } from '@radwallet/core';
 import {
@@ -114,14 +115,12 @@ function AddWallet({ onClose }: { onClose: () => void }) {
         <div class="hd">CREATE ANOTHER WALLET</div>
         {targetSeed ? (
           <>
-            <label class="row">
+            <div class="seedchoice">
               <span>Use seed phrase</span>
-              <select class="netsel wide" style={{ minHeight: 'var(--tap-size, 44px)', background: '#000', color: 'var(--yl)', font: 'inherit' }}
-                aria-label="seed phrase for new wallet" value={targetSeed.id}
-                disabled={working} onChange={(e) => setSeedId((e.target as HTMLSelectElement).value)}>
-                {seedGroups.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
-              </select>
-            </label>
+              <ChoicePicker title="SEED PHRASE" label="seed phrase for new wallet"
+                value={targetSeed.id} disabled={working} onChange={setSeedId}
+                choices={seedGroups.map((g) => ({ value: g.id, label: g.label }))} />
+            </div>
             <div class="note">The new wallet is backed up by this same seed phrase. No new phrase is created.</div>
             <div class="btnrow">
               <button class="btn ghost" disabled={working} onClick={() => setMode('menu')}>BACK</button>

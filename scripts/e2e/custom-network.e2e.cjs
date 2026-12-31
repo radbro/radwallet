@@ -12,6 +12,19 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
+const { openChoices, pickChoice } = require('./choice-helpers.cjs');
+
+function networkFilter(page) {
+  return page.getByLabel('filter the asset list by network', { exact: true });
+}
+
+async function networkValues(page) {
+  const dialog = await openChoices(networkFilter(page));
+  const values = await dialog.locator('.choicerow').evaluateAll((rows) => rows.map((row) => row.value));
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  return values;
+}
 
 const PORT = Number(process.env.CUSTOM_NETWORK_ANVIL_PORT || 18546);
 const DAPP_PORT = PORT + 1000;
@@ -180,10 +193,9 @@ function deployFixture(contract) {
       window.ethereum.on('chainChanged', (id) => window.__radChainEvents.push(id));
     });
     await popup.click('.tabbar .tab >> text=HOME');
-    const networkFilter = '[aria-label="filter the asset list by network"]';
-    await popup.selectOption(networkFilter, '1');
+    await pickChoice(networkFilter(popup), '1');
     await dapp.waitForFunction(() => window.__radChainEvents.includes('0x1'), { timeout: 20_000 });
-    await popup.selectOption(networkFilter, String(CHAIN_ID));
+    await pickChoice(networkFilter(popup), String(CHAIN_ID));
     await dapp.waitForFunction(() => window.__radChainEvents.includes('0x7a69'), { timeout: 20_000 });
     const walletSwitch = await dapp.evaluate(async () => ({
       current: await window.ethereum.request({ method: 'eth_chainId' }),
@@ -272,7 +284,7 @@ function deployFixture(contract) {
 
     await popup.click('.tabbar .tab >> text=HOME');
     await popup.waitForSelector('.balance .big', { timeout: 30_000 });
-    const offOptions = await popup.$$eval(`${networkFilter} option`, (options) => options.map((o) => o.value));
+    const offOptions = await networkValues(popup);
     const offTokenRows = await popup.getByTitle('Local Anvil Token details').count();
     check('a switched-off network leaves the asset filter and the asset list',
       !offOptions.includes(String(CHAIN_ID)) && offOptions.includes('1') && offTokenRows === 0,
@@ -297,7 +309,7 @@ function deployFixture(contract) {
       JSON.stringify(onSaved));
     await popup.click('.tabbar .tab >> text=HOME');
     await popup.getByTitle('Local Anvil Token details').waitFor({ timeout: 20_000 });
-    await popup.selectOption(networkFilter, String(CHAIN_ID));
+    await pickChoice(networkFilter(popup), String(CHAIN_ID));
     await dapp.waitForFunction((id) => window.__radChainEvents.at(-1) === id, hexId, { timeout: 20_000 });
     check('a switched-on network is back in the asset list and reaches the dapp', true);
 
@@ -347,14 +359,14 @@ function deployFixture(contract) {
     await storedNetwork(true);
     await second.waitForSelector(`${ROW}:not(.off)`, { timeout: 5_000 }).catch(() => undefined);
     await second.click('.tabbar .tab >> text=HOME');
-    await second.selectOption(networkFilter, String(CHAIN_ID));
+    await pickChoice(networkFilter(second), String(CHAIN_ID));
     await second.getByTitle('Local Anvil Token details').click({ timeout: 20_000 });
     await second.getByRole('dialog').waitFor({ timeout: 20_000 });
     await popup.getByLabel('remove Local Anvil').click();
     await popup.waitForSelector(ROW, { state: 'detached', timeout: 20_000 });
     await second.getByRole('dialog').waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined);
     const dialogs = await second.getByRole('dialog').count();
-    const left = await second.$$eval(`${networkFilter} option`, (options) => options.map((o) => o.value)).catch(() => null);
+    const left = await networkValues(second).catch(() => null);
     check('removing a network closes its token sheet in a second window and leaves that window usable',
       dialogs === 0 && left?.includes('1') && !left.includes(String(CHAIN_ID)), JSON.stringify({ dialogs, left }));
     if (dialogs) await second.keyboard.press('Escape');

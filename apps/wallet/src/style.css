@@ -104,17 +104,45 @@ a:focus-visible{outline:2px solid var(--yl); outline-offset:1px}
      squeezed the identity button to nothing and left the bar looking empty. */
   flex:1 1 auto; min-width:72px; min-height:var(--tap-size,44px)}
 .acctbar button.who:hover{color:var(--yl2)}
-/* a <select> is as wide as its LONGEST option, not its selected one, so every
-   chain we add would otherwise take width from whatever sits beside it. That
-   is why the network moved out of this bar and over the list it filters. */
-.listbar .netsel:focus-visible{outline:2px solid var(--yl)}
-/* the pool panel and the provider picker each carry a select in their header
-   or their add row, so those rows lay out rather than stack */
-.panel .hd{display:flex; align-items:center; gap:8px}
-.panel .hd .netsel{margin-left:auto}
-.netsel.wide{max-width:none; border:1px solid #333; padding:3px 6px}
-.addrow{display:flex; align-items:center; gap:6px; padding:4px 0}
-.addrow .field{margin:0; flex:1; min-width:0}
+/* Shared pickers. The dialog sits above the tab bar and any open drawer. */
+.poolhead,.seedchoice{display:flex; align-items:baseline; justify-content:space-between;
+  flex-wrap:wrap; gap:6px; margin-bottom:8px}
+.poolhead .hd{align-self:flex-start}
+.addrow{display:flex; align-items:center; gap:6px; padding:4px 0; flex-wrap:wrap}
+.addrow .field{margin:0; flex:1 1 120px; min-width:0}
+.choicebtn,.choicerow{background:#000; color:var(--yl); font:14px/1.25 'Courier New',monospace;
+  cursor:pointer; display:flex; align-items:center; gap:7px; text-align:left;
+  min-height:var(--tap-size,44px); min-width:0; max-width:100%}
+.choicebtn{border:1px solid #555; padding:4px 8px; font-size:13px}
+.choicebtn:hover{border-color:var(--yl)}
+.choicebtn:disabled,.choicerow:disabled{opacity:.6; cursor:default}
+.choicevalue{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.choicemark{display:inline-flex; align-items:center; justify-content:center;
+  width:18px; flex:none; font-size:19px; line-height:1; color:var(--yl)}
+.choicebox{position:fixed; inset:0; margin:auto; padding:0; border:1px solid var(--yl);
+  background:#000; color:var(--yl); font:14px/1.25 'Courier New',monospace; letter-spacing:normal;
+  width:calc(var(--ui-layout-width,100%) - 12px); max-width:420px;
+  max-height:calc(var(--ui-layout-height,100dvh) - 12px); overflow:hidden}
+.choicebox[open]{display:flex; flex-direction:column}
+.choicebox::backdrop{background:rgba(0,0,0,.88)}
+.choicebox .drawerhead{padding:1px 5px 1px 12px; border-color:var(--yl)}
+.choicelist{overflow-y:auto; overscroll-behavior:contain; scrollbar-color:#666 #000}
+.choicegroup{display:flex; align-items:center; gap:8px; padding:3px 10px;
+  color:#bbb; font-size:11px; letter-spacing:2px; text-transform:uppercase}
+.choicegroup::after{content:''; flex:1; border-top:1px dashed #555}
+.choicerow{width:100%; padding:5px 10px; border:0; border-bottom:1px solid #242424;
+  gap:10px; color:#fff; font-weight:bold}
+.choicerow:hover{color:var(--yl); background:#171717}
+.choicerow:focus-visible{outline-offset:-2px}
+.choicerow[aria-pressed=true]{color:var(--grn); box-shadow:inset 3px 0 var(--grn)}
+.choiceinfo{flex:1; min-width:0; overflow-wrap:anywhere; display:flex; flex-wrap:wrap;
+  align-items:baseline; justify-content:space-between; gap:2px 6px}
+.choicedetail,.choicemeta{display:block; color:#aaa; font-size:12px; font-weight:normal}
+.choicedetail{flex-basis:100%}
+body[data-ui-scale='large'] .choicerow{padding-inline:5px; gap:5px}
+body[data-ui-scale='large'] .choicemeta{flex-basis:100%}
+.choicecheck{width:1em; flex:none}
+.choicelist .empty{text-align:center; padding:16px}
 
 /* a testnet wears its mainnet's mark with the colour drained out */
 .chainmark.test{display:inline-flex; line-height:0; flex:0 0 auto;
@@ -240,12 +268,7 @@ a:focus-visible{outline:2px solid var(--yl); outline-offset:1px}
    and the way to add a contract the bundled list has never heard of */
 .listbar{display:flex; align-items:center; gap:8px; border-bottom:1px solid #2a2a2a;
   padding:2px 0 4px; margin:6px 0 2px; min-width:0}
-.listbar .netpill{display:flex; align-items:center; gap:5px; border:1px solid #333;
-  padding:3px 6px; min-width:0}
-.listbar .netpill:hover{border-color:var(--yl)}
-.listbar .netsel{background:#000; border:0; color:var(--grn); cursor:pointer;
-  font-family:'Courier New',monospace; font-size:13px; max-width:132px}
-.listbar .allmark{color:var(--yl); font-size:14px; width:18px; text-align:center}
+.listbar .netsel{color:var(--grn)}
 .listbar .lbmeta{margin-left:auto; color:#9c9c9c; font-size:12px; letter-spacing:1px;
   text-transform:uppercase; white-space:nowrap}
 .listbar .lbmanage{flex:0 0 auto; color:#b8b8b8}
@@ -304,7 +327,7 @@ a.exlink{color:inherit; text-decoration:none; border-bottom:1px dotted #444}
 a.exlink:hover{color:var(--yl); border-bottom-color:var(--yl)}
 .chainerr{color:var(--red); font-size:12px; padding:4px 0}
 .glyph{width:26px; text-align:center; flex:0 0 auto}
-.assetpick{margin-bottom:6px}
+.assetpick{width:100%; margin-bottom:6px}
 .sendasset{display:flex; align-items:center; gap:9px; margin:8px 0 2px; padding:7px 8px;
   border:1px dashed #3a3a3a; background:#090909}
 .sendasset .meta{display:flex; flex-direction:column; min-width:0}
@@ -340,7 +363,6 @@ a.exlink:hover{color:var(--yl); border-bottom-color:var(--yl)}
 .pairside .plabel{grid-area:label; font-size:10px; color:#9c9c9c; letter-spacing:1px}
 .pairside .asseticon{grid-area:icon}
 .pairside .asseticon > img{width:26px; height:26px; object-fit:contain}
-.pairside .netsel{flex:1; min-width:0}
 /* each side is a button that opens the picker, not a native select */
 button.pairside{background:none; cursor:pointer; text-align:left; font-family:inherit}
 .pairside .psym{grid-area:symbol; min-width:0; color:var(--yl); font-weight:bold; font-size:15px;
@@ -855,10 +877,7 @@ body[data-ui-scale=large] .portfolio-row-detail{padding-left:5px}
 body[data-ui-scale='large'] .titlebar{flex-wrap:wrap; gap:4px 6px}
 body[data-ui-scale='large'] .titlebar .net{flex-basis:100%; margin-left:0}
 body[data-ui-scale='large'] .listbar{flex-wrap:wrap; align-items:center; gap:4px}
-body[data-ui-scale='large'] .listbar .netpill{flex:1 0 100%; width:100%}
-body[data-ui-scale='large'] .listbar .netsel{
-  flex:1 1 auto; width:100%; max-width:none; min-width:0;
-}
+body[data-ui-scale='large'] .listbar .netsel{flex:1 0 100%; width:100%}
 body[data-ui-scale='large'] .listbar .lbmeta{margin-left:0}
 body[data-ui-scale='large'] .tabbar{
   position:fixed; left:50%; right:auto; bottom:0;

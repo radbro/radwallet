@@ -39,8 +39,10 @@ interface MockOpts {
   nonce?: number;
   /** what eth_sendRawTransaction answers; default is the true hash of the bytes */
   sendAnswer?: string | null;
+  /** a JSON-RPC refusal in the node's own words */
+  sendError?: string;
   /** after taking the bytes: close the connection, answer this HTTP status, or refuse in JSON-RPC */
-  sendFail?: 'drop' | 502 | 429 | 'refuse' | 'gateway' | 'internal' | 'balancer' | 'null';
+  sendFail?: 'drop' | 502 | 429 | 408 | 'refuse' | 'gateway' | 'internal' | 'balancer' | 'null';
   /** a payload the node would claim for ANY hash asked of eth_getTransactionByHash */
   byHash?: Record<string, unknown>;
 }
@@ -85,7 +87,7 @@ async function withRpc(
 ): Promise<void> {
   const {
     chainId = '0x1', baseFee = GWEI, tip = 2n * GWEI, estimate = 200_000n,
-    nonce = 0x63, sendAnswer, sendFail, byHash,
+    nonce = 0x63, sendAnswer, sendFail, sendError, byHash,
   } = opts;
   const mock: Mock = { methods: [], raw: [] };
   const answer = (call: { id: number; method: string; params?: unknown[] }) => {
@@ -101,6 +103,7 @@ async function withRpc(
       case 'eth_sendRawTransaction': {
         const raw = call.params?.[0] as `0x${string}`;
         mock.raw.push(raw);
+        if (sendError) return { jsonrpc: '2.0', id: call.id, error: { code: -32000, message: sendError } };
         const refuse = { refuse: [-32000, 'transaction underpriced'], gateway: [-32603, 'upstream connection reset'], internal: [-32603, 'Internal error'], balancer: [-32000, 'load balancer: invalid response from upstream'] }[String(sendFail)];
         if (refuse) return { jsonrpc: '2.0', id: call.id, error: { code: refuse[0], message: refuse[1] } };
         return ok(sendAnswer === undefined ? keccak256(raw) : sendAnswer);
@@ -176,7 +179,7 @@ test('sent: an invalid broadcast reply fails without sending the transaction aga
 
 test('sent: a broadcast with no clear answer names the transaction and carries its record', async () => {
   const cases: MockOpts[] = [
-    { sendAnswer: null }, { sendAnswer: '0x1234' }, { sendFail: 'drop' }, { sendFail: 502 },
+    { sendAnswer: null }, { sendAnswer: '0x1234' }, { sendFail: 'drop' }, { sendFail: 502 }, { sendFail: 408 },
     { sendFail: 'gateway' }, { sendFail: 'internal' }, { sendFail: 'balancer' }, { sendFail: 'null' },
   ];
   for (const opts of cases) {
@@ -205,6 +208,42 @@ test('sent: a plain refusal is not a transaction that may be on its way', async 
     });
   }
   for (const junk of [null, undefined, 'x', {}, { sentHash: '0x12' }, { sentHash: 7 }]) assert.equal(maybeSentHash(junk), null);
+});
+
+test('sent: only the whole sentence of a known node is a refusal', async () => {
+  const kind = async (sendError: string) => {
+    let unsure: boolean | null = null;
+    await withRpc({ sendError }, async (endpoint) => {
+      const e = await sendDappTxDetailed(endpoint, account, { to: DEAD, value: '0x2a' }, 1).then(() => assert.fail(sendError), (x) => x);
+      unsure = e instanceof BroadcastUnsure;
+    });
+    return unsure;
+  };
+  for (const said of [
+    'replacement transaction underpriced', 'transaction underpriced: tip needed 1, tip permitted 0', 'txpool is full',
+    'insufficient funds for gas * price + value: address 0x00 have 0 want 42', 'INTERNAL_ERROR: insufficient funds', 'InsufficientFunds, Account balance: 0',
+    'nonce too low: next nonce 5, tx nonce 4', 'nonce too high', 'intrinsic gas too low: gas 1, minimum needed 21000', 'exceeds block gas limit',
+    'max fee per gas less than block base fee: address 0x00, maxFeePerGas: 1, baseFee: 2', 'tx fee (1.20 ether) exceeds the configured cap (1.00 ether)',
+    'invalid chain id for signer: have 1 want 2', 'invalid sender', 'transaction type not supported', 'execution reverted: no', 'Upfront cost exceeds account balance',
+    // erigon puts the import result first, nethermind a comma before the details
+    'FEE_TOO_LOW: underpriced', 'FEE_TOO_LOW: replacement transaction underpriced', 'INVALID: invalid sender', 'INTERNAL_ERROR: pending sub-pool is full',
+    'transaction underpriced, FeePerGas needs to be higher than 1', 'gas limit reached, Gas limit: 1', 'exceeds max transaction gas limit', 'Transaction fee cap exceeded',
+    'Max priority fee per gas exceeds max fee per gas', 'An invalid transaction with a lower nonce exists', 'gapped-nonce tx from delegated accounts',
+  ]) assert.equal(await kind(said), false, said);
+  for (const said of [
+    'fee service unavailable', 'could not read fee history from upstream', 'nonce cache unavailable', 'nonce too low check failed upstream', 'balance lookup failed',
+    'upstream not allowed to answer', 'response not supported by proxy', 'gas price oracle offline', 'chain id lookup failed', 'rate limiter offline',
+    'invalid transaction response from upstream', 'transaction rejected by 1 of 3 upstreams', 'failed to read nonce too low', 'no response',
+    'insufficient funds for relay pool, already forwarded to 1 of 3', 'INTERNAL_ERROR: upstream closed',
+  ]) assert.equal(await kind(said), true, said);
+});
+
+test('sent: a very long node error cannot hold up the wallet', async () => {
+  await withRpc({ sendError: `insufficient funds for ${' '.repeat(200_000)}"` }, async (endpoint) => {
+    const from = performance.now();
+    await assert.rejects(sendDappTxDetailed(endpoint, account, { to: DEAD, value: '0x2a' }, 1), { name: 'BroadcastUnsure' });
+    assert.ok(performance.now() - from < 2_000);
+  });
 });
 
 test('sent: the hash is the one the wallet computed from the signed bytes, not the node answer', async () => {

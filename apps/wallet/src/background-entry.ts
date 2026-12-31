@@ -768,11 +768,7 @@ async function recordDappTx(
   endpoint?: string,
   trackOnSuccess?: unknown,
 ): Promise<void> {
-  const history = await store.get<string>('history');
-  let list: any[] = [];
-  try { list = history ? JSON.parse(history) : []; } catch { /* fresh list */ }
-  list.unshift({ hash, chainId, kind: 'dapp', origin, ts: Date.now(), status: 'pending' });
-  await store.set({ history: JSON.stringify(list.slice(0, 100)) });
+  await recordTx({ hash, chainId, kind: 'dapp', origin });
   await broadcastWalletTransaction(chainId, hash, endpoint, trackOnSuccess);
 }
 

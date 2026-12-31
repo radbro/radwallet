@@ -420,10 +420,37 @@ export function maybeSentHash(e: unknown): `0x${string}` | null {
   return typeof hash === 'string' && /^0x[0-9a-f]{64}$/i.test(hash) ? hash as `0x${string}` : null;
 }
 
-/** JSON-RPC codes that mean the request itself was turned away: malformed, unsupported, rejected, rate limited */
-const REFUSED_CODES = new Set([-32600, -32601, -32602, -32003, -32004, -32005, -32006]);
-/** how nodes word a refusal by the transaction pool, which has no code of its own */
-const REFUSED_WORDS = /underpriced|insufficient (?:funds|balance)|not enough funds|\bnonce\b|intrinsic gas|gas limit|gas price|gas too|\bfee\b|\bbalance\b|chain ?id|invalid (?:sender|signature|transaction|tx)|(?:transaction|tx) (?:was |is )?rejected|transaction type|not (?:supported|allowed|whitelisted)|execution reverted|(?:pool|mempool) is full|oversized|rate limit|too many requests/i;
+/** codes that mean the request itself was turned away: malformed, unsupported, rejected, not permitted, rate limited */
+const REFUSED_CODES = new Set([-32600, -32601, -32602, -32003, -32004, -32005, -32006, -32007, 429]);
+/** the same in plain HTTP. 408, 499 and others can follow a request that was already passed on */
+const REFUSED_STATUS = new Set([400, 401, 402, 403, 404, 405, 413, 415, 422, 429]);
+/**
+ * How nodes word a refusal by the transaction pool, which has no code of its
+ * own. Each entry is a whole sentence, read from the sources of geth, reth,
+ * erigon, nethermind and besu, and must run from the first word to the end or to
+ * the punctuation before the details. Loose words such as "fee" or "balance"
+ * also turn up in a gateway's own trouble, which refuses nothing.
+ */
+const REFUSED_WORDS = new RegExp(`^(?:(?:err|error|internal_error|fee_too_low|invalid): ?)?(?:${[
+  // price
+  '(?:(?:replacement )?transaction )?underpriced', 'transaction gas price below minimum', 'gas price too low', 'gas ?price below (?:configured minimum gas price|current base fee)', 'gasprice is less than the current basefee',
+  'fee too low', 'max fee per gas (?:less than block base fee|higher than 2\\^256-1)', 'max priority fee per gas (?:higher than max fee per gas|higher than 2\\^256-1|exceeds max fee per gas)',
+  'transaction priority fee below minimum required priority fee \\d+', 'insufficient gas price to replace existing transaction', 'could not replace existing tx',
+  'tx fee \\([^)]*\\) exceeds the configured cap', 'transaction fee cap exceeded',
+  // funds
+  'insufficient funds(?: for (?:transfer|gas(?: \\* (?:gas )?price)?(?: \\+ value)?))?', 'insufficientfunds', 'insufficient balance(?: for transfer)?', 'not enough funds', 'upfront (?:gas )?cost exceeds account balance', 'transaction overdraws from account', 'transaction cost overflow',
+  // nonce
+  'nonce too (?:low|high|far in future)', 'nonce has max value', 'invalid nonce', 'nonce gap(?: too large)?', 'transaction nonce is too distant from current sender nonce', 'an invalid transaction with a lower nonce exists', 'gapped-nonce (?:tx|transaction) from delegated accounts?', 'delegation nonce gap',
+  // gas and size
+  'intrinsic ?gas(?: too (?:low|high)| exceeds gas limit)?', 'insufficient gas for floor data gas cost', 'exceeds (?:block|max transaction) gas limit', 'gas limit (?:reached|overflow|(?:is )?too (?:low|high))', 'transaction gas limit (?:too high|exceeds block gas limit|cap exceeded)', 'gas ?uint(?:64 )?overflow',
+  'max initcode size exceeded', 'initcode too large', 'oversized data', 'rlptoolong', 'transaction too large', 'transaction size exceeds the maximum allowed size', 'negative value',
+  // sender, signature, type and chain
+  'invalid (?:sender|signature|transaction|transaction signature|transaction type|tx)', 'transaction invalid', 'failed to recover sender', 'sender (?:is )?not an eoa', 'sender account not authorized to send transactions', 'transaction sender is not on the whitelist',
+  'transaction type not (?:supported|allowed)', 'unsupported transaction type', '(?:rpc )?method (?:is )?not (?:supported|allowed|whitelisted)', '(?:invalid|wrong) chain ?id(?: for signer)?', 'chainid (?:not supported|is required)', 'only replay-protected \\(eip-155\\) transactions allowed over rpc',
+  // the pool
+  '(?:txpool|transaction pool|mempool|pending sub-pool|basefee sub-pool|queued sub-pool) is full', 'account limit exceeded', 'future transaction tries to replace pending', 'in-flight transaction limit reached for delegated accounts?', '(?:address|authority) already reserved', 'node is syncing',
+  '(?:transaction|tx) (?:was |is )?rejected', 'execution reverted', '(?:over )?rate limit(?: exceeded| reached)?', 'too many requests',
+].join('|')})(?=$|[:;,.(!]| \\()`, 'i');
 
 /**
  * Did the node clearly turn the bytes away? Only what is known to be a refusal
@@ -432,9 +459,9 @@ const REFUSED_WORDS = /underpriced|insufficient (?:funds|balance)|not enough fun
  */
 function clearlyRefused(e: unknown): boolean {
   for (let at = e as any, i = 0; at && i < 8; at = at.cause, i++) {
-    if (at.name === 'HttpRequestError') return at.status >= 400 && at.status < 500;
+    if (at.name === 'HttpRequestError') return REFUSED_STATUS.has(at.status);
     // `details` is the node's own sentence; `message` also quotes the request
-    if (at.name === 'RpcRequestError') return REFUSED_CODES.has(at.code) || REFUSED_WORDS.test(String(at.details ?? ''));
+    if (at.name === 'RpcRequestError') return REFUSED_CODES.has(at.code) || REFUSED_WORDS.test(String(at.details ?? '').slice(0, 300).trim());
   }
   return false;
 }
@@ -471,7 +498,7 @@ async function broadcastRawDappTx(
           params: [hash],
         } as never).catch(() => null) as { hash?: string } | null;
         if (found?.hash?.toLowerCase() === hash.toLowerCase()) return hash;
-        if (!unsure) throw e;
+        if (!unsure && clearlyRefused(e)) throw e;
         break;
       }
       const slow = /took too long|timed out|timeout/i.test(msg);

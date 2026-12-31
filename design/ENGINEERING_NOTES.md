@@ -130,6 +130,15 @@ Check that the node returns a 32-byte hash after a broadcast. Use the hash
 computed from the signed bytes for the site and for Activity. A missing reply
 leaves the outcome uncertain. Check the chain before you retry.
 
+Treat a broadcast error as a refusal only when it is a whole sentence of a
+known node. Words such as "fee" or "balance" also occur in gateway errors. An
+unknown sentence leaves the outcome uncertain. HTTP 408 and 499 do too.
+The text comes from the node. Cut it short and use no nested repeats.
+
+Change the Activity list only through `history.ts`. It holds one lock for all
+wallet pages and the background worker. It never throws, because the transaction has
+already left.
+
 Transaction Details reads the same transaction as the simulation. Editing an
 allowance changes the displayed bytes. Identify the Ink clone factory by chain,
 destination and selector. Re-encode the arguments to verify the prefix. Show

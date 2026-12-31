@@ -333,19 +333,21 @@ export function TabBar() {
   );
 }
 
-/** The most a transaction can cost in fees. The signer refuses or cuts back anything above it. */
 /** Base, Ink and their testnets add an L1 data charge that no fee field can cap */
 const OP_STACK = new Set([8453, 84532, 57073, 763373]);
+
+/** The most a transaction can cost in fees. The signer refuses or cuts back anything above it. */
+export function maxFeeText(preview: TxPreview, chainId: number): string {
+  return `${preview.maxFeeEth} ${CHAINS[chainId]?.nativeSymbol ?? 'ETH'}${
+    OP_STACK.has(chainId) ? ' + a small charge for Ethereum data' : ''}`;
+}
 
 export function MaxFee({ preview, chainId }: { preview: TxPreview; chainId: number }) {
   if (!preview.maxFeeEth) return null;
   return (
     <div class="simrow">
       <span class="dir">MAX FEE</span>
-      <span class="what">
-        {preview.maxFeeEth} {CHAINS[chainId]?.nativeSymbol ?? 'ETH'}
-        {OP_STACK.has(chainId) && ' + a small charge for Ethereum data'}
-      </span>
+      <span class="what">{maxFeeText(preview, chainId)}</span>
     </div>
   );
 }

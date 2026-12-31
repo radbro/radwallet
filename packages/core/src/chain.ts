@@ -397,6 +397,48 @@ export async function previewDappTxAcross(
   };
 }
 
+/**
+ * The signed bytes left the wallet and no clear answer came back: a reply that
+ * is not a hash, silence, or a connection that broke. The node may still have
+ * passed them on, so this must never read as "nothing was sent": a second
+ * attempt signs the NEXT nonce and pays twice. `sentHash` names the
+ * transaction. It is a plain field, so it survives the extension's messages.
+ */
+export class BroadcastUnsure extends Error {
+  readonly code = -32603;
+  /** what was signed, for the wallet's own record */
+  sent?: SentTx;
+  constructor(readonly sentHash: `0x${string}`, why: string) {
+    super(`${why} The transaction may be on its way. Check the chain before retrying. ${sentHash}`);
+    this.name = 'BroadcastUnsure';
+  }
+}
+
+/** the hash of a transaction that may be on its way, from an error on either side of a message */
+export function maybeSentHash(e: unknown): `0x${string}` | null {
+  const hash = (e as { sentHash?: unknown } | null)?.sentHash;
+  return typeof hash === 'string' && /^0x[0-9a-f]{64}$/i.test(hash) ? hash as `0x${string}` : null;
+}
+
+/** JSON-RPC codes that mean the request itself was turned away: malformed, unsupported, rejected, rate limited */
+const REFUSED_CODES = new Set([-32600, -32601, -32602, -32003, -32004, -32005, -32006]);
+/** how nodes word a refusal by the transaction pool, which has no code of its own */
+const REFUSED_WORDS = /underpriced|insufficient (?:funds|balance)|not enough funds|\bnonce\b|intrinsic gas|gas limit|gas price|gas too|\bfee\b|\bbalance\b|chain ?id|invalid (?:sender|signature|transaction|tx)|(?:transaction|tx) (?:was |is )?rejected|transaction type|not (?:supported|allowed|whitelisted)|execution reverted|(?:pool|mempool) is full|oversized|rate limit|too many requests/i;
+
+/**
+ * Did the node clearly turn the bytes away? Only what is known to be a refusal
+ * counts. Everything else stays in doubt: a gateway's internal error, a broken
+ * reply. A false doubt costs a look at ACTIVITY; a false refusal, a second payment.
+ */
+function clearlyRefused(e: unknown): boolean {
+  for (let at = e as any, i = 0; at && i < 8; at = at.cause, i++) {
+    if (at.name === 'HttpRequestError') return at.status >= 400 && at.status < 500;
+    // `details` is the node's own sentence; `message` also quotes the request
+    if (at.name === 'RpcRequestError') return REFUSED_CODES.has(at.code) || REFUSED_WORDS.test(String(at.details ?? ''));
+  }
+  return false;
+}
+
 async function broadcastRawDappTx(
   endpoint: string,
   raw: `0x${string}`,
@@ -407,7 +449,7 @@ async function broadcastRawDappTx(
     transport: http(endpoint, { timeout: 30_000 }),
   });
   const hash = keccak256(raw);
-  let lastErr: unknown;
+  let unsure = false;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       // The hash is the one WE computed from the signed bytes. A node's answer
@@ -416,13 +458,11 @@ async function broadcastRawDappTx(
       // from the node. (Success still means the node accepted these bytes.)
       const reply = await wc.sendRawTransaction({ serializedTransaction: raw });
       if (typeof reply !== 'string' || !/^0x[0-9a-f]{64}$/i.test(reply)) {
-        throw Object.assign(new Error('RPC returned no valid transaction hash. Check the chain before retrying.'), {
-          code: -32603,
-        });
+        throw new BroadcastUnsure(hash, 'RPC returned no valid transaction hash.');
       }
       return hash;
     } catch (e) {
-      lastErr = e;
+      if (e instanceof BroadcastUnsure) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       if (/already known|already imported|same hash/i.test(msg)) return hash;
       if (/nonce too low/i.test(msg)) {
@@ -431,12 +471,18 @@ async function broadcastRawDappTx(
           params: [hash],
         } as never).catch(() => null) as { hash?: string } | null;
         if (found?.hash?.toLowerCase() === hash.toLowerCase()) return hash;
-        throw e;
+        if (!unsure) throw e;
+        break;
       }
-      if (!/took too long|timed out|timeout/i.test(msg)) throw e;
+      const slow = /took too long|timed out|timeout/i.test(msg);
+      // once one attempt is in doubt, a later refusal does not settle it
+      unsure ||= slow || !clearlyRefused(e);
+      if (slow) continue;
+      if (!unsure) throw e;
+      break;
     }
   }
-  throw lastErr;
+  throw new BroadcastUnsure(hash, 'The node gave no clear answer.');
 }
 
 /** Sign and broadcast a dapp transaction (after the user approved the preview). */
@@ -470,7 +516,10 @@ export interface SentTx {
   maxPriorityFeePerGas: `0x${string}`;
 }
 
-/** sendDappTx, plus the record of exactly what was signed. */
+/**
+ * sendDappTx, plus the record of exactly what was signed. A BroadcastUnsure
+ * carries the same record, and every caller must keep it.
+ */
 export async function sendDappTxDetailed(
   endpoint: string,
   account: SignerAccount,
@@ -526,22 +575,24 @@ export async function sendDappTxDetailed(
       maxPriorityFeePerGas: BigInt(complete.maxPriorityFeePerGas),
     } as never);
   }
-  const hash = await broadcastRawDappTx(endpoint, raw, chainId);
-  return {
-    hash,
-    sent: {
-      hash,
-      chainId,
-      from: account.address,
-      to: complete.to,
-      value: hexQty(txValue(complete.value)),
-      data: complete.data,
-      nonce: complete.nonce,
-      gas: complete.gas,
-      maxFeePerGas: complete.maxFeePerGas,
-      maxPriorityFeePerGas: complete.maxPriorityFeePerGas,
-    },
+  const sent: SentTx = {
+    hash: keccak256(raw),
+    chainId,
+    from: account.address,
+    to: complete.to,
+    value: hexQty(txValue(complete.value)),
+    data: complete.data,
+    nonce: complete.nonce,
+    gas: complete.gas,
+    maxFeePerGas: complete.maxFeePerGas,
+    maxPriorityFeePerGas: complete.maxPriorityFeePerGas,
   };
+  try {
+    return { hash: await broadcastRawDappTx(endpoint, raw, chainId), sent };
+  } catch (e) {
+    if (e instanceof BroadcastUnsure) e.sent = sent;
+    throw e;
+  }
 }
 
 /**

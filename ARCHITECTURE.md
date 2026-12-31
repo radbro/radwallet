@@ -158,7 +158,8 @@ The E2E wrappers rebuild. Direct suite invocation requires fresh artifacts.
 
 ## Open limits
 
-Independent security review remains required before store upload. Physical
-Android and biometric acceptance remain open. Firefox for Android is untested.
+No independent security audit has been completed. A store upload needs the
+security review in [STORE.md](STORE.md). Physical Android and biometric
+acceptance remain open. Firefox for Android is untested.
 Helios, WalletConnect, hardware wallets, iOS, and encrypted vault export are
 not implemented. Automated APK publication is not prepared.

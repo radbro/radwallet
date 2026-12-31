@@ -6,7 +6,7 @@
  * recovery record is written at the same points whichever one is open.
  */
 import {
-  ANNOUNCER_DEPLOY_BLOCK, chainClient, confirmStealthTransfer, withFailover, type BlockRange,
+  ANNOUNCER_DEPLOY_BLOCK, chainClient, confirmStealthTransfer, maybeSentHash, withFailover, type BlockRange,
 } from '@radwallet/core';
 import {
   planFromWire, removePendingStealthSend, savePendingStealthSend, session,
@@ -69,7 +69,11 @@ export async function runStealthSend(
     // refuses to sign until two nodes have the announcement finalized
     hash = await session.transferStealthPlan(index, endpoints, plan, entry.announceHash!);
   } catch (e) {
-    await save({ transferError: line(e) });
+    // no clear answer: the transfer may be on its way, so from here it is looked
+    // up first, and at most sent again byte for byte
+    const sentHash = maybeSentHash(e);
+    await save({ transferError: line(e), ...(sentHash ? { status: 'transfer_sent', transferHash: sentHash } : {}) });
+    if (sentHash) await recordTx({ hash: sentHash, chainId: 1, kind: 'stealth', to: plan.stealthAddress });
     throw e;
   }
   await save({ status: 'transfer_sent', transferHash: hash, transferError: undefined });

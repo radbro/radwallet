@@ -7,7 +7,9 @@ import { listPendingStealthSends, planFromWire, session, type StoredStealthSend 
 import {
   findStealthByHash, runStealthSend, scanForStealth, type FoundPayment, type ScanOutcome,
 } from '../stealthflow.js';
-import { listHistory, updateStatus, recordTx, type HistoryEntry } from '../history.js';
+import {
+  listHistory, updateStatus, recordTx, settleBroadcast, UNSURE_TEXT, type HistoryEntry,
+} from '../history.js';
 import { findSent } from '../sent.js';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
@@ -124,9 +126,10 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
     setBusy('send');
     try {
       if (!await stillPending(ready.endpoint)) return;
-      const hash = await session.sendTx(acct.index, ready.endpoint, entry.chainId, ready.tx);
+      const { hash, unsure } = await settleBroadcast(
+        session.sendTx(acct.index, ready.endpoint, entry.chainId, ready.tx, { record: { kind: 'send', to: ready.tx.to } }));
       await recordTx({ hash, chainId: entry.chainId, kind: 'send', to: ready.tx.to });
-      say(ready.kind === 'up'
+      say(unsure ? UNSURE_TEXT : ready.kind === 'up'
         ? 'replacement sent with a higher gas fee. waiting for confirmation.'
         : 'cancellation sent. if it confirms first, the original transaction cannot confirm.');
       onDone();
@@ -299,9 +302,10 @@ function Sweep({ payment, onDone }: { payment: FoundPayment; onDone: () => void 
     if (acct.address.toLowerCase() !== ready.plan.tx.to.toLowerCase()) { setReady(null); return; }
     setBusy(true);
     try {
-      const hash = await session.sweepStealth(acct.index, endpointForChain(1), ready.plan);
+      const { hash, unsure } = await settleBroadcast(
+        session.sweepStealth(acct.index, endpointForChain(1), ready.plan));
       await recordTx({ hash, chainId: 1, kind: 'stealth', to: acct.address });
-      say('sweep sent. check the chain.');
+      say(unsure ? UNSURE_TEXT : 'sweep sent. check the chain.');
       onDone();
     } catch (e) {
       sayError(e);

@@ -28,13 +28,13 @@ import {
   DEMO, sayError, visibleBalances, swapIntent, customTokens,
   prefs, persistPrefs,
 } from '../state.js';
-import { recordTx } from '../history.js';
+import { recordTx, settleBroadcast, UNSURE_TEXT } from '../history.js';
 import { session } from '../session.js';
 import { runSwapSteps, SwapStopped } from '../swapflow.js';
 import {
   bestEthToRadRouteAcross, quoteSwap, canSwapOn,
   chainInfo, TOKENS, CHAIN_IDS, describeRoute, withFailover, planSwap, SWAP_DEADLINE_SECONDS,
-  mustResetAllowance, resetStep,
+  mustResetAllowance, resetStep, approvalSpender, previewDappTxAcross,
   chainClient, mergeTrackedTokens, probeToken, isNodeFailure,
   type SwapPlan, type SwapStep,
   quoteKyberSwap, buildKyberSwap, kyberAllowanceFor, validateKyberSwapTx,
@@ -43,7 +43,7 @@ import {
   type RouteComparison, type AnyQuote, type SwapSide,
 } from '@radwallet/core';
 import { RADCOIN } from '../assets.js';
-import { AssetIcon, EthIcon, LetterMark, TxLink } from '../bits.js';
+import { AssetIcon, EthIcon, LetterMark, TxLink, maxFeeText } from '../bits.js';
 import { TokenPicker, mergeEphemeralPickItems, type PickItem } from './tokenpick.js';
 
 const RAD = '0xdDc6625FEcA10438857DD8660C021Cd1088806FB'.toLowerCase();
@@ -230,15 +230,17 @@ export function Swap() {
   const [plan, setPlan] = useState<SwapPlan | null>(null);
   const [readyKey, setReadyKey] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [sent, setSent] = useState<{ hash: string; chainId: number } | null>(null);
+  const [sent, setSent] = useState<{ hash: string; chainId: number; unsure?: boolean } | null>(null);
   const [working, setWorking] = useState(false);
   const [stage, setStage] = useState<string | null>(null);
   const [direct, setDirect] = useState<{
     key: string; owner: `0x${string}`; endpoint: string; preview: TxPreview; createdAt: number;
     steps: Pick<SwapPlan, 'wrap' | 'swap' | 'unwrap'>;
   } | null>(null);
-  const [pendingApproval, setPendingApproval] = useState<{ key: string; hash: `0x${string}` } | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<{ key: string; hash: `0x${string}`; unsure?: boolean } | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [approvalCheck, setApprovalCheck] = useState<{ key: string; preview: TxPreview } | null>(null);
+  const [approvalTry, setApprovalTry] = useState(0);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   /**
    * Which quote request is the current one.
@@ -418,6 +420,25 @@ export function Swap() {
     return () => { clearTimeout(timer.current); ctrl.abort(); reqSeq.current += 1; };
   }, [quoteKey]);
 
+  /*
+    The approval is checked as soon as it is offered, so its spender and its
+    largest fee are on screen before the button works. The signer holds the
+    signature to these figures.
+  */
+  const nextApproval = needsApproval ? approvalSteps[0] : undefined;
+  const approvalKey = nextApproval && acct
+    ? `${chain}|${acct.address}|${nextApproval.tx.to}|${nextApproval.tx.data}` : null;
+  useEffect(() => {
+    setApprovalCheck(null);
+    if (!approvalKey || !nextApproval || !acct || DEMO) return;
+    let live = true;
+    const ep = routeEndpoint ?? endpointForChain(chain);
+    void previewDappTxAcross([...new Set([ep, ...endpointsForChain(chain)])], acct.address, nextApproval.tx, chain)
+      .then((preview) => { if (live) setApprovalCheck({ key: approvalKey, preview }); });
+    return () => { live = false; };
+  }, [approvalKey, approvalTry]);
+  const checkedApproval = approvalCheck?.key === approvalKey ? approvalCheck?.preview ?? null : null;
+
   /** sign the next approval the plan is waiting on, one at a time */
   async function approve() {
     const activePlan = plan;
@@ -430,12 +451,24 @@ export function Swap() {
     try {
       const ep = routeEndpoint ?? endpointForChain(chain);
       let hash = pendingApproval?.key === quoteKey ? pendingApproval.hash : null;
+      let inDoubt = hash !== null && pendingApproval?.unsure === true;
       if (!hash) {
-        const preview = await previewDappTx(ep, acct.address, step.tx, chain);
-        if (!preview.ok) throw new Error(preview.error ?? 'The approval would revert.');
-        if (!current()) return;
-        hash = await session.sendTx(acct.index, ep, chain, { ...step.tx, from: acct.address, gasSeen: preview.gasLimit, feeSeen: preview.maxFeeWei });
-        if (current()) setPendingApproval({ key: quoteKey, hash });
+        const shown = checkedApproval;
+        if (!shown?.ok) return;
+        try {
+          const preview = await previewDappTx(ep, acct.address, step.tx, chain);
+          if (!preview.ok) throw new Error(preview.error ?? 'The approval would revert.');
+          if (!current()) return;
+          // no clear answer: the hash is kept, and the receipt below decides
+          ({ hash, unsure: inDoubt } = await settleBroadcast(session.sendTx(acct.index, ep, chain,
+            { ...step.tx, from: acct.address, gasSeen: shown.gasLimit, feeSeen: shown.maxFeeWei },
+            { record: { kind: 'send', to: step.tx.to } })));
+        } catch (e) {
+          // the figures on screen may be the reason, so read them again
+          setApprovalTry((n) => n + 1);
+          throw e;
+        }
+        if (current()) setPendingApproval({ key: quoteKey, hash, unsure: inDoubt });
         await recordTx({ hash, chainId: chain, kind: 'send', to: step.tx.to });
       }
       // A mined receipt and the allowance can become visible at different
@@ -479,6 +512,16 @@ export function Swap() {
           return;
         }
         if (Date.now() >= until) {
+          // the node never clearly took it, and every node that answers says it
+          // is unknown: offer the exact approval again. a node that is down says nothing
+          const seen = !inDoubt ? [] : await Promise.all(nodes.map((node) =>
+            chainClient(node, chain).getTransaction({ hash }).then(() => true,
+              (e: Error) => e.name === 'TransactionNotFoundError' ? false : null)));
+          if (seen.includes(false) && !seen.includes(true)) {
+            if (!current()) return;
+            setPendingApproval(null);
+            throw new Error('No node knows this approval, so it was probably not sent. You can approve again.');
+          }
           throw new Error('Approval not confirmed yet. RECHECK APPROVAL checks it again without sending another.');
         }
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -534,11 +577,12 @@ export function Swap() {
       const checked = await previewDappTx(ep, acct.address, review.built.tx, chain);
       if (!checked.ok) throw new Error(checked.error ?? 'The swap would revert.');
       if (currentQuoteKey.current !== quoteKey) throw new Error('Swap details changed; review a new quote.');
-      const hash = await session.sendTx(acct.index, ep, chain,
-        { ...review.built.tx, from: acct.address, gasSeen: review.preview.gasLimit, feeSeen: review.preview.maxFeeWei }, { trackOnSuccess });
+      const { hash, unsure } = await settleBroadcast(session.sendTx(acct.index, ep, chain,
+        { ...review.built.tx, from: acct.address, gasSeen: review.preview.gasLimit, feeSeen: review.preview.maxFeeWei },
+        { trackOnSuccess, record: { kind: 'swap', to: to.symbol } }));
+      setSent({ hash, chainId: chain, unsure }); setReview(null);
       await recordTx({ hash, chainId: chain, kind: 'swap', to: to.symbol });
-      setSent({ hash, chainId: chain }); setReview(null);
-      say(`${from.symbol} → ${to.symbol} broadcast. Wallet fee: 0%.`);
+      say(unsure ? UNSURE_TEXT : `${from.symbol} → ${to.symbol} broadcast. Wallet fee: 0%.`);
       scheduleBalanceRefresh(chain, hash, trackOnSuccess);
     } catch (e) { sayError(e); }
     finally { setWorking(false); }
@@ -595,23 +639,28 @@ export function Swap() {
     const { endpoint: ep, steps, owner, preview: shown } = direct;
     const index = acct.index;
     setWorking(true);
+    let inDoubt = false;
     try {
       await runSwapSteps({ ...steps, owner, amountIn: amt, shown }, {
         preview: (tx) => previewDappTx(ep, owner, tx, chain),
         send: async (tx, what) => {
-          const h = await session.sendTx(index, ep, chain, tx, what === 'swap' ? { trackOnSuccess } : undefined);
-          await recordTx({ hash: h, chainId: chain, kind: what === 'swap' ? 'swap' : 'send', to: what === 'swap' ? to.symbol : tx.to });
+          // no clear answer: keep the hash. a later step still waits for its receipt
+          const { hash: h, unsure } = await settleBroadcast(
+            session.sendTx(index, ep, chain, tx, what === 'swap'
+              ? { trackOnSuccess, record: { kind: 'swap', to: to.symbol } } : { record: { kind: 'send', to: tx.to } }));
+          inDoubt = unsure;
           if (what === 'swap') {
-            setSent({ hash: h, chainId: chain });
+            setSent({ hash: h, chainId: chain, unsure });
             scheduleBalanceRefresh(chain, h, trackOnSuccess);
           }
+          await recordTx({ hash: h, chainId: chain, kind: what === 'swap' ? 'swap' : 'send', to: what === 'swap' ? to.symbol : tx.to });
           return h;
         },
         mined: (h, what) => mined(ep, h, what),
         onStage: setStage,
         pause: () => new Promise((resolve) => setTimeout(resolve, 3_000)),
       });
-      say(`${from.symbol} → ${to.symbol} broadcast. 0% of it was ours.`);
+      say(inDoubt ? UNSURE_TEXT : `${from.symbol} → ${to.symbol} broadcast. 0% of it was ours.`);
     } catch (e) {
       if (e instanceof SwapStopped) say(`stopped: ${e.message.split('\n')[0]} you now hold ${e.holding}.`);
       else sayError(e);
@@ -809,7 +858,21 @@ export function Swap() {
                   : <>{approvalSteps[0].label} — for <b class="white">exactly {amt}</b>, not the
                     unlimited approval most wallets sign here.</>}
               </div>
-              <button class="btn block" disabled={working} onClick={() => void approve()}>
+              <table class="feetable">
+                <tr><td>Spender</td><td>{approvalSpender(approvalSteps[0].tx.data!) ?? 'unknown'}</td></tr>
+                <tr><td>Contract</td><td>{approvalSteps[0].tx.to}</td></tr>
+                <tr><td>Maximum gas fee</td><td>
+                  {checkedApproval?.ok ? maxFeeText(checkedApproval, chain)
+                    : checkedApproval ? 'not known' : '[ SIMULATION INTENSIFIES ]'}
+                </td></tr>
+              </table>
+              {checkedApproval && !checkedApproval.ok && !pendingApproval && (
+                <div class="note red" role="status">
+                  {checkedApproval.error ?? 'The approval would revert.'}{' '}
+                  <button class="act" disabled={working} onClick={() => setApprovalTry((n) => n + 1)}>CHECK AGAIN</button>
+                </div>
+              )}
+              <button class="btn block" disabled={working || (!pendingApproval && !checkedApproval?.ok)} onClick={() => void approve()}>
                 {working ? (pendingApproval ? '[ CONFIRMING APPROVAL ]' : '[ APPROVING ]')
                   : pendingApproval ? 'RECHECK APPROVAL' : approvalSteps[0].reset ? 'CLEAR OLD LIMIT' : `APPROVE ${amt} ${from.symbol}`}
               </button>
@@ -831,7 +894,7 @@ export function Swap() {
                 <tr><td>Receive token</td><td>{to.address ?? chainInfo(chain).nativeSymbol}</td></tr>
                 <tr><td>Recipient</td><td>{acct?.address}</td></tr>
                 <tr><td>Estimated gas</td><td>{review.preview.gasEth} {chainInfo(chain).nativeSymbol}</td></tr>
-                <tr><td>Maximum gas fee</td><td>{review.preview.maxFeeEth} {chainInfo(chain).nativeSymbol}</td></tr>
+                <tr><td>Maximum gas fee</td><td>{maxFeeText(review.preview, chain)}</td></tr>
                 <tr><td>Wallet / aggregator fee</td><td class="free">0% / 0%</td></tr>
               </table>
               <div class="note">Simulation passed. Prices and network fees can change before confirmation.
@@ -859,7 +922,7 @@ export function Swap() {
                   {direct.steps.wrap || direct.steps.unwrap ? ' for the first transaction' : ''}
                 </td></tr>
                 <tr><td>Maximum gas fee</td><td>
-                  {direct.preview.maxFeeEth} {chainInfo(chain).nativeSymbol}
+                  {maxFeeText(direct.preview, chain)}
                   {direct.steps.wrap || direct.steps.unwrap ? ' for the first transaction' : ''}
                 </td></tr>
                 <tr><td>Wallet fee</td><td class="free">0%</td></tr>
@@ -868,6 +931,7 @@ export function Swap() {
                 <div class="note">This signs {[direct.steps.wrap, direct.steps.swap, direct.steps.unwrap]
                   .filter((s) => s).map((s, i) => `${i + 1}. ${s!.label}`).join(' · ')}.
                   Each one is simulated just before it is signed, and waits for the one before it.
+                  The maximum above covers the first one only: the later fees are not known yet.
                   Keep the wallet open until the last one is sent.</div>
               )}
               <div class="note">{direct.steps.wrap ? 'The wrap passed simulation. The swap can only be simulated after it confirms.' : 'Simulation passed.'}
@@ -891,7 +955,8 @@ export function Swap() {
 
       {sent && (
         <div class="panel">
-          <div class="hd">BROADCAST</div>
+          <div class="hd">{sent.unsure ? 'NO CLEAR ANSWER FROM THE NODE' : 'BROADCAST'}</div>
+          {sent.unsure && <div class="note">{UNSURE_TEXT}</div>}
           {DEMO
             ? <div class="addr">{sent.hash}</div>
             : <TxLink chainId={sent.chainId} hash={sent.hash}>{sent.hash}</TxLink>}

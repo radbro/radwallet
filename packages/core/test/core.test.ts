@@ -3069,3 +3069,17 @@ test('stealth: a node that is behind the range does not count as having read it'
   assert.match(late.failed[0].error, /behind/);
   assert.equal((await scanStealthRange([at(199n), at(200n)] as never, keys, range)).read.length, 1);
 });
+
+test('approvalSpender: reads the spender of an ERC-20 and a Permit2 approval, and nothing else', async () => {
+  const { approvalSpender } = await import('../src/allowance.js');
+  const { buildApproveTx } = await import('../src/swapany.js');
+  const { PERMIT2 } = await import('../src/swapv4.js');
+  const spender = '0x1111111111111111111111111111111111111111';
+  const erc20 = buildApproveTx(1, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', 5n);
+  assert.equal(approvalSpender(erc20.data!), '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45');
+  const pad = (h: string) => h.replace('0x', '').padStart(64, '0');
+  const permit2 = `0x87517c45${pad(PERMIT2)}${pad(spender)}${pad('5')}${pad('6')}` as const;
+  assert.equal(approvalSpender(permit2), spender);
+  assert.equal(approvalSpender(`0xa9059cbb${pad(spender)}${pad('5')}`), null, 'a transfer names no spender');
+  assert.equal(approvalSpender('0x'), null);
+});

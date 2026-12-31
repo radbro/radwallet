@@ -77,9 +77,16 @@
   independent audit either. Where two nodes must agree, one answer is enough if
   no other host on your list can answer.
   - Fees: the approval window, sends and swaps show the largest network fee, and
-    the wallet signs nothing above it. A swap approval, and each later step of a
-    swap in several steps, is held to its own check, which the window does not
-    show. Base and Ink add a small data charge that this limit does not cover.
+    the wallet signs nothing above it. A swap approval shows its spender and its
+    largest fee before you can sign it. Each later step of a swap in several
+    steps is held to its own check, which the window does not show. Base and
+    Ink add a small data charge that this limit does not cover.
+  - Broadcasts: a node can take a transaction and give no clear answer. The
+    wallet now shows its hash, records it in ACTIVITY and does not offer the
+    same send again. A second tap could pay twice. This cannot help if a node
+    takes a transaction and says that it refused it.
+  - Approvals: a contract name in TRANSACTION DETAILS now shows the invisible
+    characters in it.
   - Stealth: moving a received payment first shows the amount, the largest fee,
     the destination and a simulation. Two nodes must give the same balance.
   - Stealth: ACTIVITY no longer offers speed up or cancel for one half of a

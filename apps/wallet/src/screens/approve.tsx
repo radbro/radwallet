@@ -38,25 +38,11 @@ import {
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import { ChainIcon, FooterRing, MaxFee } from '../bits.js';
 import { TransactionDetails } from './transaction-details.js';
+import { visible } from '../visible.js';
 import { call, ext } from '../ext.js';
 
 export const approveId: string | null =
   typeof location !== 'undefined' ? new URLSearchParams(location.search).get('approve') : null;
-
-/**
- * Characters that change how text reads, or do not draw at all: every format
- * (Cf) and control (Cc) character, which covers direction overrides, zero
- * width characters, soft hyphens and the tag block, plus the blank-looking
- * letters outside those classes and the variation selectors used to hide data.
- * Shown as their code points so a message cannot say one thing and sign another.
- */
-const HIDDEN_CHARS = /[\p{Cf}\p{Cc}\u2028\u2029\u2800\u3164\u115F\u1160\u17B4\u17B5\u034F\uFE00-\uFE0E\u{E0100}-\u{E01EF}]/gu;
-
-function visible(s: string): string {
-  return s.replace(HIDDEN_CHARS, (c) => (c === '\n' || c === '\r' || c === '\t'
-    ? c
-    : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`));
-}
 
 /**
  * What a personal_sign message says, read by the SAME rule the signer uses

@@ -47,6 +47,7 @@ import {
   removeSeedGroup,
   removeImported,
   sendDappTxDetailed,
+  BroadcastUnsure,
   deriveStealthKeys,
   sweepStealth,
   type StealthSweepPlan,
@@ -114,6 +115,8 @@ export interface StealthScanWire {
 }
 
 export interface SendTxOptions {
+  /** the ACTIVITY row, which the background writes even if the popup that asked has closed */
+  record?: { kind: 'send' | 'swap'; to?: string };
   trackOnSuccess?: Array<KnownToken & { recipient?: `0x${string}` }>;
 }
 
@@ -487,9 +490,14 @@ export class LocalSession implements WalletSession {
   }
 
   async sendTx(index: number, endpoint: string, chainId: number, tx: DappTxRequest): Promise<`0x${string}`> {
-    const { hash, sent } = await sendDappTxDetailed(endpoint, this.signer(index), tx, chainId);
-    await rememberSent(sent).catch(() => undefined);
-    return hash;
+    try {
+      const { hash, sent } = await sendDappTxDetailed(endpoint, this.signer(index), tx, chainId);
+      await rememberSent(sent).catch(() => undefined);
+      return hash;
+    } catch (e) {
+      if (e instanceof BroadcastUnsure && e.sent) await rememberSent(e.sent).catch(() => undefined);
+      throw e;
+    }
   }
 
 
@@ -669,7 +677,7 @@ function sessionCall<T>(msg: Record<string, unknown>): Promise<T> {
   return extCall<any>((cb) => ext.runtime.sendMessage(msg, cb)).then((resp) => {
     if (resp && resp.error) {
       if (resp.error === LOCKED) lockedListener?.();
-      throw new Error(resp.error);
+      throw Object.assign(new Error(resp.error), resp.sentHash ? { sentHash: resp.sentHash } : {});
     }
     return resp as T;
   });
@@ -755,6 +763,7 @@ class RemoteSession implements WalletSession {
       chainId,
       tx,
       trackOnSuccess: options?.trackOnSuccess,
+      record: options?.record,
     }).then((r) => r.hash);
   }
   scanStealth(index: number, endpoints: string[], from: string, to: string): Promise<StealthScanWire> {

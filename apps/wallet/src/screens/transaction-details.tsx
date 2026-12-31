@@ -2,6 +2,7 @@ import { useMemo } from 'preact/hooks';
 import { formatEther } from 'viem';
 import { CHAINS, inspectCalldata, type DappTxRequest } from '@radwallet/core';
 import { say } from '../state.js';
+import { quoted } from '../visible.js';
 
 function nativeValue(value: DappTxRequest['value'], chainId: number) {
   try {
@@ -10,12 +11,6 @@ function nativeValue(value: DappTxRequest['value'], chainId: number) {
   } catch {
     return 'Invalid value';
   }
-}
-
-// Quote untrusted strings. Make invisible direction changes visible.
-function quoted(value: string) {
-  return JSON.stringify(value).replace(/[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,
-    (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
 export function TransactionDetails({ tx, chainId }: { tx: DappTxRequest; chainId: number }) {

@@ -45,8 +45,9 @@ RPC providers see queried addresses. Blockchain activity is public.
 
 ## Store gate
 
-An independent security review of the vault, sessions, approvals, and stealth
-module is required before store submission. See [STORE.md](STORE.md).
+A security review of the vault, sessions, approvals, and stealth module is
+required before store submission. AI reviewers can do it. This is not an
+independent audit. See [STORE.md](STORE.md).
 
 ## Verify release packages
 

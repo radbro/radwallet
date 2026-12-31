@@ -7,7 +7,7 @@ import {
 } from 'viem';
 import { deriveAccount } from '../src/keyring.js';
 import {
-  sendDappTx, sendDappTxDetailed, MAX_PRIORITY_FEE_WEI, type SentTx,
+  BroadcastUnsure, maybeSentHash, sendDappTx, sendDappTxDetailed, MAX_PRIORITY_FEE_WEI, type SentTx,
 } from '../src/chain.js';
 import {
   pendingFromSent, buildSpeedUp, buildCancel, suggestedFees,
@@ -39,6 +39,8 @@ interface MockOpts {
   nonce?: number;
   /** what eth_sendRawTransaction answers; default is the true hash of the bytes */
   sendAnswer?: string | null;
+  /** after taking the bytes: close the connection, answer this HTTP status, or refuse in JSON-RPC */
+  sendFail?: 'drop' | 502 | 429 | 'refuse' | 'gateway' | 'internal' | 'balancer' | 'null';
   /** a payload the node would claim for ANY hash asked of eth_getTransactionByHash */
   byHash?: Record<string, unknown>;
 }
@@ -83,7 +85,7 @@ async function withRpc(
 ): Promise<void> {
   const {
     chainId = '0x1', baseFee = GWEI, tip = 2n * GWEI, estimate = 200_000n,
-    nonce = 0x63, sendAnswer, byHash,
+    nonce = 0x63, sendAnswer, sendFail, byHash,
   } = opts;
   const mock: Mock = { methods: [], raw: [] };
   const answer = (call: { id: number; method: string; params?: unknown[] }) => {
@@ -99,6 +101,8 @@ async function withRpc(
       case 'eth_sendRawTransaction': {
         const raw = call.params?.[0] as `0x${string}`;
         mock.raw.push(raw);
+        const refuse = { refuse: [-32000, 'transaction underpriced'], gateway: [-32603, 'upstream connection reset'], internal: [-32603, 'Internal error'], balancer: [-32000, 'load balancer: invalid response from upstream'] }[String(sendFail)];
+        if (refuse) return { jsonrpc: '2.0', id: call.id, error: { code: refuse[0], message: refuse[1] } };
         return ok(sendAnswer === undefined ? keccak256(raw) : sendAnswer);
       }
       default:
@@ -112,6 +116,12 @@ async function withRpc(
     req.on('end', () => {
       const parsed = JSON.parse(body);
       const reply = Array.isArray(parsed) ? parsed.map(answer) : answer(parsed);
+      if (parsed.method === 'eth_sendRawTransaction') {
+        if (sendFail === 'drop') { res.destroy(); return; }
+        if (sendFail === 'null') { res.end('null'); return; }
+        if (sendFail === 'gateway') { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify(reply)); return; }
+        if (typeof sendFail === 'number') { res.writeHead(sendFail); res.end('no'); return; }
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(reply));
     });
@@ -162,6 +172,39 @@ test('sent: an invalid broadcast reply fails without sending the transaction aga
       assert.equal(mock.raw.length, 1);
     });
   }
+});
+
+test('sent: a broadcast with no clear answer names the transaction and carries its record', async () => {
+  const cases: MockOpts[] = [
+    { sendAnswer: null }, { sendAnswer: '0x1234' }, { sendFail: 'drop' }, { sendFail: 502 },
+    { sendFail: 'gateway' }, { sendFail: 'internal' }, { sendFail: 'balancer' }, { sendFail: 'null' },
+  ];
+  for (const opts of cases) {
+    await withRpc(opts, async (endpoint, mock) => {
+      const e = await sendDappTxDetailed(endpoint, account, { to: DEAD, value: '0x2a', data: CALLDATA }, 1)
+        .then(() => assert.fail('it must not read as sent'), (x) => x);
+      const label = JSON.stringify(opts);
+      assert.ok(e instanceof BroadcastUnsure, label);
+      const hash = keccak256(mock.raw[0]);
+      assert.equal(e.sentHash, hash, label);
+      assert.ok(e.message.includes(hash) && !e.message.includes('\n'), label);
+      assert.deepEqual([e.sent?.hash, e.sent?.nonce, e.sent?.to, e.sent?.data], [hash, 0x63, DEAD, CALLDATA], label);
+      // what is left of the error after the extension's message boundary
+      assert.equal(maybeSentHash({ message: e.message, sentHash: e.sentHash }), hash);
+    });
+  }
+});
+
+test('sent: a plain refusal is not a transaction that may be on its way', async () => {
+  for (const sendFail of ['refuse', 429] as const) {
+    await withRpc({ sendFail }, async (endpoint) => {
+      const e = await sendDappTxDetailed(endpoint, account, { to: DEAD, value: '0x2a' }, 1)
+        .then(() => assert.fail('refused'), (x) => x);
+      assert.equal(e instanceof BroadcastUnsure, false, String(sendFail));
+      assert.equal(maybeSentHash(e), null);
+    });
+  }
+  for (const junk of [null, undefined, 'x', {}, { sentHash: '0x12' }, { sentHash: 7 }]) assert.equal(maybeSentHash(junk), null);
 });
 
 test('sent: the hash is the one the wallet computed from the signed bytes, not the node answer', async () => {

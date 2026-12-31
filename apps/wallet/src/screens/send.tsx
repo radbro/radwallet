@@ -17,7 +17,7 @@ import {
 } from '../state.js';
 import { session } from '../session.js';
 import { runStealthSend } from '../stealthflow.js';
-import { recordTx } from '../history.js';
+import { recordTx, settleBroadcast, UNSURE_TEXT } from '../history.js';
 import { AddressBookList, LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
   buildTransferTx,
@@ -161,7 +161,7 @@ export function SendSheet() {
   const [sending, setSending] = useState(false);
   // a stealth send spends ~15 minutes waiting for finality after its broadcast
   const [waitingFinal, setWaitingFinal] = useState(false);
-  const [sent, setSent] = useState<{ hash: string; chainId: number } | null>(null);
+  const [sent, setSent] = useState<{ hash: string; chainId: number; unsure?: boolean } | null>(null);
   const [stealthPlan, setStealthPlan] = useState<StealthSendPlanWire | null>(null);
   const [prepared, setPrepared] = useState<{
     key: string; tx: DappTxRequest | null; endpoint: string;
@@ -364,10 +364,11 @@ export function SendSheet() {
         return;
       }
       const asset = toTransferAsset(choice, amt);
-      const hash = await session.sendTx(activeAccount.index, prepared.endpoint, currentChain, { ...prepared.tx, from: activeAccount.address, gasSeen: currentPreview.gasLimit, feeSeen: currentPreview.maxFeeWei });
+      const { hash, unsure } = await settleBroadcast(session.sendTx(activeAccount.index, prepared.endpoint, currentChain, { ...prepared.tx, from: activeAccount.address, gasSeen: currentPreview.gasLimit, feeSeen: currentPreview.maxFeeWei }, { record: { kind: 'send', to } }));
+      // before the write below, which can fail: this is what takes the button away
+      setSent({ hash, chainId: currentChain, unsure });
       await recordTx({ hash, chainId: currentChain, kind: 'send', to });
-      setSent({ hash, chainId: currentChain });
-      say(`${transferLabel(asset).asset} broadcast. check the chain.`);
+      say(unsure ? UNSURE_TEXT : `${transferLabel(asset).asset} broadcast. check the chain.`);
       scheduleBalanceRefresh(currentChain, hash);
     } catch (e) {
       sayError(e);
@@ -394,7 +395,7 @@ export function SendSheet() {
             <>
               <div class="drawerbody">
                 <div class="panel">
-                  <div class="hd">{DEMO ? 'DEMO PREVIEW' : 'TRANSACTION SUBMITTED'}</div>
+                  <div class="hd">{DEMO ? 'DEMO PREVIEW' : sent.unsure ? 'NO CLEAR ANSWER FROM THE NODE' : 'TRANSACTION SUBMITTED'}</div>
                   <div class="simrow">
                     <span class="dir">TX</span>
                     {DEMO
@@ -403,7 +404,7 @@ export function SendSheet() {
                   </div>
                 </div>
                 <div class="note center">
-                  {DEMO ? 'demo mode — nothing was broadcast.' : 'check the chain.'}
+                  {DEMO ? 'demo mode — nothing was broadcast.' : sent.unsure ? UNSURE_TEXT : 'check the chain.'}
                 </div>
               </div>
               <div class="drawerfoot">

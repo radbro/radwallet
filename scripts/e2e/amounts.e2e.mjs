@@ -46,6 +46,7 @@ try {
         .map((chain) => [chain, { endpoints: [`${origin}/quantity-rpc`], epoch: 0 }]))),
     };
     window.__sends = [];
+    window.__stored = stored;
     const status = { locked: false, accounts: [{ index: 0, address: owner,
       label: 'Wallet 1', groupId: 'fixture', groupLabel: 'Fixture', kind: 'hd', pathIndex: 0, labels: [],
     }], stealthMetas: {}, labels: [] };
@@ -55,7 +56,9 @@ try {
         if (message.t === 'sess.status') callback(status);
         else if (message.t === 'sess.sendTx') {
           window.__sends.push(message);
-          callback({ hash: `0x${'a'.repeat(64)}` });
+          callback(window.__unsure
+            ? { error: 'RPC returned no valid transaction hash.', sentHash: `0x${'c'.repeat(64)}` }
+            : { hash: `0x${'a'.repeat(64)}` });
         } else callback?.(null);
       },
     };
@@ -204,6 +207,26 @@ try {
   assert.equal(swapDecoded.args[0].amountIn, parseUnits('0.10', 18));
   assert.equal(swapDecoded.args[0].tokenOut.toLowerCase(), rad.toLowerCase());
   console.log('PASS SWAP: exact minimum displayed and encoded; unsupported slippage refused; signing preserves displayed quote');
+  // A node that took the bytes and gave no clear answer: the payment is kept and not offered again.
+  const before = await page.evaluate(() => window.__sends.length);
+  await page.evaluate(({ token }) => {
+    window.__unsure = true;
+    window.__state.openSend({ kind: 'erc20', chainId: 8453, address: token, symbol: 'USDC', name: 'USD Coin',
+      decimals: 6, balance: '100', balanceRaw: 100_000_000n });
+  }, { token });
+  await destination.fill(otherRecipient);
+  await amount.fill('3');
+  await simulate.click();
+  await page.getByRole('button', { name: 'SIGN & SEND', exact: true }).click();
+  const doubt = page.getByRole('dialog').filter({ hasText: 'NO CLEAR ANSWER FROM THE NODE' });
+  await doubt.waitFor();
+  assert.ok((await doubt.innerText()).includes('c'.repeat(64)), 'the hash is on screen');
+  assert.equal(await page.getByRole('button', { name: 'SIGN & SEND', exact: true }).count(), 0, 'the same payment is not offered again');
+  assert.equal(await page.evaluate(() => window.__sends.length), before + 1);
+  await page.waitForFunction(() => window.__stored.history?.includes('c'.repeat(64)));
+  await page.evaluate(() => { window.__unsure = false; });
+  await page.getByRole('button', { name: 'DONE', exact: true }).click();
+  console.log('PASS SEND IN DOUBT: hash shown and recorded; no second signature offered');
   // Token reads that fail on every node must not hide the ETH the same nodes reported.
   refuseCalls = true;
   nativeWei = 10n * 10n ** 18n;

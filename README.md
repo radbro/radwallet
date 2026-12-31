@@ -155,7 +155,7 @@ Reproducible hashes establish package correspondence. They do not establish safe
 The committed `docs/` folder can serve the PWA and demo from GitHub Pages.
 Pages is not enabled for this repository. The Android shell is available as
 source with manual build instructions. Browser-store submission requires the
-independent security review described in [STORE.md](STORE.md).
+security review described in [STORE.md](STORE.md).
 
 ### Repository map
 

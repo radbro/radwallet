@@ -213,6 +213,20 @@ background takes the same lock to add tokens.
 seconds. If the browser refuses the update, the wallet says so and continues
 with the old rule.
 
+## Broadcasts in doubt
+
+A node can take signed bytes and answer with something that is not a hash,
+with silence, or with a broken connection. `BroadcastUnsure` says so and names
+the transaction in `sentHash`. Only a known refusal stays a plain error: a 4xx,
+or a JSON-RPC error that `clearlyRefused` recognises. Any other error leaves
+the transaction in doubt. Screens wrap each send in `settleBroadcast`, record the hash, and
+never offer the same payment again as if nothing had left. The background
+records the transaction and watches for it before it reports the failure.
+The background also writes the ACTIVITY row, because the popup can close first.
+A stealth send throws instead: its nonces and fees are fixed in the plan, so a
+second run signs the same bytes. A node that takes the bytes and claims to
+refuse them cannot be told from an honest refusal.
+
 ## Privacy and evidence
 
 Optional external services require consent and disclose their shared data.

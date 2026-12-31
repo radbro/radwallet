@@ -386,7 +386,7 @@ function signingRpc({ id, method, params }) {
   const results = {
     eth_chainId: toHex(763373), eth_call: '0x', eth_getCode: '0x',
     eth_blockNumber: '0x1', eth_estimateGas: '0x9999', eth_getBalance: '0x12345678912345678',
-    eth_getTransactionCount: '0x0', eth_gasPrice: '0x10000', eth_maxPriorityFeePerGas: '0x10',
+    eth_getTransactionCount: toHex(broadcasts.length), eth_gasPrice: '0x10000', eth_maxPriorityFeePerGas: '0x10',
     eth_getBlockByNumber: { number: '0x1', baseFeePerGas: '0x1000' },
     eth_simulateV1: [{ calls: [{ status: '0x1', logs: [], gasUsed: '0x9999' }] }],
   };
@@ -465,14 +465,31 @@ async function checkSigning(popup, check) {
     });
     check('exactly one local broadcast per decision', broadcasts.length === attempt + 1);
     if (!attempt) check('delayed unlock and SIGN IT deliver the exact hash', !!result.hash && result.hash === broadcasts[0]);
-    else check('invalid RPC hash rejects explicitly', result.code === -32603 && !!result.error);
+    else check('invalid RPC hash rejects explicitly and names the transaction', result.code === -32603 && !!result.error?.includes(broadcasts[1]));
   }
   await gotoExtensionPage(popup);
-  const history = await wd('POST', `${S()}/execute/async`, {
-    script: `const done = arguments[0]; chrome.storage.local.get('history', r => done(JSON.parse(r.history || '[]')));`,
+  // A send from the wallet itself, whose page writes nothing: the background keeps the row.
+  const own = await wd('POST', `${S()}/execute/async`, {
+    script: `const [endpoint, from, done] = arguments;
+      chrome.runtime.sendMessage({ t: 'sess.sendTx', index: 0, endpoint, chainId: 763373,
+        tx: { from, to: '0x00005ea00ac477b1030ce78506496e8c2de24bf5', value: '0x1' },
+        record: { kind: 'send', to: '0x00005ea00ac477b1030ce78506496e8c2de24bf5' } }, reply =>
+        chrome.storage.local.get('history', r => done({ reply, rows: JSON.parse(r.history || '[]') })));`,
+    args: [endpoint, from],
+  });
+  check('a wallet send in doubt answers with its hash', broadcasts.length === 3 && own.reply?.sentHash === broadcasts[2],
+    JSON.stringify(own.reply));
+  check('the background records it without the page', own.rows[0]?.hash === broadcasts[2] && own.rows[0].kind === 'send');
+  const [history, signed] = await wd('POST', `${S()}/execute/async`, {
+    script: `const done = arguments[0]; chrome.storage.local.get(['history', 'sentTxs'], r =>
+      done([JSON.parse(r.history || '[]'), JSON.parse(r.sentTxs || '[]')]));`,
     args: [],
   });
-  check('only the valid hash appears in Activity', history.length === 1 && history[0].hash === broadcasts[0]);
+  // a transaction the node took without a clear answer may still be mined
+  for (const [name, list] of [['Activity', history], ['the signed record', signed]]) {
+    check(`every transaction is in ${name} once, by its own hash`,
+      list.length === 3 && list.every((x, i) => x.hash === broadcasts[2 - i]), JSON.stringify(list.map((x) => x.hash)));
+  }
 }
 
 // --------------------------------------------------------------------- run --

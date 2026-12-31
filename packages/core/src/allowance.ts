@@ -46,6 +46,18 @@ export function decodeApprove(
   }
 }
 
+const PERMIT2_APPROVE = parseAbi(['function approve(address token, address spender, uint160 amount, uint48 expiration)']);
+
+/** who an approval lets move the token: an ERC-20 approve, or Permit2's own */
+export function approvalSpender(data: `0x${string}`): `0x${string}` | null {
+  try {
+    const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data });
+    return functionName === 'approve' ? args[0] : null;
+  } catch {
+    try { return decodeFunctionData({ abi: PERMIT2_APPROVE, data }).args[1]; } catch { return null; }
+  }
+}
+
 export function isUnlimitedAllowance(amount: bigint, decimals = 18): boolean {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) {
     throw new Error('Token decimals are unavailable.');

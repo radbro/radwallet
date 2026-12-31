@@ -35,6 +35,9 @@ import {
   removeSeedGroup,
   removeImported,
   sendDappTxDetailed,
+  BroadcastUnsure,
+  type SentTx,
+  maybeSentHash,
   sanitizeDappTx,
   canonicalizeDappTx,
   canonicalizeTypedData,
@@ -55,6 +58,7 @@ import { statusOf, secretFrom, scanStealthWire, findStealthWire, STEALTH_REFUSAL
 import { ext, call, store, showBrowserNotification } from './ext.js';
 import { writeVault, readVault, openStoredVault, sealedVaultOnDisk, VAULT_EXISTS } from './storage.js';
 import { rememberSent } from './sent.js';
+import { recordTx } from './history.js';
 import { withWindowLock } from './shared.js';
 import {
   confirmationWatchKey,
@@ -741,6 +745,22 @@ void (async () => {
   }
 })();
 
+/**
+ * The result of a broadcast, with one that ended without a clear answer handed
+ * back beside its hash: it is recorded and watched like any other, and then
+ * reported as the failure it is.
+ */
+async function keepUnsure(
+  send: Promise<{ hash: `0x${string}`; sent?: SentTx }>,
+): Promise<{ hash: `0x${string}`; sent?: SentTx; unsure?: BroadcastUnsure }> {
+  try {
+    return await send;
+  } catch (e) {
+    if (!(e instanceof BroadcastUnsure)) throw e;
+    return { hash: e.sentHash, sent: e.sent, unsure: e };
+  }
+}
+
 async function recordDappTx(
   hash: string,
   chainId: number,
@@ -1072,8 +1092,9 @@ async function performApproved(
     // a dapp does not get to choose the nonce or the fees: picking a nonce
     // lets a site replace a transaction you already signed
     const endpoint = typeof request.endpoint === 'string' ? request.endpoint : await poolEndpoint(chainId);
-    const { hash, sent } = await sendDappTxDetailed(endpoint, signer(account.index), tx, chainId);
-    await rememberSent(sent).catch(() => undefined);
+    const send = sendDappTxDetailed(endpoint, signer(account.index), tx, chainId);
+    const { hash, sent, unsure } = await keepUnsure(send);
+    if (sent) await rememberSent(sent).catch(() => undefined);
     // The simulation named these as positive ERC-20 outputs of a trade. Track
     // them only after the durable receipt watcher sees this hash succeed.
     await recordDappTx(
@@ -1083,6 +1104,8 @@ async function performApproved(
       endpoint,
       normalizeSwapTrackTokens(autoTrack, account.address, 'bind'),
     ).catch(() => {}); // A local history error must not hide an accepted hash.
+    // recorded either way; the site still hears that the node did not confirm it
+    if (unsure) throw unsure;
     return hash;
   }
   throw new Error(`cannot perform ${method}`);
@@ -1279,14 +1302,22 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             break;
           case 'sess.sendTx': {
             const account = signer(msg.index);
-            const { hash, sent } = await sendDappTxDetailed(msg.endpoint, account, msg.tx, msg.chainId);
-            await rememberSent(sent).catch(() => undefined);
+            const { hash, sent, unsure } = await keepUnsure(
+              sendDappTxDetailed(msg.endpoint, account, msg.tx, msg.chainId));
+            if (sent) await rememberSent(sent).catch(() => undefined);
+            if (msg.record) {
+              await recordTx({
+                hash, chainId: msg.chainId, kind: msg.record.kind === 'swap' ? 'swap' : 'send',
+                ...(typeof msg.record.to === 'string' ? { to: msg.record.to } : {}),
+              }).catch(() => undefined);
+            }
             await broadcastWalletTransaction(
               msg.chainId,
               hash,
               msg.endpoint,
               normalizeSwapTrackTokens(msg.trackOnSuccess, account.address, 'bind'),
             );
+            if (unsure) throw unsure;
             sendResponse({ hash });
             break;
           }
@@ -1299,8 +1330,11 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             break;
           }
           case 'sess.sweepStealth': {
-            const hash = await sweepStealth(msg.endpoint, stealthKeys(msg.index), msg.plan);
+            const { hash, unsure } = await keepUnsure(
+              sweepStealth(msg.endpoint, stealthKeys(msg.index), msg.plan).then((h) => ({ hash: h })));
+            await recordTx({ hash, chainId: 1, kind: 'stealth', to: msg.plan.tx.to }).catch(() => undefined);
             await broadcastWalletTransaction(1, hash, msg.endpoint);
+            if (unsure) throw unsure;
             sendResponse({ hash });
             break;
           }
@@ -1308,7 +1342,8 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             sendResponse({ error: `unknown session call ${msg.t}` });
         }
       } catch (e) {
-        sendResponse({ error: e instanceof Error ? e.message : String(e) });
+        const sentHash = maybeSentHash(e);
+        sendResponse({ error: e instanceof Error ? e.message : String(e), ...(sentHash ? { sentHash } : {}) });
       }
     })();
     return true;

@@ -28,9 +28,16 @@ build instructions. Automated APK publication is not prepared.
 
 ## Store gate
 
-Complete an independent security review before either store upload. The review
-must cover the vault, session keyring, approval flows, and stealth module.
-Record the reviewed source commit and resolved findings.
+Complete a security review before either store upload. AI reviewers can do it,
+if they did not write the code. The project owner decided this on 2026-12-31.
+The review must cover the vault, session keyring, approval flows, and stealth
+module. Record the reviewed source commit and resolved findings.
+
+If a later commit changes one of those areas, review that change too. The upload
+must come from a reviewed commit.
+
+An AI review is not an independent security audit, and none has been completed.
+Keep that warning in the wallet, the README, and the store listing.
 
 Keep `version` in the root `package.json` and
 `apps/extension/static/manifest.json` aligned. The build derives the Firefox

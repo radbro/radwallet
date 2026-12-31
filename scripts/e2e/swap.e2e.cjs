@@ -460,7 +460,7 @@ async function handleRpc(control, chainId, payload) {
       receiptsRoot: `0x${'00'.repeat(32)}`, miner: `0x${'00'.repeat(20)}`,
       difficulty: '0x0', totalDifficulty: '0x0', extraData: '0x', size: '0x0', gasLimit: '0x1c9c380',
       gasUsed: '0x0', timestamp: hexQuantity(1_900_000_000n), transactions: [], uncles: [],
-      baseFeePerGas: hexQuantity(1_000_000_000n),
+      baseFeePerGas: hexQuantity(control.baseFee ?? 1_000_000_000n),
     };
   } else if (method === 'eth_getTransactionReceipt') {
     result = !control.approvalTx || control.receiptState === 'pending' ? null : {
@@ -473,7 +473,7 @@ async function handleRpc(control, chainId, payload) {
   } else if (method === 'eth_getLogs') result = [];
   else if (method === 'eth_gasPrice') result = hexQuantity(1_000_000_000n);
   else if (method === 'eth_maxPriorityFeePerGas') result = hexQuantity(1_000_000_000n);
-  else if (method === 'eth_estimateGas') result = hexQuantity(250000n);
+  else if (method === 'eth_estimateGas') { await control.estimateGate; result = hexQuantity(250000n); }
   else if (method === 'eth_getCode') result = '0x6000';
   else result = null;
   return { jsonrpc: '2.0', id, result };
@@ -539,6 +539,7 @@ async function openSwapFixture(options = {}) {
     status,
     releaseSlow: deferred(),
   };
+  if (options.holdEstimate) control.estimateGate = new Promise((resolve) => { control.releaseEstimate = resolve; });
 
   page.on('console', (msg) => control.console.push({ type: msg.type(), text: msg.text() }));
   page.on('pageerror', (error) => control.pageErrors.push(error.message));
@@ -576,7 +577,9 @@ async function openSwapFixture(options = {}) {
           if (message?.t === 'sess.status') callback(clone(statusState));
           else if (message?.t === 'sess.sendTx') {
             window.__radwalletSwapFixture.signedTxs.push(message);
-            if (allowMockSign) void window.__captureSwapApproval(message).then(() => callback({ hash: '0x' + 'ab'.repeat(32) }));
+            if (allowMockSign) void window.__captureSwapApproval(message).then(() => callback(window.__unsure
+              ? { error: 'The node gave no clear answer.', sentHash: '0x' + 'ab'.repeat(32) }
+              : { hash: '0x' + 'ab'.repeat(32) }));
             else callback({ ok: false, error: 'swap fixture refuses signing and broadcast' });
           } else if (message?.t && String(message.t).startsWith('sess.')) {
             callback({ ok: false, error: 'swap fixture has no handler for ' + message.t });
@@ -1029,6 +1032,55 @@ async function runApprovalFixture() {
     await page.waitForFunction(() => Array.from(document.querySelectorAll('button'))
       .some((button) => button.textContent === 'REVIEW SWAP' && !button.disabled), null, { timeout: 10_000 });
     assert(control.receiptEndpoints.includes('/eth-fallback-rpc'), 'receipt did not use the fallback node');
+    assert.equal((await signedTxs(page)).length, 1);
+  });
+  await runAggregatorScenario('approval-shows-spender-and-fee-before-signing', {
+    aggregatorEnabled: true, allowMockSign: true, holdEstimate: true,
+  }, async ({ page, control }) => {
+    await pickContractForSwap(page, UNKNOWN_RAD, 'Shadow Radcoin', 'from');
+    await waitForRoute(page, 'kyberswap · FixtureAMM');
+    const panel = page.locator('.panel').filter({ hasText: 'ONE APPROVAL FIRST' });
+    const approve = page.getByRole('button', { name: 'APPROVE 0.10 $RAD', exact: true });
+    await approve.waitFor();
+    assert(await approve.isDisabled(), 'an approval could be signed before its fee was known');
+    control.releaseEstimate();
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('button'))
+      .some((button) => button.textContent === 'APPROVE 0.10 $RAD' && !button.disabled), null, { timeout: 10_000 });
+    const text = await panel.innerText();
+    assert(text.toLowerCase().includes(KYBER_ROUTER.toLowerCase()), `the spender is not shown: ${text}`);
+    assert(text.toLowerCase().includes(UNKNOWN_RAD.toLowerCase()), 'the called contract is not shown');
+    const shownEth = Number(/Maximum gas fee\s+([\d.]+) ETH/.exec(text)?.[1]);
+    assert(shownEth > 0, `the largest fee is not shown: ${text}`);
+    // the node's price rises before the tap: the signature stays under the figure shown
+    control.baseFee = 40_000_000_000n;
+    await page.evaluate(() => { window.__unsure = true; });
+    await approve.click();
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('button'))
+      .some((button) => button.textContent === 'REVIEW SWAP' && !button.disabled), null, { timeout: 10_000 });
+    const sent = await signedTxs(page);
+    assert.equal(sent.length, 1, 'an approval in doubt was signed again');
+    const cap = Number(BigInt(sent[0].tx.feeSeen)) / 1e18;
+    assert(Math.abs(cap - shownEth) / cap < 0.01, `signed under ${cap}, shown ${shownEth}`);
+    const history = await page.evaluate(() => window.__radwalletSwapFixture.storage.history);
+    assert(history?.includes('ab'.repeat(32)), 'an approval in doubt was not recorded');
+  });
+  await runAggregatorScenario('approval-in-doubt-that-never-arrived-can-be-signed-again', {
+    aggregatorEnabled: true, allowMockSign: true, receiptState: 'pending',
+  }, async ({ page, control }) => {
+    await pickContractForSwap(page, UNKNOWN_RAD, 'Shadow Radcoin', 'from');
+    await waitForRoute(page, 'kyberswap · FixtureAMM');
+    await page.evaluate(() => { window.__unsure = true; });
+    const approve = page.getByRole('button', { name: 'APPROVE 0.10 $RAD', exact: true });
+    await approve.click();
+    await waitForText(page, '[role="status"]', 'Approval sent.');
+    assert.equal(await approve.count(), 0, 'an approval in doubt was offered again before any node was asked');
+    await page.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 91_000;
+    });
+    await waitForText(page, '.swapcontent', 'No node knows this approval', 10_000);
+    await approve.waitFor({ timeout: 10_000 });
+    assert(control.rpc.some((call) => call.method === 'eth_getTransactionByHash'), 'no node was asked');
     assert.equal((await signedTxs(page)).length, 1);
   });
   await runAggregatorScenario('approval-recheck-does-not-resend', {

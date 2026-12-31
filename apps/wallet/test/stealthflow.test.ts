@@ -66,3 +66,20 @@ test('scan: a second run reads only what the first did not', async (t) => {
   await scan('st:eth:0xb');
   assert.deepEqual(asked, [[HEAD - 63n, HEAD]], 'only the blocks that could still be replaced');
 });
+
+test('send: a transfer in doubt is kept by its hash, so the next run looks it up first', async (t) => {
+  const { runStealthSend } = await import('../src/stealthflow.js');
+  const from = '0x2222222222222222222222222222222222222222';
+  const sentHash = `0x${'cd'.repeat(32)}`;
+  t.mock.method(session, 'transferStealthPlan', async () => {
+    throw Object.assign(new Error('The node gave no clear answer.'), { sentHash });
+  });
+  const entry = {
+    id: 'doubt', from, status: 'announce_sent', announceHash: `0x${'ab'.repeat(32)}`, createdAt: 1,
+    plan: { from, stealthAddress: paid.stealthAddress },
+  } as unknown as Parameters<typeof runStealthSend>[0];
+  await assert.rejects(runStealthSend(entry, 0, ['https://node.test'], () => {}), /no clear answer/);
+  const [kept] = JSON.parse(disk.get('stealthPending')!);
+  assert.deepEqual([kept.transferHash, kept.status], [sentHash, 'transfer_sent']);
+  assert.equal(JSON.parse(disk.get('history')!)[0].hash, sentHash);
+});

@@ -210,6 +210,23 @@ function deployFixture(contract) {
       JSON.parse(afterDapp.pools || '{}')[CHAIN_ID]?.endpoints?.join(',') === NODE_URL,
       afterDapp.pools || '');
 
+    // another origin that never connected: the added network must look like one
+    // that does not exist, in the code and in the words
+    const stranger = await context.newPage();
+    await stranger.goto(`http://localhost:${DAPP_PORT}/`);
+    const probe = await stranger.evaluate(async (ids) => {
+      const out = [];
+      for (const chainId of ids) {
+        try { await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] }); out.push('accepted'); }
+        catch (e) { out.push(`${e.code} ${e.message.replace(String(parseInt(chainId, 16)), 'N')}`); }
+      }
+      return out;
+    }, [`0x${CHAIN_ID.toString(16)}`, '0xabcdef1', '0x1']);
+    await stranger.close();
+    check('a site that never connected cannot tell an added network from a missing one',
+      probe[0] === probe[1] && probe[0].startsWith('4902') && !probe[0].includes('Local Anvil') && probe[2].startsWith('4100'),
+      JSON.stringify(probe));
+
     // OFF keeps the record and its pool, and takes the chain away from
     // everything else: the wallet, the asset list, and every site.
     const hexId = `0x${CHAIN_ID.toString(16)}`;

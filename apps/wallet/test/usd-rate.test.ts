@@ -51,12 +51,12 @@ async function quoterRpc(): Promise<{ url: string; close(): Promise<void> }> {
       const answer = (request: RpcRequest) => {
         if (request.method !== 'eth_call') return { jsonrpc: '2.0', id: request.id ?? null, result: '0x1' };
         const data = (request.params?.[0] as { data?: Hex } | undefined)?.data ?? '0x';
-        const calls = decodeFunctionData({ abi: multicall3Abi, data }).args[0] as readonly unknown[];
-        const quote = encodeAbiParameters(
+        const calls = decodeFunctionData({ abi: multicall3Abi, data }).args[0] as readonly { callData: Hex }[];
+        const quote = (c: { callData: Hex }) => encodeAbiParameters(
           [{ type: 'uint256' }, { type: 'uint160' }, { type: 'uint32' }, { type: 'uint256' }],
-          [ETH_PER_USDC, 0n, 0, 0n],
+          [ETH_PER_USDC * BigInt(`0x${c.callData.slice(138, 202)}`) / 1_000_000n, 0n, 0, 0n],
         );
-        const rows = calls.map(() => ({ success: true, returnData: quote }));
+        const rows = calls.map((c) => ({ success: true, returnData: quote(c) }));
         return {
           jsonrpc: '2.0',
           id: request.id ?? null,

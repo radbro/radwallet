@@ -6,7 +6,7 @@
  * · eth_sendTransaction (with unlimited-allowance rewriting).
  */
 import { useEffect, useState } from 'preact/hooks';
-import { erc20Abi, formatUnits } from 'viem';
+import { formatUnits } from 'viem';
 import {
   account, accounts, groups, endpoint, say, DEMO, chainId, simulateMoves, endpointsForChain,
 } from '../state.js';
@@ -25,7 +25,9 @@ import {
   parseAllowance,
   sanitizeDappTx,
   dropSiteGas,
-  chainClient,
+  readApprovalUnits,
+  NoAgreement,
+  type ApprovalUnits,
   swapOutputTokens,
   signInDomain,
   isSignInFor,
@@ -34,7 +36,7 @@ import {
   CHAINS,
 } from '@radwallet/core';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
-import { ChainIcon, FooterRing } from '../bits.js';
+import { ChainIcon, FooterRing, MaxFee } from '../bits.js';
 import { ext } from '../ext.js';
 
 export const approveId: string | null =
@@ -150,7 +152,9 @@ export function Approve() {
   const [movesOff, setMovesOff] = useState(false);
   const [allowanceMetadata, setAllowanceMetadata] = useState<{
     request: ApprovalRequest;
-    decimals: number | null;
+    /** null when the nodes could not say; `why` is the reason */
+    units: ApprovalUnits | null;
+    why?: string;
   } | null>(null);
   const [previewFor, setPreviewFor] = useState<string | null>(null);
   // bumped by TRY AGAIN after no node answered the simulation
@@ -181,7 +185,9 @@ export function Approve() {
 
   const acct = account.value;
   const isTx = req?.method === 'eth_sendTransaction';
-  const tx = (isTx ? req?.params?.[0] ?? {} : {}) as DappTxRequest;
+  // exactly what the signer keeps of the request: gas and fee fields a site sent
+  // are not signed, so they must not reach the simulation or the shown maximum
+  const tx = dropSiteGas(sanitizeDappTx((isTx ? req?.params?.[0] ?? {} : {}) as DappTxRequest));
   const isConnect = req?.method === 'eth_requestAccounts';
   const isSwitch = req?.method === 'wallet_switchEthereumChain';
   const switchChainId = isSwitch ? parseInt(String((req?.params?.[0] as any)?.chainId ?? '0x0'), 16) : 0;
@@ -191,16 +197,28 @@ export function Approve() {
   const approvalChainId = req?.chainId ?? chainId.value;
   const approvalEndpoint = req?.endpoint ?? endpoint.value;
   const decodedApprove = isTx ? decodeApprove(tx.to, tx.data) : null;
-  const allowanceDecimals = allowanceMetadata?.request === req ? allowanceMetadata.decimals : null;
-  const approveCall = decodedApprove && (decodedApprove.amount === MAX_UINT256 || (
+  const unitsRead = allowanceMetadata?.request === req ? allowanceMetadata : null;
+  const units = unitsRead?.units ?? null;
+  const allowanceDecimals = units?.decimals ?? null;
+  // An NFT approval names a token id, so it needs no decimals. The largest
+  // number is never an id, and one node's word is not enough for an id above
+  // 2^64: that could hide a huge spending limit behind "NFT #…".
+  const isNftApprove = decodedApprove !== null && units?.nft === true && decodedApprove.amount !== MAX_UINT256
+    && (units.nodes !== 1 || decodedApprove.amount < 2n ** 64n);
+  // approve(spender, 0) takes a limit away, except on an NFT, where 0 is an id
+  const isRevoke = decodedApprove?.amount === 0n && !isNftApprove;
+  const revokeUnsure = isRevoke && unitsRead !== null && (units === null || (units.nodes === 1 && allowanceDecimals === null));
+  const approveCall = decodedApprove && !isNftApprove && (decodedApprove.amount === MAX_UINT256 || (
     allowanceDecimals !== null && isUnlimitedAllowance(decodedApprove.amount, allowanceDecimals)
   )) ? decodedApprove : null;
   let allowanceError: string | null = null;
   let boundedAllowance: bigint | null = null;
-  if (decodedApprove && !signUnlimited) {
+  const unitsUnknown = decodedApprove !== null && unitsRead !== null && !isRevoke && !isNftApprove && allowanceDecimals === null;
+  if (isRevoke && !unitsRead) allowanceError = 'Checking the token…';
+  if (decodedApprove && !signUnlimited && !isRevoke && !isNftApprove) {
     if (allowanceDecimals == null) {
-      allowanceError = allowanceMetadata?.request === req
-        ? 'Could not read this token\'s decimals, so the limit cannot be checked. SIGN stays off: REFUSE, then retry from the site.'
+      allowanceError = unitsRead
+        ? `Could not read this token's decimals${unitsRead.why ? ` (${unitsRead.why})` : ''}, so the limit cannot be checked. SIGN stays off: REFUSE and retry from the site, or accept the raw number.`
         : 'Checking the token\'s decimals…';
     } else if (approveCall) {
       try { boundedAllowance = parseAllowance(rewriteAmt, allowanceDecimals); }
@@ -225,8 +243,9 @@ export function Approve() {
   const missingSigner = Boolean((isTx || isTyped || isMsg) && !signerAddress);
   const unknownSigner = Boolean(signerAddress && !signer);
   const needsSigner = Boolean(isTx || isTyped || isMsg);
-  // Token units belong to this request's chain and endpoint. A missing or
-  // stale metadata response must never become an assumed 18-decimal token.
+  // Token units belong to this request's chain, and one node's word is not
+  // enough for them (see readApprovalUnits). A missing or stale metadata
+  // response must never become an assumed 18-decimal token.
   useEffect(() => {
     setAllowanceMetadata(null);
     setRewriteAmt('100');
@@ -235,13 +254,13 @@ export function Approve() {
     let alive = true;
     void (async () => {
       try {
-        const decimals = await chainClient(approvalEndpoint, approvalChainId).readContract({
-          address: decodedApprove.token, abi: erc20Abi, functionName: 'decimals',
-        });
-        if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) throw new Error('Invalid token decimals');
-        if (alive) setAllowanceMetadata({ request: req, decimals });
-      } catch {
-        if (alive) setAllowanceMetadata({ request: req, decimals: null });
+        const read = await readApprovalUnits(
+          [...new Set([approvalEndpoint, ...endpointsForChain(approvalChainId)])],
+          approvalChainId, decodedApprove.token, signerAddress,
+        );
+        if (alive) setAllowanceMetadata({ request: req, units: read });
+      } catch (e) {
+        if (alive) setAllowanceMetadata({ request: req, units: null, why: e instanceof NoAgreement ? e.message : undefined });
       }
     })();
     return () => { alive = false; };
@@ -292,7 +311,7 @@ export function Approve() {
     ext.runtime.sendMessage(
       {
         type: 'resolve-approval', id: req!.id, refuse,
-        reason: 'user refused. rad.', override, gasSeen: prev?.gasLimit,
+        reason: 'user refused. rad.', override, gasSeen: prev?.gasLimit, feeSeen: prev?.maxFeeWei,
         autoTrack: !refuse && moves?.ok ? swapOutputTokens(moves.moves) : [],
       },
       () => window.close(),
@@ -314,9 +333,18 @@ export function Approve() {
   // events for this wallet are the ground truth for wrappers and encodings the
   // calldata decoder does not know.
   const notices = isTx ? grantNotices(
-    scan, moves?.approvals ?? [],
-    decodedApprove && { ...decodedApprove, amount: boundedAllowance ?? decodedApprove.amount },
+    scan,
+    [...(moves?.approvals ?? []), ...(decodedApprove && isNftApprove ? [{
+      kind: 'nft' as const, token: decodedApprove.token, spender: decodedApprove.spender,
+      amount: null, tokenId: decodedApprove.amount.toString(),
+    }] : [])],
+    // The panel below only stands in for the event when it can say what the
+    // number means. Without the units the event is shown as it is, in raw units.
+    decodedApprove && allowanceDecimals !== null
+      ? { ...decodedApprove, amount: boundedAllowance ?? decodedApprove.amount } : null,
   ) : [];
+  const moreThanHeld = decodedApprove !== null && !approveCall && allowanceDecimals !== null
+    && units !== null && units.balance !== null && decodedApprove.amount > units.balance;
 
   function buildOverride(): ApprovalOverride | undefined {
     if (isConnect) return { address: acct?.address };
@@ -394,6 +422,15 @@ export function Approve() {
       {isTx && approveCall && (
         <div class="obey badver">
           THIS CONTRACT WANTS<br />{approveCall.amount === MAX_UINT256 ? 'UNLIMITED ALLOWANCE' : 'A VERY LARGE SPENDING LIMIT'}
+        </div>
+      )}
+      {isTx && moreThanHeld && (
+        <div class="obey badver" style={{ fontSize: 13 }}>
+          THIS LIMIT IS MORE THAN YOU HOLD.
+          <br />
+          <span style={{ fontSize: 10, fontWeight: 'normal' }}>
+            you hold {formatUnits(units!.balance!, allowanceDecimals!)}. the limit also covers tokens that you receive later.
+          </span>
         </div>
       )}
       {isTx && prev && !prev.ok && prev.failure === 'node' && (
@@ -474,7 +511,7 @@ export function Approve() {
               {notices.length > 0
                 ? 'no ETH or token transfer happens now. the permission above is what you are signing.'
                 : decodedApprove
-                  ? 'no ETH or token transfer happens now. this request sets the token spending limit below.'
+                  ? isRevoke ? `no ETH or token transfer happens now.${revokeUnsure ? '' : ' this request takes the spending limit away.'}` : 'no ETH or token transfer happens now. this request sets the token spending limit below.'
                   : hasCalldata
                   ? 'the simulation saw no transfer or approval for this wallet. a contract can change other things that leave no record here.'
                   : 'the simulation found no ETH or token transfers for this wallet'}
@@ -509,11 +546,12 @@ export function Approve() {
       {/* the rewrite changes what moves, so it sits with it */}
       {isTx && decodedApprove && (
         <div class="panel">
-          <div class="hd">{approveCall && !signUnlimited ? 'REWRITTEN BEFORE SIGNING' : 'TOKEN SPENDING LIMIT'}</div>
+          <div class="hd">{approveCall && !signUnlimited ? 'REWRITTEN BEFORE SIGNING'
+            : isNftApprove ? 'NFT PERMISSION' : 'TOKEN SPENDING LIMIT'}</div>
           <div style={{ fontSize: 12 }}>
             spender <LabeledAddress address={decodedApprove.spender} /> · token{' '}
             <span class="white">{short(decodedApprove.token)}</span>
-            <br />asked for: <span class="white">{decodedApprove.amount === MAX_UINT256 ? 'UNLIMITED' : allowanceDecimals == null
+            <br />asked for: <span class="white">{isNftApprove ? `NFT #${decodedApprove.amount}` : decodedApprove.amount === MAX_UINT256 ? 'UNLIMITED' : allowanceDecimals == null
               ? `${decodedApprove.amount.toString()} base units`
               : `${formatUnits(decodedApprove.amount, allowanceDecimals)} tokens`}</span>
             {approveCall && !signUnlimited && <>
@@ -523,18 +561,35 @@ export function Approve() {
                 value={rewriteAmt} disabled={working}
                 onInput={(e) => setRewriteAmt((e.target as HTMLInputElement).value.trim())} /> tokens
             </>}
+            {allowanceDecimals !== null && !isNftApprove && !isRevoke
+              && (approveCall && !signUnlimited ? boundedAllowance !== null : decodedApprove.amount !== MAX_UINT256) && (
+              <span class="dim" style={{ display: 'block', wordBreak: 'break-all' }}>
+                = {(boundedAllowance ?? decodedApprove.amount).toString()} base units at {allowanceDecimals} decimals
+              </span>
+            )}
           </div>
           {allowanceError && <div class="note" role="status">{allowanceError}</div>}
-          {approveCall && <label class="row" style={{ marginTop: 6 }}>
+          {units?.nodes === 1 && (allowanceDecimals !== null || isNftApprove) && !isRevoke && (
+            <div class="note">{isNftApprove
+              ? 'only one node says that this is an NFT, because no other node on your list can answer. if it is wrong, the number is an amount of tokens.'
+              : "only one node gave this token's decimals, because no other node on your list can answer. a wrong answer makes the limit wrong."}</div>
+          )}
+          {(approveCall || unitsUnknown) && <label class="row" style={{ marginTop: 6 }}>
             <input type="checkbox" checked={signUnlimited} disabled={working}
               onChange={(e) => setSignUnlimited((e.target as HTMLInputElement).checked)} />
             <span class="dim">{decodedApprove.amount === MAX_UINT256
-              ? 'allow unlimited spending of this token' : "use the site's requested spending limit"}</span>
+              ? 'allow unlimited spending of this token'
+              : unitsUnknown ? 'sign the raw number the site asked for. I do not know how many tokens that is.'
+                : "use the site's requested spending limit"}</span>
           </label>}
-          <div class="note">{decodedApprove.amount === MAX_UINT256
+          <div class="note">{isNftApprove
+            ? 'This lets the address move that NFT until you revoke it or the NFT moves.'
+            : decodedApprove.amount === MAX_UINT256
             ? 'Unlimited approval lets the approved address spend your current and future token balance until you revoke its allowance.'
             : decodedApprove.amount === 0n
-              ? 'This revokes the existing spending allowance for this address.'
+              ? revokeUnsure
+                ? 'Your nodes did not say for certain what this contract is. For a token, this takes the spending limit away. For an NFT collection, it lets the address move NFT #0.'
+                : 'This revokes the existing spending allowance for this address.'
               : 'This replaces the existing allowance for this address. The approved amount can be spent from your current or future token balance.'}</div>
         </div>
       )}
@@ -611,6 +666,9 @@ export function Approve() {
               ? `${chainName(Number(typed.domain.chainId))} (chain ${String(typed.domain.chainId)})`
               : 'not named in this request'}</span></div>
             <div style={{ wordBreak: 'break-all' }}>contract: <span class="white">{typed.domain?.verifyingContract ?? 'not named in this request'}</span></div>
+            {typed.domain?.salt !== undefined && (
+              <div style={{ wordBreak: 'break-all' }}>salt: <span class="white">{typed.domain.salt}</span></div>
+            )}
             <div>type: <span class="white">{visible(typed.primaryType ?? '?')}</span></div>
             <pre class="white" style={{ fontSize: 10, whiteSpace: 'pre-wrap', wordBreak: 'break-all', marginTop: 6, maxHeight: 160, overflow: 'auto' }}>
               {visible(JSON.stringify(typed.message ?? req.params?.[1], null, 1))}
@@ -630,6 +688,7 @@ export function Approve() {
             <div class="simrow in"><span class="dir">→</span><span class="what">{i.asset}</span></div>
           ))}
           <div class="simrow"><span class="dir">EST. GAS</span><span class="what">{prev.gasEth} {CHAINS[approvalChainId]?.nativeSymbol ?? 'ETH'}</span></div>
+          <MaxFee preview={prev} chainId={approvalChainId} />
           <div class="note">{DEMO ? 'Demo preview. No RPC request was made.'
             : 'Checked on your own RPC pool. Results may change before confirmation.'}</div>
         </div>

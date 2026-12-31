@@ -10,7 +10,7 @@ Object.defineProperty(globalThis, 'localStorage', { value: {
   removeItem: (k: string) => { disk.delete(k); },
 } });
 const { LocalSession } = await import('../src/session.js');
-const { openStoredVault } = await import('../src/storage.js');
+const { openStoredVault, writeVault } = await import('../src/storage.js');
 
 const PASSWORD = 'correct horse battery staple';
 const PHRASE = 'test test test test test test test test test test test junk';
@@ -109,4 +109,48 @@ test('the last wallet cannot be forgotten, and an emptied vault opens from its l
   const after = listAccounts((await openStoredVault(PASSWORD)).secret).map((x) => x.address);
   assert.equal(after.length, 2);
   assert.ok(after.includes(w.status.accounts[0].address), 'the recovered key survives an edit');
+});
+
+test('a lock that lands while the vault is being opened wins', async () => {
+  const { a, b } = await twoTabs();
+  await b.lock();
+  const opening = b.unlock(blob(), PASSWORD, 15);
+  await b.lock();
+  await assert.rejects(opening, /locked while it was opening/);
+  assert.equal((await b.status()).locked, true);
+  // the same from another tab, which this one hears while it holds no secret
+  const again = b.unlock(blob(), PASSWORD, 15);
+  await a.lock();
+  await assert.rejects(again, /locked while it was opening/);
+  assert.equal((await b.status()).locked, true);
+  await b.unlock(blob(), PASSWORD, 15);
+  assert.equal((await b.status()).locked, false);
+
+  disk.clear();
+  const c = new LocalSession();
+  const making = c.create({ mnemonic: PHRASE }, PASSWORD, 15);
+  await c.lock();
+  await assert.rejects(making, /locked while it was opening/);
+  assert.equal(disk.has('vault'), false, 'a create that lost to a lock leaves no vault');
+
+  // and one that lands during the write to disk
+  const d = new LocalSession();
+  const set = disk.set.bind(disk);
+  disk.set = (k, v) => { if (k === 'vault') void d.lock(); return set(k, v); };
+  try { await assert.rejects(d.create({ mnemonic: PHRASE }, PASSWORD, 15), /locked while it was opening/); } finally { disk.set = set; }
+  assert.equal((await d.status()).locked, true);
+  assert.equal(disk.has('vault'), true);
+});
+
+test('a damaged vault never replaces the good backup', async () => {
+  const { a } = await twoTabs();
+  await a.importKey(KEY);
+  const good = disk.get('vaultPrev')!;
+  const current = blob();
+  for (const junk of ['{"cut off', '{}', 'null']) {
+    disk.set('vault', junk);
+    await writeVault(current);
+    assert.equal(disk.get('vaultPrev'), good);
+    assert.deepEqual(blob(), current);
+  }
 });

@@ -21,7 +21,7 @@ import {
   endpointsForChain, CHAINS, DEMO,
 } from '../state.js';
 import {
-  spotPriceInEth, withFailover, fetchChart, priceFeedSupports, canSwapOn,
+  spotPriceInEth, amountOf, withFailover, fetchChart, priceFeedSupports, canSwapOn,
   explorerTokenUrl,
   dexChartSupports, dexChartUrl, DEXCHART_HOST, type PricePoint,
 } from '@radwallet/core';
@@ -131,7 +131,7 @@ export function AssetSheet() {
     ? (a.address ?? CHAINS[chain]?.wrappedNative ?? null)
     : null;
   const worth = !a.unread && price && Number(price) > 0
-    ? (Number(a.amount.replace('<', '')) * Number(price))
+    ? (amountOf(a) * Number(price))
     : null;
 
   return (

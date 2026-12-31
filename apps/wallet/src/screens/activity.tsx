@@ -11,8 +11,8 @@ import { listHistory, updateStatus, recordTx, type HistoryEntry } from '../histo
 import { findSent } from '../sent.js';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
-  chainClient, chainInfo, CHAINS, fetchTx, isReplaceable, buildSpeedUp, buildCancel,
-  suggestedFees, pendingFromSent, previewDappTxAcross, type DappTxRequest, type TxPreview,
+  chainClient, withFailover, chainInfo, CHAINS, fetchTx, isReplaceable, buildSpeedUp, buildCancel,
+  suggestedFees, pendingFromSent, previewDappTxAcross, planStealthSweep, type StealthSweepPlan, type DappTxRequest, type TxPreview,
 } from '@radwallet/core';
 
 function ago(ts: number): string {
@@ -98,10 +98,17 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
       if (!await stillPending(ep)) return;
       const fees = await suggestedFees(ep, entry.chainId);
       const pendingTx = pendingFromSent(sent);
-      const tx = kind === 'up' ? buildSpeedUp(pendingTx, 25, fees) : buildCancel(pendingTx, 25, fees);
-      const preview = await previewDappTxAcross(
+      let tx = kind === 'up' ? buildSpeedUp(pendingTx, 25, fees) : buildCancel(pendingTx, 25, fees);
+      const check = (): Promise<TxPreview> => previewDappTxAcross(
         [ep, ...endpointsForChain(entry.chainId).filter((e) => e !== ep)], acct.address, tx, entry.chainId,
       );
+      let preview = await check();
+      // a transfer to yourself needs more than 21,000 gas where the wallet
+      // address runs code, and on chains that bill their data as gas
+      if (kind === 'cancel' && !preview.ok) {
+        tx = { ...tx, gas: '0x186a0' };
+        preview = await check();
+      }
       setReady({ kind, tx, preview, endpoint: ep, from: acct.address });
     } catch (e) {
       sayError(e);
@@ -261,6 +268,85 @@ function PendingStealth({ entry, onDone }: { entry: StoredStealthSend; onDone: (
   );
 }
 
+/** One payment to sweep: the plan is worked out, simulated and shown before it is signed. */
+function Sweep({ payment, onDone }: { payment: FoundPayment; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [ready, setReady] = useState<{ plan: StealthSweepPlan; preview: TxPreview } | null>(null);
+
+  async function prepare() {
+    const acct = account.value;
+    if (!acct || busy) return;
+    setBusy(true);
+    try {
+      const plan = await planStealthSweep(endpointsForChain(1), payment, acct.address);
+      // the plan pays for a plain transfer and leaves no gas for code to run
+      const code = await withFailover(endpointsForChain(1), (e) => chainClient(e, 1).getCode({ address: acct.address }));
+      if (code && code !== '0x') {
+        throw new Error('this wallet address runs code, so a plain transfer to it fails. nothing was swept. select another wallet.');
+      }
+      const preview = await previewDappTxAcross(endpointsForChain(1), plan.stealthAddress, plan.tx, 1);
+      setReady({ plan, preview });
+    } catch (e) {
+      sayError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sign() {
+    const acct = account.value;
+    if (!acct || busy || !ready?.preview.ok) return;
+    if (acct.address.toLowerCase() !== ready.plan.tx.to.toLowerCase()) { setReady(null); return; }
+    setBusy(true);
+    try {
+      const hash = await session.sweepStealth(acct.index, endpointForChain(1), ready.plan);
+      await recordTx({ hash, chainId: 1, kind: 'stealth', to: acct.address });
+      say('sweep sent. check the chain.');
+      onDone();
+    } catch (e) {
+      sayError(e);
+      setReady(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div class="stealthsweep">
+      <div class="simrow">
+        <span class="what" style={{ fontSize: 11 }}>{payment.stealthAddress.slice(0, 10)}… · {payment.balanceEth} ETH</span>
+        {!ready && (
+          <button class="redlink" style={{ marginLeft: 'auto' }} disabled={busy} onClick={() => void prepare()}>
+            {busy ? '[ CHECKING ]' : 'sweep home'}
+          </button>
+        )}
+      </div>
+      {ready && (
+        <div class="armed">
+          <div class="what">
+            sweep this payment to your public wallet? everyone can then see that the one-time
+            address belongs to that wallet, and that link is permanent.
+          </div>
+          <div class="simrow"><span class="dir">FROM</span><span class="what" style={{ wordBreak: 'break-all' }}>{ready.plan.stealthAddress}</span></div>
+          <div class="simrow"><span class="dir">TO</span><span class="what" style={{ wordBreak: 'break-all' }}>{ready.plan.tx.to}</span></div>
+          <div class="simrow"><span class="dir">AMOUNT</span><span class="what">{formatEther(BigInt(ready.plan.tx.value))} ETH</span></div>
+          <div class="simrow"><span class="dir">MAX FEE</span><span class="what">{formatEther(BigInt(ready.plan.maxFeeWei))} ETH</span></div>
+          {ready.plan.nodes === 1 && <div class="note">only one node gave this balance, because no other node on your list can answer.</div>}
+          {!ready.preview.ok && (
+            <div class="obey badver" style={{ fontSize: 13 }}>SIMULATION FAILED: {ready.preview.error}</div>
+          )}
+          <div class="btnrow">
+            <button class="btn ghost" disabled={busy} onClick={() => setReady(null)}>LEAVE IT</button>
+            <button class="btn danger" disabled={busy || !ready.preview.ok} onClick={() => void sign()}>
+              {busy ? '[ SENDING ]' : 'SIGN & SEND'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * The stealth inbox.
  *
@@ -340,19 +426,6 @@ function StealthInbox() {
 
   if (!acct || !meta) return null;
 
-  async function sweep(p: FoundPayment) {
-    try {
-      const swept = await session.sweepStealth(
-        acct!.index, endpointForChain(1), p, acct!.address as `0x${string}`,
-      );
-      await recordTx({ hash: swept, chainId: 1, kind: 'stealth', to: acct!.address });
-      say('swept home. check the chain.');
-      setFound(found.filter((f) => f.stealthAddress !== p.stealthAddress));
-    } catch (e) {
-      sayError(e);
-    }
-  }
-
   const unreadBlocks = (result?.unread ?? []).reduce((n, r) => n + r.toBlock - r.fromBlock + 1n, 0n);
   return (
     <div class="panel stealthinbox">
@@ -391,10 +464,8 @@ function StealthInbox() {
         </div>
       )}
       {found.map((p) => (
-        <div class="simrow" key={p.stealthAddress}>
-          <span class="what" style={{ fontSize: 11 }}>{p.stealthAddress.slice(0, 10)}… · {p.balanceEth} ETH</span>
-          <button class="redlink" style={{ marginLeft: 'auto' }} onClick={() => void sweep(p)}>sweep home</button>
-        </div>
+        <Sweep key={p.stealthAddress} payment={p}
+          onDone={() => setFound((all) => all.filter((f) => f.stealthAddress !== p.stealthAddress))} />
       ))}
       {result && busy === null && (
         <button class="act" onClick={() => void scan(true)}>read every block again</button>
@@ -469,7 +540,10 @@ export function Activity() {
             <LabeledAddress address={e.to} />
             <QuickAddAddress key={e.to.toLowerCase()} address={e.to} />
           </div>}
-          {e.status === 'pending' && !DEMO && <Rescue entry={e} onDone={reload} />}
+          {/* A stealth send is two transactions that belong together, and its transfer
+              waits for a FINAL announcement. Replacing either one breaks the pair:
+              money can then reach an address that nothing announces. */}
+          {e.status === 'pending' && !DEMO && e.kind !== 'stealth' && <Rescue entry={e} onDone={reload} />}
           {e.status !== 'demo' && CHAINS[e.chainId]?.explorerTx && (
             <a
               class="redlink"

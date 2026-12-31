@@ -5,8 +5,9 @@
 import { createPublicClient, http, erc20Abi, formatEther, formatUnits, getAddress } from 'viem';
 import { normalize } from 'viem/ens';
 import type { PublicClient } from 'viem';
-import { chainInfo, TOKENS, SCAN_CHAIN_IDS, normalizeContract, type KnownToken } from './chains.js';
+import { COLLECTIONS, chainInfo, TOKENS, SCAN_CHAIN_IDS, normalizeContract, type KnownToken } from './chains.js';
 import { RAD_TOKEN, type TokenBalance } from './chain.js';
+import { agreedAnswer } from './agree.js';
 
 const RAD_KEY = RAD_TOKEN.address.toLowerCase();
 
@@ -569,13 +570,113 @@ export async function readTokens(
   return out;
 }
 
-/** Forward ENS: "bro.eth" -> address (mainnet resolver, via the user's pool). */
-export async function resolveEns(endpoint: string, name: string): Promise<`0x${string}` | null> {
-  try {
-    return await chainClient(endpoint, 1).getEnsAddress({ name: normalize(name) });
-  } catch {
-    return null;
+/**
+ * Forward ENS: "bro.eth" -> address, by the word of two nodes in the pool.
+ *
+ * One node used to decide, and the address it gave is where the money goes.
+ * `address` is null when the nodes agree that the name has none. It throws when
+ * they do not agree or do not answer, which is not the same thing.
+ */
+export async function resolveEns(
+  endpoints: string[], name: string,
+): Promise<{ address: `0x${string}` | null; nodes: number }> {
+  const normal = normalize(name);
+  const { value, nodes } = await agreedAnswer(
+    endpoints,
+    (endpoint) => chainClient(endpoint, 1).getEnsAddress({ name: normal, strict: true }).catch((e) => {
+      if (isContractRefusal(e)) return null;
+      throw e;
+    }),
+    (address) => address?.toLowerCase() ?? 'none',
+  );
+  return { address: value, nodes };
+}
+
+const erc165 = [{
+  type: 'function', name: 'supportsInterface', stateMutability: 'view',
+  inputs: [{ name: 'id', type: 'bytes4' }], outputs: [{ type: 'bool' }],
+}] as const;
+
+/** What an approve(address,uint256) on this contract is measured in. */
+export interface ApprovalUnits {
+  /** null when the contract does not say: an amount cannot be read as tokens */
+  decimals: number | null;
+  /** an ERC-721: the number is a token id and not an amount */
+  nft: boolean;
+  /** where that comes from: the bundled list, or how many nodes agreed */
+  nodes: number | 'list';
+  /** what `owner` holds now, the LOWEST figure any node gave; null when unread */
+  balance: bigint | null;
+}
+
+/**
+ * Read the units of a token before a spending limit is written in them.
+ *
+ * The decimals turn "100" into calldata, so a wrong figure is a wrong limit
+ * and the window would still show 100. The bundled list was checked against the
+ * chain when it was built, so a listed token never asks. For any other, two
+ * nodes must give the same answer. 36 is the most a real token has.
+ */
+export async function readApprovalUnits(
+  endpoints: string[], chainId: number, token: `0x${string}`, owner: `0x${string}` | null,
+): Promise<ApprovalUnits> {
+  const listed = (TOKENS[chainId] ?? []).find((t) => t.address.toLowerCase() === token.toLowerCase());
+  const balanceOf = async (endpoint: string): Promise<bigint | null> => (owner
+    ? chainClient(endpoint, chainId).readContract({
+      address: token, abi: erc20Abi, functionName: 'balanceOf', args: [owner],
+    }).catch(() => null)
+    : null);
+  const lowest = (all: Array<bigint | null>): bigint | null => all
+    .reduce((a, b) => (a === null || (b !== null && b < a) ? b : a), null);
+  if (listed) {
+    const balance = await withFailover(endpoints, async (endpoint) => {
+      const read = await balanceOf(endpoint);
+      if (read === null) throw new Error('no balance');
+      return read;
+    }).catch(() => null);
+    return { decimals: listed.decimals, nft: false, nodes: 'list', balance };
   }
+  if ((COLLECTIONS[chainId] ?? []).some((n) => n.address.toLowerCase() === token.toLowerCase())) {
+    return { decimals: null, nft: true, nodes: 'list', balance: null };
+  }
+  const { nodes, value, votes } = await agreedAnswer(endpoints, async (endpoint) => {
+    const c = chainClient(endpoint, chainId);
+    // the contract's own refusal is an answer; a node that fails has no vote
+    const orNull = <T>(p: Promise<T>): Promise<T | null> => p.catch((e) => {
+      if (contractHasNoAnswer(e)) return null;
+      throw e;
+    });
+    const [decimals, nft, balance] = await Promise.all([
+      orNull(c.readContract({ address: token, abi: erc20Abi, functionName: 'decimals' })),
+      orNull(c.readContract({ address: token, abi: erc165, functionName: 'supportsInterface', args: ['0x80ac58cd'] })),
+      balanceOf(endpoint),
+    ]);
+    const usable = decimals !== null && Number.isInteger(decimals) && decimals >= 0 && decimals <= 36;
+    // A contract with real decimals is a token, whatever else it claims: an
+    // amount called "NFT #…" would skip every check on the limit. Some NFT
+    // collections answer 0 decimals, so 0 does not decide it.
+    const isNft = nft === true && !(usable && decimals > 0);
+    return { decimals: usable && !isNft ? decimals : null, nft: isNft, balance };
+  }, (v) => `${v.decimals}|${v.nft}`);
+  return { decimals: value.decimals, nft: value.nft, nodes, balance: lowest(votes.map((v) => v.balance)) };
+}
+
+/**
+ * The CONTRACT gave no usable answer, positively identified. Everything else,
+ * a throttled node above all, is a node without a vote. Old tokens (EOS, GNT)
+ * halt on a function they do not have, and a node reports that as an RPC error.
+ */
+function contractHasNoAnswer(error: unknown): boolean {
+  if (isContractRefusal(error)) return true;
+  let cur: unknown = error;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 8; depth++) {
+    const { name, details, shortMessage, cause } = cur as Record<string, unknown>;
+    if (/^AbiDecoding|^PositionOutOfBounds|^InvalidBytesBoolean/.test(String(name ?? ''))) return true;
+    if (/execution reverted|invalid ?(fe)? ?opcode|invalid ?jump|stack ?underflow|out ?of ?gas/i
+      .test(`${details ?? ''} ${shortMessage ?? ''}`)) return true;
+    cur = cause;
+  }
+  return false;
 }
 
 /** Reverse ENS: address -> primary name, or null. */

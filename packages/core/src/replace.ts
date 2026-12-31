@@ -113,6 +113,9 @@ export function buildSpeedUp(
 ): DappTxRequest {
   const fees = replacementFees(tx, pct, suggested);
   return {
+    // the signer refuses a transaction built for another wallet, so a wallet
+    // list that changed in another window cannot redirect this one
+    from: tx.from,
     to: tx.to ?? tx.from,
     value: `0x${tx.value.toString(16)}`,
     data: tx.data,
@@ -139,6 +142,7 @@ export function buildCancel(
 ): DappTxRequest {
   const fees = replacementFees(tx, pct, suggested);
   return {
+    from: tx.from,
     to: tx.from,
     value: '0x0',
     data: '0x',

@@ -1,7 +1,7 @@
 import type { ComponentChildren, JSX, RefObject } from 'preact';
 /** Shared visual bits: starfield, footer ritual, LCD counter. */
 import { blockNumber, screen, nfts, type Screen } from './state.js';
-import { CHAINS, explorerTxUrl } from '@radwallet/core';
+import { CHAINS, explorerTxUrl, type TxPreview } from '@radwallet/core';
 import { useEffect, useLayoutEffect } from 'preact/hooks';
 import { guardScreen } from './native.js';
 import { BADGE, AWARD } from './assets.js';
@@ -330,6 +330,23 @@ export function TabBar() {
         </button>
       ))}
     </nav>
+  );
+}
+
+/** The most a transaction can cost in fees. The signer refuses or cuts back anything above it. */
+/** Base, Ink and their testnets add an L1 data charge that no fee field can cap */
+const OP_STACK = new Set([8453, 84532, 57073, 763373]);
+
+export function MaxFee({ preview, chainId }: { preview: TxPreview; chainId: number }) {
+  if (!preview.maxFeeEth) return null;
+  return (
+    <div class="simrow">
+      <span class="dir">MAX FEE</span>
+      <span class="what">
+        {preview.maxFeeEth} {CHAINS[chainId]?.nativeSymbol ?? 'ETH'}
+        {OP_STACK.has(chainId) && ' + a small charge for Ethereum data'}
+      </span>
+    </div>
   );
 }
 

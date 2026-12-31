@@ -20,6 +20,7 @@ import type { PublicClient } from 'viem';
 import type { SignerAccount } from './keyring.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import { chainClient } from './tokens.js';
+import { agreedAnswer } from './agree.js';
 import { sendDappTx, FALLBACK_PRIORITY_FEE_WEI, MAX_PRIORITY_FEE_WEI, type DappTxRequest } from './chain.js';
 
 /** canonical ERC-5564 announcer singleton (verified on-chain, vanity 0x5564…5564) */
@@ -584,41 +585,82 @@ export async function findStealthPayments(
   return out;
 }
 
-/** Sweep a discovered stealth payment to a destination address. */
+/** A sweep as it will be signed: every figure is fixed before it is shown. JSON-safe. */
+export interface StealthSweepPlan {
+  stealthAddress: `0x${string}`;
+  ephemeralPubKey: `0x${string}`;
+  tx: DappTxRequest & {
+    from: `0x${string}`; to: `0x${string}`; value: `0x${string}`; gas: `0x${string}`;
+    maxFeePerGas: `0x${string}`; maxPriorityFeePerGas: `0x${string}`;
+  };
+  /** gas times the fee cap: the most that can go to fees */
+  maxFeeWei: string;
+  /** how many hosts gave the balance: 1 only when one host can answer */
+  nodes: number;
+}
+
+const SWEEP_GAS = 21_000n;
+
+/**
+ * Work out a sweep, without a key and without signing.
+ *
+ * One node used to name the gas price, the amount was whatever that left, and
+ * one tap signed it: a node could turn almost half of a payment into fees. Two
+ * hosts must now give the same balance, and the LOWER of the fees they name is
+ * the one used. The caller shows the result before `sweepStealth` signs it.
+ */
+export async function planStealthSweep(
+  endpoints: string[],
+  payment: { stealthAddress: `0x${string}`; ephemeralPubKey: `0x${string}` },
+  to: `0x${string}`,
+): Promise<StealthSweepPlan> {
+  const from = payment.stealthAddress;
+  const { value: { balance }, votes, nodes } = await agreedAnswer(endpoints, async (endpoint) => {
+    const c = chainClient(endpoint, 1);
+    const [held, block, asked] = await Promise.all([
+      c.getBalance({ address: from }),
+      c.getBlock({ blockTag: 'latest' }),
+      c.estimateMaxPriorityFeePerGas().catch(() => FALLBACK_PRIORITY_FEE_WEI),
+    ]);
+    if (block.baseFeePerGas === null) throw new Error('that node answered a block with no base fee');
+    const tip = asked > MAX_PRIORITY_FEE_WEI ? MAX_PRIORITY_FEE_WEI : asked;
+    return { balance: held, tip, maxFee: (block.baseFeePerGas * 5n) / 4n + tip };
+  }, (v) => String(v.balance));
+  const { maxFee, tip } = votes.reduce((a, b) => (b.maxFee < a.maxFee ? b : a));
+  const fee = SWEEP_GAS * maxFee;
+  if (balance <= fee) throw new Error('stealth balance too small to cover gas');
+  const plan: StealthSweepPlan = {
+    stealthAddress: from,
+    ephemeralPubKey: payment.ephemeralPubKey,
+    tx: {
+      from, to, value: toHex(balance - fee), gas: toHex(SWEEP_GAS),
+      maxFeePerGas: toHex(maxFee), maxPriorityFeePerGas: toHex(tip),
+    },
+    maxFeeWei: String(fee),
+    nodes,
+  };
+  checkSweepFee(plan);
+  return plan;
+}
+
+/** A price that would eat half the payment is not the price of a transfer. */
+function checkSweepFee({ tx }: StealthSweepPlan): void {
+  if (BigInt(tx.gas) * BigInt(tx.maxFeePerGas) > BigInt(tx.value)) {
+    throw new Error('the fee would be more than half this payment, so nothing was swept. try later, or try another endpoint.');
+  }
+}
+
+/** Sign exactly the sweep that was shown. */
 export async function sweepStealth(
   endpoint: string,
   keys: StealthKeys,
-  payment: { stealthAddress: `0x${string}`; ephemeralPubKey: `0x${string}` },
-  to: `0x${string}`,
+  plan: StealthSweepPlan,
 ): Promise<`0x${string}`> {
-  const priv = checkAnnouncement(keys, payment.stealthAddress, payment.ephemeralPubKey);
+  const priv = checkAnnouncement(keys, plan.stealthAddress, plan.ephemeralPubKey);
   if (!priv) throw new Error('that payment is not ours to sweep');
-  const account = privateKeyToAccount(priv);
-  const c = chainClient(endpoint, 1);
-  const [balance, gasPrice] = await Promise.all([
-    c.getBalance({ address: account.address }),
-    c.getGasPrice(),
-  ]);
-  const gasLimit = 21_000n;
-  const maxFee = gasPrice * 12n / 10n; // 20% headroom on the node's price
-  const fee = gasLimit * maxFee;
-  if (balance <= fee) throw new Error('stealth balance too small to cover gas');
-  // A node that names a price which would eat half the payment is not pricing
-  // a transfer, so the sweep stops there instead of leaving a crumb behind.
-  if (fee * 2n > balance) {
-    throw new Error('the node asks a fee of more than half this payment, so nothing was swept. try another endpoint.');
-  }
-  // The fee caps are fixed HERE, from the same figure that sets the amount.
-  // Left to the node they were chosen after the amount: value = balance minus a
-  // small reserve, then a hostile node answered a priority fee large enough to
-  // spend the whole balance as tip (measured: 0.83 of 1 ETH).
-  return sendDappTx(endpoint, account, {
-    to,
-    value: balance - fee,
-    gas: toHex(gasLimit),
-    maxFeePerGas: toHex(maxFee),
-    maxPriorityFeePerGas: toHex(maxFee < MAX_PRIORITY_FEE_WEI ? maxFee : MAX_PRIORITY_FEE_WEI),
-  }, 1);
+  checkSweepFee(plan);
+  // every fee field is in the plan, so no node is asked for a price again
+  return sendDappTx(endpoint, privateKeyToAccount(priv), plan.tx, 1);
 }
 
 export function newStealthSendPlan(meta: string, valueWei: bigint): StealthSendPlan {

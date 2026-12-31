@@ -49,6 +49,8 @@ export function NftSheet() {
   const reqSeq = useRef(0);
   const close = () => { reqSeq.current += 1; openNft.value = null; };
   const [showArt, setShowArt] = useState(prefs.value.loadArt === true);
+  /** pictures whose host refused a request without cookies, or did not answer */
+  const [noArt, setNoArt] = useState<Record<string, true>>({});
   const [checking, setChecking] = useState(false);
   const [tokenId, setTokenId] = useState('');
   const uris = n ? n.tokenIds.map((id) => n.tokenUris[id]).filter(Boolean) : [];
@@ -232,8 +234,10 @@ export function NftSheet() {
               <div class="nftitem" key={id}>
                 {showArt && uri && (
                   art[uri]
-                    ? <img class="nftart" src={art[uri]} alt={`${n.name} #${id}`} loading="lazy"
-                        referrerpolicy="no-referrer" />
+                    ? noArt[uri] ? <span class="nftart pending" title="the picture's host did not answer a request without cookies">✗</span>
+                      : <img class="nftart" src={art[uri]} alt={`${n.name} #${id}`} loading="lazy"
+                        crossOrigin="anonymous" referrerpolicy="no-referrer"
+                        onError={() => setNoArt((prev) => ({ ...prev, [uri]: true }))} />
                     : <span class="nftart pending" aria-hidden="true">…</span>
                 )}
                 <div class="nftitemtext">

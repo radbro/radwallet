@@ -451,3 +451,13 @@ export function readTypedData(typed: unknown): TypedReading {
   visit(doc?.message, typeof doc?.primaryType === 'string' ? doc.primaryType : '', 0);
   return { risks, unknown: cut || risks.length === 0 };
 }
+
+/** tokens whose approve() refuses to go from one nonzero limit to another */
+const RESET_FIRST: Record<number, string[]> = {
+  1: ['0xdac17f958d2ee523a2206206994597c13d831ec7'], // USDT
+};
+
+/** true when the old limit has to be set to 0 before a new one is accepted */
+export function mustResetAllowance(chainId: number, token: string, have: bigint, want: bigint): boolean {
+  return have > 0n && have < want && (RESET_FIRST[chainId] ?? []).includes(token.toLowerCase());
+}

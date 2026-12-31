@@ -73,7 +73,39 @@
     open. Only connected sites hear about a network change.
   - Sending: the wallet warns when an ENS name gives an Ethereum address and you
     send on another network.
-- Correct the privacy policy to match this behavior.
+- Fix the findings of a second AI-assisted security review. It was not an
+  independent audit either. Where two nodes must agree, one answer is enough if
+  no other host on your list can answer.
+  - Fees: the approval window, sends and swaps show the largest network fee, and
+    the wallet signs nothing above it. A swap approval, and each later step of a
+    swap in several steps, is held to its own check, which the window does not
+    show. Base and Ink add a small data charge that this limit does not cover.
+  - Stealth: moving a received payment first shows the amount, the largest fee,
+    the destination and a simulation. Two nodes must give the same balance.
+  - Stealth: ACTIVITY no longer offers speed up or cancel for one half of a
+    stealth send. The two transactions belong together.
+  - Sending: two nodes must give the same address for an ENS name.
+  - Approvals: the decimals of a token come from the wallet's list, or from two
+    nodes that agree. If they do not agree, you can only refuse or sign the raw
+    number. The window shows the exact base units, and warns when a limit is
+    more than you hold. You can remove a permission without the decimals.
+  - Speed up and cancel now name their wallet. If the wallet list changed in
+    another window, the signer refuses them.
+  - Vault: a damaged vault no longer replaces the good backup copy.
+  - Session: a lock that arrives while the wallet opens now wins.
+  - Sites: a site that is not connected can no longer test for networks you
+    added. It can still read the network that the wallet uses now.
+  - Prices: a pool must be able to pay 0.02 ETH before it sets a price. Some
+    small tokens now show no price. A balance shown as `<0.0001` counts at its
+    true size.
+  - Swaps: the wallet sets an old USDT limit to 0 before it sets a new one. USDT
+    on Ethereum refuses any other order. The review names a pool's hook contract.
+  - Simulation: wrapped and unwrapped ETH and Permit2 permissions now show.
+  - Artwork: pictures now load without cookies too. Before, only the token's data
+    did. Some hosts refuse this, and their pictures no longer show.
+- Correct the privacy policy to match this behavior. It now also names the site
+  kept with a transaction, the checks for a sent transaction, the clipboard read
+  before a secret is cleared, and what one node can link.
 - Correct the approval window for a plain token approval. It said that the
   simulation saw no approval. It now says that the request sets a spending limit.
 - Stop breaking words in the middle in the transaction panels.

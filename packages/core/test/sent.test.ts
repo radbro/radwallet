@@ -217,6 +217,8 @@ test('replace: a speed-up rebuilt from the record keeps every byte of the payloa
   assert.equal(pending.gasPrice, null);
 
   const req = buildSpeedUp(pending, 25, {});
+  // the signer refuses a request built for another wallet, so it must name one
+  assert.equal(req.from, sent.from);
   assert.equal(req.to, sent.to);
   assert.equal(req.value, sent.value);
   assert.equal(req.data, sent.data);
@@ -230,6 +232,7 @@ test('replace: a speed-up rebuilt from the record keeps every byte of the payloa
 test('replace: a cancel sends nothing, to the signer, at the recorded nonce', () => {
   const sent = record();
   const req = buildCancel(pendingFromSent(sent), 25, {});
+  assert.equal(req.from, sent.from);
   assert.equal(req.to, sent.from);
   assert.equal(req.value, '0x0');
   assert.equal(req.data, '0x');

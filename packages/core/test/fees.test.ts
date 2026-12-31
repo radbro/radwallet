@@ -7,9 +7,9 @@ import {
 } from 'viem';
 import { deriveAccount } from '../src/keyring.js';
 import {
-  sendDappTx, sendEth, dropSiteGas, sanitizeDappTx, MAX_PRIORITY_FEE_WEI,
+  previewDappTx, sendDappTx, sendEth, dropSiteGas, sanitizeDappTx, MAX_PRIORITY_FEE_WEI,
 } from '../src/chain.js';
-import { deriveStealthKeys, generateStealthAddress, sweepStealth } from '../src/stealth.js';
+import { deriveStealthKeys, generateStealthAddress, planStealthSweep, sweepStealth } from '../src/stealth.js';
 
 // Fee and nonce choice at signing time. The node that answers the wallet's
 // questions is the same node the wallet broadcasts through, so every number it
@@ -250,7 +250,8 @@ test('fees: a stealth sweep against a hostile priority fee keeps the owner whole
   const payment = generateStealthAddress(keys.metaAddress);
   const balance = ETH;
   await withFeeRpc({ ...hostile, gasPrice: GWEI, balance }, async (endpoint, mock) => {
-    await sweepStealth(endpoint, keys, payment, OWNER);
+    const plan = await planStealthSweep([endpoint], payment, OWNER);
+    await sweepStealth(endpoint, keys, plan);
     const tx = signedTx(mock);
     assert.equal(tx.to?.toLowerCase(), OWNER.toLowerCase());
     assert.equal(tx.gas, 21_000n);
@@ -258,8 +259,9 @@ test('fees: a stealth sweep against a hostile priority fee keeps the owner whole
     assert.ok(tx.maxPriorityFeePerGas! <= tx.maxFeePerGas!);
     // value plus the most the transaction can ever spend on gas fits the balance
     assert.ok(tx.value! + tx.gas! * tx.maxFeePerGas! <= balance);
-    // and the owner gets nearly everything: at most one 1.2x gas reserve, plus 20% slack, is held back
-    assert.ok(tx.value! >= balance - 21_000n * ((GWEI * 12n) / 10n) * 12n / 10n);
+    // and the owner gets everything but the fee cap that was shown
+    assert.equal(tx.value, balance - BigInt(plan.maxFeeWei));
+    assert.equal(tx.maxFeePerGas, (GWEI * 5n) / 4n + MAX_PRIORITY_FEE_WEI);
     assert.equal(
       (await recoverTransactionAddress({ serializedTransaction: mock.raw[0] })).toLowerCase(),
       payment.stealthAddress.toLowerCase(),
@@ -271,13 +273,110 @@ test('fees: a stealth sweep against a hostile priority fee keeps the owner whole
 test('fees: a stealth sweep refuses a node price that would eat more than half the payment', async () => {
   const keys = deriveStealthKeys(TEST_MNEMONIC);
   const payment = generateStealthAddress(keys.metaAddress);
-  // 21000 gas * (price * 1.2) is 0.9 ETH of a 1 ETH payment
-  const gasPrice = 35_714_285_714_286n;
-  assert.ok(21_000n * ((gasPrice * 12n) / 10n) >= (ETH * 899n) / 1000n);
-  await withFeeRpc({ gasPrice, balance: ETH }, async (endpoint, mock) => {
-    await assert.rejects(() => sweepStealth(endpoint, keys, payment, OWNER), /more than half/);
+  // 21000 gas * (base * 1.25) is 0.9 ETH of a 1 ETH payment
+  await withFeeRpc({ baseFee: 34_285_714_285_714n, balance: ETH }, async (endpoint, mock) => {
+    await assert.rejects(() => planStealthSweep([endpoint], payment, OWNER), /more than half/);
     assert.equal(count(mock, 'eth_sendRawTransaction'), 0);
   });
+  // and a plan changed after it was made meets the same check at the key
+  await withFeeRpc({ balance: ETH }, async (endpoint, mock) => {
+    const plan = await planStealthSweep([endpoint], payment, OWNER);
+    const greedy = { ...plan, tx: { ...plan.tx, maxFeePerGas: toHex(60_000_000_000_000n) } };
+    await assert.rejects(() => sweepStealth(endpoint, keys, greedy), /more than half/);
+    assert.equal(count(mock, 'eth_sendRawTransaction'), 0);
+  });
+});
+
+test('sweep: two nodes must give the same balance, and the lower fee is the one used', async () => {
+  const payment = generateStealthAddress(deriveStealthKeys(TEST_MNEMONIC).metaAddress);
+  // 127.0.0.1 and localhost are two hosts to the wallet
+  const other = (e: string) => e.replace('127.0.0.1', 'localhost');
+  await withFeeRpc({ balance: ETH, baseFee: 9_000n * GWEI }, async (greedy) => {
+    await withFeeRpc({ balance: ETH }, async (honest) => {
+      const plan = await planStealthSweep([greedy, other(honest)], payment, OWNER);
+      assert.equal(BigInt(plan.maxFeeWei), 21_000n * ((GWEI * 5n) / 4n + 2n * GWEI));
+    });
+    await withFeeRpc({ balance: ETH / 2n }, async (honest) => {
+      await assert.rejects(() => planStealthSweep([greedy, other(honest)], payment, OWNER), /do not agree/);
+    });
+  });
+});
+
+test('sweep: its own preview checks it at the fees it will be signed with', async () => {
+  const payment = generateStealthAddress(deriveStealthKeys(TEST_MNEMONIC).metaAddress);
+  // drpc and anvil refuse a call whose value and fees do not fit in the balance
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { id, method, params } = JSON.parse(body);
+    const answers: Record<string, unknown> = {
+      eth_getBlockByNumber: { ...blockFor(GWEI), number: '0x10' }, eth_maxPriorityFeePerGas: toHex(GWEI),
+      eth_getBalance: toHex(ETH), eth_estimateGas: toHex(21_000n), eth_call: '0x',
+    };
+    const call = params?.[0];
+    const under = method === 'eth_call' && call.maxFeePerGas && BigInt(call.maxFeePerGas) < GWEI;
+    const broke = under || method === 'eth_call'
+      && BigInt(call.value ?? 0) + BigInt(call.gas ?? 0) * BigInt(call.maxFeePerGas ?? 0) > ETH;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, ...(broke
+      ? { error: { code: -32000, message: 'insufficient funds for gas * price + value' } } : { result: answers[method] ?? '0x' }) }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const plan = await planStealthSweep([url], payment, OWNER);
+    const p = await previewDappTx(url, payment.stealthAddress, plan.tx);
+    assert.equal(p.ok, true, p.error);
+    assert.equal(BigInt(p.maxFeeWei!), BigInt(plan.maxFeeWei));
+    // a stored plan whose cap is now under the base fee can still be signed and wait
+    const low = await previewDappTx(url, OWNER, { ...plan.tx, value: '0x1', maxFeePerGas: toHex(GWEI / 2n) });
+    assert.deepEqual([low.ok, BigInt(low.maxFeeWei!)], [true, 21_000n * (GWEI / 2n)]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('fee: the signer never goes above the maximum the preview showed', async () => {
+  const from = deriveAccount(TEST_MNEMONIC, 0);
+  const send = { to: DEAD, value: '0x1' as const };
+  // shown: 240,000 gas at twice (1 gwei base + 2 gwei tip)
+  const shown = 240_000n * 6n * GWEI;
+  await withFeeRpc({ tip: 9n * GWEI }, async (endpoint, mock) => {
+    await sendDappTx(endpoint, from, { ...send, feeSeen: toHex(shown) }, 1);
+    const tx = signedTx(mock);
+    assert.equal(tx.maxFeePerGas, 6n * GWEI, 'a tip that rose is cut back to what was shown');
+    assert.ok(tx.gas! * tx.maxFeePerGas! <= shown);
+  });
+  await withFeeRpc({ baseFee: 5_000n * GWEI }, async (endpoint, mock) => {
+    await assert.rejects(sendDappTx(endpoint, from, { ...send, feeSeen: toHex(shown) }, 1), /above the maximum you were shown/);
+    assert.equal(mock.raw.length, 0, 'nothing was broadcast');
+  });
+  assert.equal('feeSeen' in sanitizeDappTx({ ...send, feeSeen: '0xffffffffff' }), false, 'a site cannot set it');
+});
+
+test('fee: the preview prices from the bounded fees, never from eth_gasPrice', async () => {
+  const replies: Record<string, unknown> = {
+    eth_getBlockByNumber: { ...blockFor(GWEI), number: '0x10' }, eth_maxPriorityFeePerGas: toHex(47_000n * GWEI),
+    eth_estimateGas: toHex(100_000n), eth_gasPrice: toHex(1n), eth_call: '0x',
+  };
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { id, method } = JSON.parse(body);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result: replies[method] ?? '0x' }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = server.address() as { port: number };
+    const p = await previewDappTx(`http://127.0.0.1:${port}`, OWNER, { to: DEAD, value: '0x1' });
+    assert.equal(p.gasWei, 100_000n * 11n * GWEI);
+    assert.equal(BigInt(p.maxFeeWei!), 120_000n * 22n * GWEI);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test('fees: the plain send path goes through the same bounds', async () => {

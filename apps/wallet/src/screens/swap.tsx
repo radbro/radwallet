@@ -33,6 +33,7 @@ import { runSwapSteps, SwapStopped } from '../swapflow.js';
 import {
   bestEthToRadRouteAcross, quoteSwap, canSwapOn,
   chainInfo, TOKENS, CHAIN_IDS, describeRoute, withFailover, planSwap, SWAP_DEADLINE_SECONDS,
+  mustResetAllowance, resetStep,
   chainClient, mergeTrackedTokens, probeToken, isNodeFailure,
   type SwapPlan, type SwapStep,
   quoteKyberSwap, buildKyberSwap, kyberAllowanceFor, validateKyberSwapTx,
@@ -218,10 +219,10 @@ export function Swap() {
   const [routeEndpoint, setRouteEndpoint] = useState<string | null>(null);
   const [quote, setQuote] = useState<AnyQuote | null>(null);
   const [kyber, setKyber] = useState<KyberRouteQuote | null>(null);
-  const [kyberApproval, setKyberApproval] = useState<SwapStep | null>(null);
+  const [kyberApproval, setKyberApproval] = useState<SwapStep[]>([]);
   const [aggregatorNote, setAggregatorNote] = useState<string | null>(null);
   const [review, setReview] = useState<{
-    key: string; quote: KyberRouteQuote; built: KyberBuiltSwap; gasEth: string; gasSeen?: `0x${string}`; createdAt: number;
+    key: string; quote: KyberRouteQuote; built: KyberBuiltSwap; preview: TxPreview; createdAt: number;
   } | null>(null);
   const aggregatorEnabled = prefs.value.aggregator?.enabled === true;
   const [quoting, setQuoting] = useState(false);
@@ -270,7 +271,8 @@ export function Swap() {
   const currentQuoteKey = useRef(quoteKey);
   currentQuoteKey.current = quoteKey;
   const quoteReady = readyKey === quoteKey && amtOk && slipOk;
-  const approvalSteps = kyber ? (kyberApproval ? [kyberApproval] : []) : plan?.approvals ?? [];
+  const poolHook = quote?.poolKey && BigInt(quote.poolKey.hooks) !== 0n ? quote.poolKey.hooks : null;
+  const approvalSteps = kyber ? kyberApproval : plan?.approvals ?? [];
   const needsApproval = quoteReady && approvalSteps.length > 0;
   /** the house pair still gets the v3-vs-v4 race */
   const isHousePair = chain === 1 && !from.address && to.address?.toLowerCase() === RAD;
@@ -282,7 +284,7 @@ export function Swap() {
     const current = () => seq === reqSeq.current && currentQuoteKey.current === quoteKey;
     setReadyKey(null);
     setRoute(null); setRouteEndpoint(null); setQuote(null); setErr(null); setPlan(null);
-    setKyber(null); setKyberApproval(null); setReview(null); setDirect(null); setAggregatorNote(null);
+    setKyber(null); setKyberApproval([]); setReview(null); setDirect(null); setAggregatorNote(null);
     setPendingApproval(null); setApprovalError(null);
     setQuoting(false); setSent(null);
     if (!amtOk || !slipOk || !swappable || sideKey(from) === sideKey(to)) return;
@@ -318,15 +320,18 @@ export function Swap() {
         const useAggregator = async (directOut: bigint) => {
           const candidate = await asked;
           if (!current() || !candidate || candidate.amountOut <= directOut || !acct) return false;
-          let approval: SwapStep | null = null;
+          const approval: SwapStep[] = [];
           if (from.address) {
             const allowance = await withFailover(endpointsForChain(chain), (node) =>
               kyberAllowanceFor(node, chain, from.address!, acct.address)).catch(() => 0n);
             if (!current()) return false;
-            if (allowance < inRaw) approval = {
+            if (mustResetAllowance(chain, from.address, allowance, inRaw)) {
+              approval.push(resetStep(from.symbol, buildKyberApproveTx(chain, from.address, 0n)));
+            }
+            if (allowance < inRaw) approval.push({
               label: `Allow KyberSwap to spend ${from.symbol}`,
               tx: buildKyberApproveTx(chain, from.address, inRaw),
-            };
+            });
           }
           setKyber(candidate); setKyberApproval(approval); setRouteEndpoint(ep); setReadyKey(quoteKey);
           return true;
@@ -428,7 +433,7 @@ export function Swap() {
         const preview = await previewDappTx(ep, acct.address, step.tx, chain);
         if (!preview.ok) throw new Error(preview.error ?? 'The approval would revert.');
         if (!current()) return;
-        hash = await session.sendTx(acct.index, ep, chain, { ...step.tx, from: acct.address, gasSeen: preview.gasLimit });
+        hash = await session.sendTx(acct.index, ep, chain, { ...step.tx, from: acct.address, gasSeen: preview.gasLimit, feeSeen: preview.maxFeeWei });
         if (current()) setPendingApproval({ key: quoteKey, hash });
         await recordTx({ hash, chainId: chain, kind: 'send', to: step.tx.to });
       }
@@ -446,7 +451,7 @@ export function Swap() {
           let checked: SwapPlan | null = null;
           if (kyber && from.address) {
             const allowed = await kyberAllowanceFor(node, chain, from.address, acct.address);
-            if (allowed < inRaw) throw new Error('The allowance is not visible yet.');
+            if (step.reset ? allowed !== 0n : allowed < inRaw) throw new Error('The allowance is not visible yet.');
           } else if (quote && activePlan) {
             checked = await planSwap(node, chain, acct.address, from, to, inRaw, quote);
             if (checked.approvals.length >= activePlan.approvals.length) {
@@ -463,11 +468,13 @@ export function Swap() {
           throw new Error('The approval failed onchain. You can try approving again.');
         }
         if (result) {
-          if (kyber) setKyberApproval(null);
+          if (kyber) setKyberApproval(approvalSteps.slice(1));
           else setPlan(result.plan);
           setRouteEndpoint(result.node);
           setPendingApproval(null);
-          say(`approved exactly ${amt} ${from.symbol}. not a penny more.`);
+          say(step.reset
+            ? `the old ${from.symbol} limit is 0 now. the new approval is next.`
+            : `approved exactly ${amt} ${from.symbol}. not a penny more.`);
           return;
         }
         if (Date.now() >= until) {
@@ -507,7 +514,7 @@ export function Swap() {
       });
       if (currentQuoteKey.current !== quoteKey) return;
       setRouteEndpoint(checked.endpoint);
-      setReview({ key: quoteKey, quote: fresh, built, gasEth: checked.preview.gasEth, gasSeen: checked.preview.gasLimit, createdAt: Date.now() });
+      setReview({ key: quoteKey, quote: fresh, built, preview: checked.preview, createdAt: Date.now() });
     } catch (e) { sayError(e); }
     finally { setWorking(false); }
   }
@@ -527,7 +534,7 @@ export function Swap() {
       if (!checked.ok) throw new Error(checked.error ?? 'The swap would revert.');
       if (currentQuoteKey.current !== quoteKey) throw new Error('Swap details changed; review a new quote.');
       const hash = await session.sendTx(acct.index, ep, chain,
-        { ...review.built.tx, from: acct.address, gasSeen: review.gasSeen }, { trackOnSuccess });
+        { ...review.built.tx, from: acct.address, gasSeen: review.preview.gasLimit, feeSeen: review.preview.maxFeeWei }, { trackOnSuccess });
       await recordTx({ hash, chainId: chain, kind: 'swap', to: to.symbol });
       setSent({ hash, chainId: chain }); setReview(null);
       say(`${from.symbol} → ${to.symbol} broadcast. Wallet fee: 0%.`);
@@ -800,12 +807,14 @@ export function Swap() {
                 {approvalSteps.length > 1 ? `${approvalSteps.length} APPROVALS FIRST` : 'ONE APPROVAL FIRST'}
               </div>
               <div class="note">
-                {approvalSteps[0].label} — for <b class="white">exactly {amt}</b>, not the
-                unlimited approval most wallets sign here.
+                {approvalSteps[0].reset
+                  ? <>{approvalSteps[0].label}. {from.symbol} refuses to change a limit that is still open.</>
+                  : <>{approvalSteps[0].label} — for <b class="white">exactly {amt}</b>, not the
+                    unlimited approval most wallets sign here.</>}
               </div>
               <button class="btn block" disabled={working} onClick={() => void approve()}>
                 {working ? (pendingApproval ? '[ CONFIRMING APPROVAL ]' : '[ APPROVING ]')
-                  : pendingApproval ? 'RECHECK APPROVAL' : `APPROVE ${amt} ${from.symbol}`}
+                  : pendingApproval ? 'RECHECK APPROVAL' : approvalSteps[0].reset ? 'CLEAR OLD LIMIT' : `APPROVE ${amt} ${from.symbol}`}
               </button>
               {pendingApproval && <div class="note" role="status">
                 Approval sent. Waiting for confirmation and allowance.
@@ -824,7 +833,8 @@ export function Swap() {
                 <tr><td>Minimum you receive</td><td>{formatTokenAmount(review.built.minReturnAmount, to.decimals)} {to.symbol}</td></tr>
                 <tr><td>Receive token</td><td>{to.address ?? chainInfo(chain).nativeSymbol}</td></tr>
                 <tr><td>Recipient</td><td>{acct?.address}</td></tr>
-                <tr><td>Estimated gas</td><td>{review.gasEth} {chainInfo(chain).nativeSymbol}</td></tr>
+                <tr><td>Estimated gas</td><td>{review.preview.gasEth} {chainInfo(chain).nativeSymbol}</td></tr>
+                <tr><td>Maximum gas fee</td><td>{review.preview.maxFeeEth} {chainInfo(chain).nativeSymbol}</td></tr>
                 <tr><td>Wallet / aggregator fee</td><td class="free">0% / 0%</td></tr>
               </table>
               <div class="note">Simulation passed. Prices and network fees can change before confirmation.
@@ -846,8 +856,13 @@ export function Swap() {
                 <tr><td>Receive token</td><td>{to.address ?? chainInfo(chain).nativeSymbol}</td></tr>
                 <tr><td>Recipient</td><td>{direct.owner}</td></tr>
                 <tr><td>Contract</td><td>{direct.steps.swap.tx.to}</td></tr>
+                {poolHook && <tr><td>Pool hook contract</td><td>{poolHook}</td></tr>}
                 <tr><td>Estimated gas</td><td>
                   {direct.preview.gasEth} {chainInfo(chain).nativeSymbol}
+                  {direct.steps.wrap || direct.steps.unwrap ? ' for the first transaction' : ''}
+                </td></tr>
+                <tr><td>Maximum gas fee</td><td>
+                  {direct.preview.maxFeeEth} {chainInfo(chain).nativeSymbol}
                   {direct.steps.wrap || direct.steps.unwrap ? ' for the first transaction' : ''}
                 </td></tr>
                 <tr><td>Wallet fee</td><td class="free">0%</td></tr>

@@ -13,8 +13,8 @@
  * (~17 hours of mainnet). Historical charting therefore lives behind the
  * opt-in feed in pricefeed.ts, and this file stays RPC-only.
  */
-import { encodeFunctionData, decodeFunctionResult, parseUnits, formatEther } from 'viem';
-import { chainClient, isContractRefusal, isGasCapRefusal } from './tokens.js';
+import { parseUnits, formatEther, formatUnits } from 'viem';
+import { chainClient, isContractRefusal, isGasCapRefusal, multicallUnderGasCap, type MulticallAnswer } from './tokens.js';
 import { quoteV4Best } from './swapv4.js';
 import { CHAINS, UNISWAP_V3 } from './chains.js';
 
@@ -46,6 +46,27 @@ const FEE_TIERS = [500, 3000, 10_000, 100] as const;
  * per call never failed across 200 tokens; four leaves room for heavy pools.
  */
 const QUOTE_TOKENS_PER_CALL = 4;
+
+/**
+ * What a pool must be able to pay before its price counts: 0.02 ETH. Measured
+ * 2026-12-28 over the first 80 bundled tokens of Ethereum and Base: this drops
+ * the pools that hold only dust (24 of 102 prices), and most of those fail at
+ * 0.005 ETH too. At half an ETH, tokens with a true price went as well (EURC,
+ * COMP, AXS), because their main market is a pool against USDC.
+ */
+const DEPTH_WEI = 2n * 10n ** 16n;
+
+function depthSize(decimals: number, weiPerToken: bigint): bigint {
+  const one = parseUnits('1', decimals);
+  const byValue = (one * DEPTH_WEI) / weiPerToken;
+  return byValue > one ? byValue : one;
+}
+
+function quoteOf(r: { status: string; result?: unknown } | undefined): bigint | null {
+  if (r?.status !== 'success') return null;
+  const v = (r.result as readonly unknown[] | undefined)?.[0];
+  return typeof v === 'bigint' && v > 0n ? v : null;
+}
 
 const quoterAbi = [{
   type: 'function',
@@ -196,11 +217,45 @@ export async function spotPricesInEth(
       await Promise.all(chunks.slice(start, start + 4).map(quoteTokens));
     }
 
-    probes.forEach(({ t, fee }, i) => {
-      const r = res[i];
-      if (!r || r.status !== 'success') return;
-      const amountOut = (r.result as readonly unknown[] | undefined)?.[0];
-      if (typeof amountOut !== 'bigint' || amountOut <= 0n) return;
+    const quoted = probes.flatMap(({ t, fee }, i) => {
+      const amountOut = quoteOf(res[i]);
+      return amountOut === null ? [] : [{ t, fee, amountOut }];
+    });
+    /*
+      A QUOTE FOR ONE TOKEN IS NOT A PRICE UNTIL THE POOL HOLDS SOME MONEY.
+      One token fits in a pool of dust. Measured on Ink: kBTC's only v3 pool paid
+      0.0000226 ETH for a whole one. In the other direction, a sender of spam can
+      make a pool that pays well for one token and nothing for the next. So the
+      same pool is asked again at a real size, and it must keep half its price.
+      The size comes from the price and never from the balance.
+    */
+    const deep: MulticallAnswer[] = [];
+    const perCall = QUOTE_TOKENS_PER_CALL * FEE_TIERS.length;
+    const askDepth = async (start: number): Promise<void> => {
+      try {
+        const answers = await multicallUnderGasCap(
+          chainClient(endpoint, chainId),
+          quoted.slice(start, start + perCall).map(({ t, fee, amountOut }) => ({
+            address: quoter,
+            abi: quoterAbi,
+            functionName: 'quoteExactInputSingle',
+            args: [{
+              tokenIn: t.address, tokenOut: weth, amountIn: depthSize(t.decimals, amountOut),
+              fee, sqrtPriceLimitX96: 0n,
+            }],
+          })),
+        );
+        answers.forEach((a, i) => { deep[start + i] = a; });
+      } catch (error) {
+        if (opts.throwOnRpcError) throw error;
+      }
+    };
+    const starts = Array.from({ length: Math.ceil(quoted.length / perCall) }, (_, i) => i * perCall);
+    for (let i = 0; i < starts.length; i += 4) await Promise.all(starts.slice(i, i + 4).map(askDepth));
+    quoted.forEach(({ t, fee, amountOut }, i) => {
+      const got = quoteOf(deep[i]);
+      const one = parseUnits('1', t.decimals);
+      if (got === null || got * one * 2n < amountOut * depthSize(t.decimals, amountOut)) return;
       const key = t.address.toLowerCase();
       const had = out.get(key);
       // best tier wins, not merely the first that answered
@@ -318,6 +373,8 @@ export interface PriceHolding {
   address?: `0x${string}`;
   amount: string;
   decimals: number;
+  /** the exact balance; `amount` is rounded for the screen */
+  raw?: bigint;
 }
 
 export interface WalletValueSnapshot {
@@ -330,7 +387,15 @@ export interface WalletValuesResult {
   pricesByChain: Map<number, Map<string, SpotPrice>>;
 }
 
-const amountOf = (holding: { amount: string }): number => Number(holding.amount.replace('<', ''));
+/**
+ * The quantity to multiply by a price. `amount` is display text: '<0.0001' is
+ * anything down to one unit, and reading it as 0.0001 valued dust of an
+ * expensive token at real money.
+ */
+export function amountOf(holding: { amount: string; decimals: number; raw?: bigint }): number {
+  if (holding.raw !== undefined) return Number(formatUnits(holding.raw, holding.decimals));
+  return holding.amount.startsWith('<') ? 0 : Number(holding.amount);
+}
 
 /** Apply an already-shared price map without making another network request. */
 export function valueWithPrices(

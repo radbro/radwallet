@@ -44,13 +44,14 @@ import {
   sweepStealth,
   CHAINS,
   CHAIN_IDS,
+  isBundledChain,
   replaceCustomChains,
   TOKENS,
   mergeTrackedTokens,
   chainClient,
   withFailover,
 } from '@radwallet/core';
-import { statusOf, secretFrom, scanStealthWire, findStealthWire, STEALTH_REFUSAL, checkedAutoLockMinutes } from './session.js';
+import { statusOf, secretFrom, scanStealthWire, findStealthWire, STEALTH_REFUSAL, LOCKED_WHILE_OPENING, checkedAutoLockMinutes } from './session.js';
 import { ext, call, store, showBrowserNotification } from './ext.js';
 import { writeVault, readVault, openStoredVault, sealedVaultOnDisk, VAULT_EXISTS } from './storage.js';
 import { rememberSent } from './sent.js';
@@ -68,9 +69,10 @@ import {
  * Read out of the registry, never typed by hand: this string used to say
  * "Ethereum, Base, Arbitrum" while the wallet had shipped Robinhood Chain for
  * weeks, so a site was told to its face that a chain we support does not exist.
+ * Bundled chains only: the names of networks the owner added are nobody's business.
  */
 function knownChains(): string {
-  return `we do ${CHAIN_IDS.map((id) => CHAINS[id].name).join(', ')}.`;
+  return `we do ${CHAIN_IDS.filter(isBundledChain).map((id) => CHAINS[id].name).join(', ')}.`;
 }
 
 /**
@@ -94,6 +96,15 @@ async function supportsChain(id: number): Promise<boolean> {
 
 // ---------------------------------------------------------------- session --
 let secret: VaultSecret | null = null;
+/**
+ * Moves on every lock, including one that finds nothing open. Deriving the key
+ * takes a moment, and a LOCK pressed in that moment used to be lost: the
+ * session opened after it.
+ */
+let lockCount = 0;
+function refuseIfLockedSince(count: number): void {
+  if (count !== lockCount) throw new Error(LOCKED_WHILE_OPENING);
+}
 /** derived AES key, so metadata edits can re-seal without the password */
 let vaultKey: VaultKey | null = null;
 /**
@@ -367,6 +378,7 @@ function tellWalletPages(news: 'locked' | 'vault-changed'): void {
 async function forgetSession(announce = true): Promise<void> {
   if (announce && secret) tellWalletPages('locked');
   sessionGen += 1;
+  lockCount += 1;
   secret = null;
   vaultKey = null;
   sessionKey = null;
@@ -1001,6 +1013,7 @@ async function performApproved(
   },
   autoTrack?: unknown,
   gasSeen?: unknown,
+  feeSeen?: unknown,
 ): Promise<unknown> {
   const method = request.method as string;
   if (method === 'wallet_switchEthereumChain') {
@@ -1050,6 +1063,7 @@ async function performApproved(
       : dropSiteGas(sanitizeDappTx(original));
     // from OUR window, after everything the site sent has been stripped
     if (typeof gasSeen === 'string' && /^0x[0-9a-f]+$/i.test(gasSeen)) tx.gasSeen = gasSeen as `0x${string}`;
+    if (typeof feeSeen === 'string' && /^0x[0-9a-f]+$/i.test(feeSeen)) tx.feeSeen = feeSeen as `0x${string}`;
     const account = await resolveConnectedSigner(request.origin, original.from);
     const chainId = await assertChainUnchanged(request);
     // a dapp does not get to choose the nonce or the fees: picking a nonce
@@ -1116,7 +1130,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
           case 'sess.status':
             sendResponse(sessionStatus());
             break;
-          case 'sess.unlock': await inVaultQueue(async () => {
+          case 'sess.unlock': { const locks = lockCount; await inVaultQueue(async () => {
             const minutes = checkedAutoLockMinutes(msg.autoLockMin ?? 15);
             // The vault is read from storage, never taken from the page. A page
             // reads its copy once at boot; a second wallet window that imported
@@ -1124,6 +1138,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             // produced a session without the key, whose next edit re-sealed the
             // stale secret over the newer vault (measured in a real extension).
             const opened = await openStoredVault(msg.password);
+            refuseIfLockedSince(locks);
             sessionGen += 1;
             sessionExpiresAt = Date.now() + minutes * 60_000;
             secret = opened.secret;
@@ -1141,10 +1156,13 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
               await forgetSession(false);
               throw new Error('unlock failed: this browser blocked the wallet\'s storage. restart the browser and try again.');
             }
+            // the envelope can have been written after the lock cleared it
+            if (locks !== lockCount) await forgetSession(false);
+            refuseIfLockedSince(locks);
             sendResponse(sessionStatus());
-          });
+          }); }
             break;
-          case 'sess.create': await inVaultQueue(async () => {
+          case 'sess.create': { const locks = lockCount; await inVaultQueue(async () => {
             const minutes = checkedAutoLockMinutes(msg.autoLockMin ?? 15);
             // A wallet window left open on the welcome screen does not know a
             // vault has been made since. Creating over it replaced the vault,
@@ -1153,7 +1171,9 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
               throw new Error(VAULT_EXISTS);
             }
             try {
-              vaultKey = await newVaultKey(msg.password);
+              const derived = await newVaultKey(msg.password);
+              refuseIfLockedSince(locks);
+              vaultKey = derived;
               sessionExpiresAt = Date.now() + minutes * 60_000;
               secret = secretFrom(msg.init);
               autoLockMin = minutes;
@@ -1162,6 +1182,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
               } catch {
                 throw new Error('wallet not created: this browser blocked the wallet\'s storage. nothing was saved.');
               }
+              refuseIfLockedSince(locks);
               sendResponse(await write(secret));
             } catch (e) {
               // A create that failed must not leave an unlocked session with an
@@ -1170,7 +1191,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
               await forgetSession(false);
               throw e;
             }
-          });
+          }); }
             break;
           case 'sess.setConnection': {
             // wallet-initiated connect / switch / disconnect. The sender check
@@ -1275,7 +1296,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             break;
           }
           case 'sess.sweepStealth': {
-            const hash = await sweepStealth(msg.endpoint, stealthKeys(msg.index), msg.payment, msg.to);
+            const hash = await sweepStealth(msg.endpoint, stealthKeys(msg.index), msg.plan);
             await broadcastWalletTransaction(1, hash, msg.endpoint);
             sendResponse({ hash });
             break;
@@ -1326,7 +1347,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
           // spinner over an error they can't classify.
           entry.sendResponse({ code: 4001, error: msg.reason ?? 'user refused. rad.' });
         } else {
-          const result = await performApproved(entry.request, msg.override, msg.autoTrack, msg.gasSeen);
+          const result = await performApproved(entry.request, msg.override, msg.autoTrack, msg.gasSeen, msg.feeSeen);
           entry.sendResponse({ result });
           outcome = { ok: true, result };
         }
@@ -1368,7 +1389,11 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
         // signing prompt would change what that prompt means.
         if (method === 'wallet_switchEthereumChain' || method === 'wallet_addEthereumChain') {
           const wanted = parseInt((params?.[0] as any)?.chainId ?? '0x0', 16);
-          if (!(await supportsChain(wanted))) {
+          // A site that is not connected gets the same answer for a network the
+          // owner added as for one that does not exist, or it could ask for
+          // chain ids one by one and learn which private networks are set up.
+          const connected = (await connectedAccounts(origin)).length > 0;
+          if (!(await supportsChain(wanted)) || (!connected && !isBundledChain(wanted))) {
             sendResponse({
               // 4902 tells a dapp "unrecognised chain" — the standard cue to
               // offer wallet_addEthereumChain, which we answer the same way.
@@ -1379,7 +1404,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             });
             return;
           }
-          if ((await connectedAccounts(origin)).length === 0) {
+          if (!connected) {
             throw new RpcError(4100, 'site is not connected, so it cannot ask to switch chains');
           }
           // addChain is only acknowledgement for chains already bundled by

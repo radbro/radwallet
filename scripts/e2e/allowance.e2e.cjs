@@ -103,7 +103,9 @@ async function openApproval(browser, decimals, options = {}) {
         const tokenDecimals = replacement ? options.replacementDecimals : decimals;
         if (tokenDecimals === null) result = '0x';
         else result = `0x${tokenDecimals.toString(16).padStart(64, '0')}`;
-      } else if (body.method === 'eth_call') {
+      } else if (body.method === 'eth_call' && options.nft && body.params[0].data.startsWith('0x01ffc9a7')) result = pad('0x1');
+      else if (body.method === 'eth_call' && options.balance && body.params[0].data.startsWith('0x70a08231')) result = pad(toHex(options.balance));
+      else if (body.method === 'eth_call') {
         if (options.holdAmount !== undefined && body.params[0].data === approve(options.holdAmount)) {
           await heldPreview.promise;
           error = { code: 3, message: 'execution reverted: stale preview' };
@@ -432,6 +434,86 @@ async function approvalWindowFindings(browser) {
       assert.equal(await missing.page.evaluate(() => window.__resolved.length), 0);
       console.log('PASS missing decimals: exact approval remains blocked');
     } finally { await missing.close(); }
+
+    // no decimals: taking a permission away and a single NFT still work, and a
+    // number nobody could put in tokens needs a tick that says so
+    const signs = async (page) => {
+      const sign = page.getByRole('button', { name: /^SIGN/ });
+      await waitEnabled(page, sign);
+      await sign.click();
+      return (await page.evaluate(() => window.__resolved))[0];
+    };
+    const revoke = await openApproval(browser, null, { finite: true, requestedAmount: 0n });
+    try {
+      revoke.metadata.resolve();
+      const message = await signs(revoke.page);
+      assert.equal(message.override, undefined);
+      assert.ok((await revoke.page.textContent('.content')).includes('takes the spending limit away'));
+      // 50,000 gas with 20% room, at twice (1 gwei base + 1 wei tip), is the most this can cost
+      assert.equal(BigInt(message.feeSeen), 60_000n * 2n * 1_000_000_001n, 'the signer is told the fee that was shown');
+      assert.ok((await revoke.page.textContent('.content')).includes('0.00012'), 'and the window shows it');
+      console.log('PASS revoke: signable without decimals; the shown maximum fee goes to the signer');
+    } finally { await revoke.close(); }
+
+    const nft = await openApproval(browser, null, { finite: true, requestedAmount: 874n, nft: true });
+    try {
+      nft.metadata.resolve();
+      await nft.page.getByText('NFT PERMISSION', { exact: true }).waitFor();
+      assert.ok((await nft.page.textContent('.content')).includes('NFT #874'));
+      assert.equal((await signs(nft.page)).override, undefined);
+      console.log('PASS single NFT approval: named by its id, signable');
+    } finally { await nft.close(); }
+
+    // id 0 is an NFT, not a revoke; and no node can turn "unlimited" into an id
+    const zero = await openApproval(browser, null, { finite: true, requestedAmount: 0n, nft: true });
+    try {
+      zero.metadata.resolve();
+      await zero.page.getByText('NFT PERMISSION', { exact: true }).waitFor();
+      const body = await zero.page.textContent('.content');
+      assert.ok(body.includes('NFT #0') && !body.includes('takes the spending limit away') && !body.includes('revokes the existing'), body);
+      console.log('PASS NFT #0: a permission, not a revoke');
+    } finally { await zero.close(); }
+    const claims = await openApproval(browser, null, { nft: true });
+    try {
+      claims.metadata.resolve();
+      await claims.page.getByText(/sign the raw number|allow unlimited spending/).waitFor();
+      const body = await claims.page.textContent('.content');
+      assert.ok(body.includes('UNLIMITED') && !body.includes('NFT #'), body);
+      assert.equal(await claims.page.getByRole('button', { name: /^SIGN/ }).isEnabled(), false);
+      console.log('PASS unlimited stays unlimited when a node calls the token an NFT');
+    } finally { await claims.close(); }
+
+    // gas and fee fields from a site are never signed, so they are never shown
+    const greedy = await openApproval(browser, 6, { finite: true, transaction: {
+      from: owner, to: spender, value: '0x1', data: '0x', gas: '0xffffff', maxFeePerGas: '0xffffffffffff', gasPrice: '0xffffffffffff',
+    } });
+    try {
+      assert.equal(BigInt((await signs(greedy.page)).feeSeen), 60_000n * 2n * 1_000_000_001n);
+      console.log('PASS site fee fields: ignored in the shown maximum');
+    } finally { await greedy.close(); }
+
+    const raw = await openApproval(browser, null, { finite: true, requestedAmount: 12_345n });
+    try {
+      raw.metadata.resolve();
+      const tick = raw.page.getByRole('checkbox', { name: /sign the raw number the site asked for/ });
+      await tick.waitFor();
+      await raw.page.waitForTimeout(1000);
+      assert.equal(await raw.page.getByRole('button', { name: /^SIGN/ }).isEnabled(), false, 'an unknown amount is not signable by default');
+      await tick.check();
+      assert.equal((await signs(raw.page)).override, undefined);
+      console.log('PASS unknown units: SIGN is off until the raw number is accepted');
+    } finally { await raw.close(); }
+
+    const over = await openApproval(browser, 6, { finite: true, requestedAmount: 9_000_000n, balance: 8_500_000n });
+    try {
+      over.metadata.resolve();
+      await over.page.getByText('THIS LIMIT IS MORE THAN YOU HOLD.').waitFor();
+      const body = await over.page.textContent('.content');
+      assert.ok(body.includes('you hold 8.5.'), body);
+      assert.ok(body.includes('9000000 base units at 6 decimals'), body);
+      assert.ok(body.includes("only one node gave this token's decimals"), body);
+      console.log('PASS limit above the balance: warned, with the exact base units and the one-node note');
+    } finally { await over.close(); }
 
     const changed = await openApproval(browser, null, { replacementDecimals: 18 });
     try {

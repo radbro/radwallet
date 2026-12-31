@@ -93,7 +93,7 @@ try {
           (c.callData.startsWith('0x70a08231')
             ? { success: true, returnData: encodeAbiParameters([{ type: 'uint256' }], [c.target.toLowerCase() === rad.toLowerCase() ? radWei : 0n]) }
             : radPrice !== null && c.callData.toLowerCase().includes(rad.slice(2).toLowerCase())
-              ? { success: true, returnData: encodeAbiParameters([{ type: 'uint256' }, { type: 'uint160' }, { type: 'uint32' }, { type: 'uint256' }], [radPrice, 0n, 0, 50000n]) }
+              ? { success: true, returnData: encodeAbiParameters([{ type: 'uint256' }, { type: 'uint160' }, { type: 'uint32' }, { type: 'uint256' }], [radPrice * BigInt(`0x${c.callData.slice(138, 202)}`) / 10n ** 18n, 0n, 0, 50000n]) }
               : { success: false, returnData: '0x' })) });
       } else if (call.data?.startsWith('0xa9059cbb')) {
         const decoded = decodeFunctionData({ abi: erc20Abi, data: call.data });

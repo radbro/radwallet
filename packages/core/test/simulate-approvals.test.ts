@@ -299,3 +299,33 @@ test('simulation: a wallet that cannot pay is a failed simulation with that reas
     assert.match(r!.reverted!, /does not hold enough/);
   }
 });
+
+const DEPOSIT = '0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c';
+const WITHDRAWAL = '0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65';
+const ZERO_ADDRESS = `0x${'0'.repeat(40)}`;
+
+test('netTransfers: wrapping and unwrapping ETH moves WETH, once, and only for the real WETH', () => {
+  const wrap = (kind: string, n: bigint): SimLog => ({ address: TOKEN, topics: [kind, topic(WALLET)], data: word(n) });
+  const raw = (logs: SimLog[], weth?: string) => [...netTransfers(logs, WALLET, weth).values()].map((s) => s.raw);
+  assert.deepEqual(raw([wrap(WITHDRAWAL, 5n)], TOKEN), [-5n]);
+  assert.deepEqual(raw([wrap(DEPOSIT, 5n)], TOKEN), [5n]);
+  // a deployment that also emits the ERC-20 mint or burn
+  const burn: SimLog = { address: TOKEN, topics: [TRANSFER, topic(WALLET), topic(ZERO_ADDRESS)], data: word(5n) };
+  assert.deepEqual(raw([burn, wrap(WITHDRAWAL, 5n)], TOKEN), [-5n]);
+  assert.deepEqual(raw([wrap(WITHDRAWAL, 5n), burn, wrap(WITHDRAWAL, 5n)], TOKEN), [-10n]);
+  assert.deepEqual(raw([wrap(DEPOSIT, 5n)], TOKEN_B), [], 'any other contract is not believed');
+  assert.deepEqual(raw([wrap(DEPOSIT, 5n)]), []);
+});
+
+test('approvalsFromLogs: a Permit2 grant is read from Permit2 and from nobody else', () => {
+  const permit2 = '0x000000000022D473030F116dDEE9F6B43aC78BA3';
+  const grant = (address: string, topic0: string, amount: bigint): SimLog => ({
+    address, topics: [topic0, topic(WALLET), topic(TOKEN), topic(SPENDER)], data: `${word(amount)}${word(9n).slice(2)}`,
+  });
+  const APPROVE2 = '0xda9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b';
+  const PERMIT = '0xc6a377bfc4eb120024a8ac08eef205be16b817020812c73223e81d1bdb9708ec';
+  assert.deepEqual(approvalsFromLogs([grant(permit2, APPROVE2, 7n), grant(permit2, PERMIT, 9n)], WALLET),
+    [{ kind: 'erc20', token: TOKEN, spender: SPENDER, amount: 9n }]);
+  assert.deepEqual(approvalsFromLogs([grant(TOKEN_B, APPROVE2, 7n), grant(permit2, APPROVE2, 0n)], WALLET), []);
+  assert.deepEqual(approvalsFromLogs([grant(permit2, APPROVE2, 7n)], OTHER), []);
+});

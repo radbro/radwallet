@@ -2311,6 +2311,16 @@ test('price: a quoter that reverts still means no pool, not a node failure', asy
   }
 });
 
+/** a pool with room in it: 0.001 ETH for each whole 18-decimal token, at any size */
+function deepPoolQuote(call: unknown): `0x${string}` {
+  const { callData } = call as { callData: string };
+  const amountIn = BigInt(`0x${callData.slice(10 + 128, 10 + 192)}`);
+  return encodeAbiParameters(
+    [{ type: 'uint256' }, { type: 'uint160' }, { type: 'uint32' }, { type: 'uint256' }],
+    [amountIn / 1000n, 0n, 0, 0n],
+  );
+}
+
 test('price: a quote call that outgrows the gas cap is split, not read as "no pool"', async () => {
   // Measured on publicnode and drpc: one call carrying eleven tokens' probes is
   // refused whole, and every probe in it used to come back as "no pool".
@@ -2330,17 +2340,13 @@ test('price: a quote call that outgrows the gas cap is split, not read as "no po
         if (calls.length > 8) {
           return { jsonrpc: '2.0', id, error: { code: -32000, message: 'out of gas: gas required exceeds: 50000000' } };
         }
-        const quote = encodeAbiParameters(
-          [{ type: 'uint256' }, { type: 'uint160' }, { type: 'uint32' }, { type: 'uint256' }],
-          [1_000_000_000_000_000n, 0n, 0, 0n],
-        );
         return {
           jsonrpc: '2.0',
           id,
           result: encodeFunctionResult({
             abi: multicall3Abi,
             functionName: 'aggregate3',
-            result: calls.map(() => ({ success: true, returnData: quote })),
+            result: calls.map((c) => ({ success: true, returnData: deepPoolQuote(c) })),
           }),
         };
       };
@@ -2380,17 +2386,13 @@ test('price: each chunk of four tokens goes out as one eth_call', async () => {
         const data = (request.params?.[0] as { data: `0x${string}` }).data;
         const calls = decodeFunctionData({ abi: multicall3Abi, data }).args[0] as readonly unknown[];
         sizes.push(calls.length);
-        const quote = encodeAbiParameters(
-          [{ type: 'uint256' }, { type: 'uint160' }, { type: 'uint32' }, { type: 'uint256' }],
-          [1_000_000_000_000_000n, 0n, 0, 0n],
-        );
         return {
           jsonrpc: '2.0',
           id,
           result: encodeFunctionResult({
             abi: multicall3Abi,
             functionName: 'aggregate3',
-            result: calls.map(() => ({ success: true, returnData: quote })),
+            result: calls.map((c) => ({ success: true, returnData: deepPoolQuote(c) })),
           }),
         };
       };
@@ -2409,7 +2411,7 @@ test('price: each chunk of four tokens goes out as one eth_call', async () => {
     }));
     const prices = await spotPricesInEth(`http://127.0.0.1:${address.port}`, 1, tokens, { throwOnRpcError: true });
     assert.equal(prices.size, 12, 'every token priced');
-    assert.deepEqual(sizes, [16, 16, 16], `three calls of four tokens each (got ${JSON.stringify(sizes)})`);
+    assert.deepEqual(sizes, [16, 16, 16, 16, 16, 16], `three calls of four tokens, and the same again for depth (got ${JSON.stringify(sizes)})`);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((e) => e ? reject(e) : resolve()));
   }

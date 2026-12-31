@@ -62,6 +62,7 @@ import {
   valueInEth,
   valueWalletSnapshots,
   valueWithPrices,
+  amountOf,
   portfolioAssetId,
   usd,
   demoBalances,
@@ -71,7 +72,7 @@ import {
   simulateTx,
   openVault,
 } from '@radwallet/core';
-import {
+import { LOCKED_WHILE_OPENING,
   session, onRemoteLocked, SESSION_IS_REMOTE, type SessionStatus, type SessionWrite, type VaultInit,
 } from './session.js';
 import {
@@ -1186,7 +1187,8 @@ async function newVault(init: VaultInit, password: string, navigate: boolean): P
   } catch (e) {
     // This window was left on the welcome screen while another one made the
     // wallet. Nothing was replaced: show the unlock screen for the real vault.
-    if (e instanceof Error && e.message.includes(VAULT_EXISTS)) {
+    // The same goes for a lock that arrived just after the vault was written.
+    if (e instanceof Error && (e.message.includes(VAULT_EXISTS) || e.message.includes(LOCKED_WHILE_OPENING))) {
       await reloadVaultBlob();
       if (vaultBlob.value) screen.value = 'unlock';
     } else {
@@ -1538,7 +1540,7 @@ export async function refresh(): Promise<void> {
     const demoPer: Record<string, number> = {};
     for (const b of balances.value) {
       if (CHAINS[b.chainId ?? 1]?.testnet) continue;
-      const amt = Number(b.amount.replace('<', ''));
+      const amt = amountOf(b);
       if (!Number.isFinite(amt)) continue;
       const rate = !b.address ? 1 : b.symbol === 'USDC' ? 1 / 1881 : 0.0000237;
       demoPer[assetKey(b.chainId ?? 1, b.address)] = amt * rate;
@@ -2108,7 +2110,7 @@ function demoPortfolioHoldings(snapshotAccounts: WalletAccount[]): PortfolioHold
       .filter((b) => b.raw > 0n)
       .map((b) => {
         const chain = b.chainId ?? 1;
-        const amt = Number(b.amount.replace('<', ''));
+        const amt = amountOf(b);
         const rate = CHAINS[chain]?.testnet ? NaN : !b.address ? 1 : b.symbol === 'USDC' ? 1 / 1881 : 0.0000237;
         return {
           ...b,

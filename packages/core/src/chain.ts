@@ -39,6 +39,12 @@ export interface TxPreview {
   gasWei: bigint;
   /** the gas limit this preview priced; hand it to the signer as `gasSeen` */
   gasLimit?: `0x${string}`;
+  /**
+   * The most the fees can come to: the gas limit at twice the current price.
+   * It is shown, and it binds: hand it to the signer as `feeSeen`.
+   */
+  maxFeeWei?: `0x${string}`;
+  maxFeeEth?: string;
   ok: boolean;
   error?: string;
   /**
@@ -208,6 +214,12 @@ export interface DappTxRequest {
    * for a fresh estimate, and refuses if that is far above this one.
    */
   gasSeen?: `0x${string}`;
+  /**
+   * WALLET-INTERNAL: the most this could cost in fees, in wei, as the user was
+   * shown it (`TxPreview.maxFeeWei`). Fees are asked again at signing, and an
+   * answer that would cost more than this is refused, whoever gives it.
+   */
+  feeSeen?: `0x${string}`;
 }
 
 /**
@@ -215,8 +227,8 @@ export interface DappTxRequest {
  * goes through here before it reaches a signer.
  */
 export function sanitizeDappTx(tx: DappTxRequest): DappTxRequest {
-  const { nonce, maxFeePerGas, maxPriorityFeePerGas, gasSeen, ...safe } = tx;
-  void nonce; void gasSeen; void maxFeePerGas; void maxPriorityFeePerGas;
+  const { nonce, maxFeePerGas, maxPriorityFeePerGas, gasSeen, feeSeen, ...safe } = tx;
+  void nonce; void gasSeen; void feeSeen; void maxFeePerGas; void maxPriorityFeePerGas;
   return safe;
 }
 
@@ -299,7 +311,17 @@ export async function previewDappTx(
   const value = txValue(tx.value);
   const call = { account: from, to: tx.to, value, data: tx.data };
   try {
-    const { fees } = await simConditions((args) => c.request(args as never), chainId);
+    const { fees: usual, block } = await simConditions((args) => c.request(args as never), chainId);
+    // A sweep, a speed-up and a cancel fix their gas and fees. A sweep leaves
+    // nothing over, so checked at any other price it could not pay for itself.
+    const fixed = tx.gas && tx.maxFeePerGas ? {
+      gas: BigInt(tx.gas), maxFeePerGas: BigInt(tx.maxFeePerGas),
+      maxPriorityFeePerGas: BigInt(tx.maxPriorityFeePerGas ?? 0),
+    } : null;
+    // A cap under today's base fee is not refused by the chain, it waits. A
+    // node will not simulate at it, so that check uses today's price.
+    const fees = fixed && fixed.maxFeePerGas >= BigInt(block.baseFeePerGas ?? 0)
+      ? { maxFeePerGas: fixed.maxFeePerGas, maxPriorityFeePerGas: fixed.maxPriorityFeePerGas } : usual;
     let gas: bigint;
     try {
       gas = await c.estimateGas({ ...call, ...fees } as Parameters<typeof c.estimateGas>[0]);
@@ -310,11 +332,18 @@ export async function previewDappTx(
     }
     // the limit it will be signed with (completeDappTx), so the balance check
     // is the real one and not a check against a whole block of gas
-    const [, gasPrice] = await Promise.all([
-      c.call({ ...call, ...fees, gas: (gas * 12n) / 10n } as Parameters<typeof c.call>[0]),
-      c.getGasPrice(),
-    ]);
-    const gasWei = gas * gasPrice;
+    const limit = fixed?.gas ?? (gas * 12n) / 10n;
+    await c.call({ ...call, ...fees, gas: limit } as Parameters<typeof c.call>[0]);
+    // Both figures come from the same bounded prices the signer uses, never
+    // from eth_gasPrice, which a node can set to anything.
+    const { now, most } = 'gasPrice' in usual
+      ? { now: usual.gasPrice, most: usual.gasPrice * 2n }
+      : {
+        now: BigInt(block.baseFeePerGas!) + usual.maxPriorityFeePerGas,
+        most: (BigInt(block.baseFeePerGas!) + usual.maxPriorityFeePerGas) * 2n,
+      };
+    const gasWei = gas * now;
+    const maxFee = fixed ? fixed.gas * fixed.maxFeePerGas : (tx.gas ? BigInt(tx.gas) : limit) * most;
     const out = [];
     if (value > 0n) out.push({ asset: 'ETH', amount: formatEther(value) });
     return {
@@ -324,7 +353,9 @@ export async function previewDappTx(
         : [{ asset: 'contract deployment', amount: '' }],
       gasEth: formatEther(gasWei),
       gasWei,
-      gasLimit: hexQty((gas * 12n) / 10n),
+      gasLimit: hexQty(limit),
+      maxFeeWei: hexQty(maxFee),
+      maxFeeEth: formatEther(maxFee),
       ok: true,
     };
   } catch (e) {
@@ -633,6 +664,16 @@ export async function completeDappTx(
   }
   if (gas < 21_000n) throw new Error('the node estimated less gas than any transaction needs, so it was not signed');
   if (gas > GAS_LIMIT_CEILING) throw new Error('that transaction asks for more gas than a block can hold');
+  if (tx.feeSeen !== undefined && gas * maxFee > BigInt(tx.feeSeen)) {
+    // A tip that moved is cut back to what was shown. A base fee that no longer
+    // fits under it means the figure on the screen was wrong: stop.
+    const most = BigInt(tx.feeSeen) / gas;
+    const base = block?.baseFeePerGas ?? null;
+    if (base !== null && most >= (base * 11n) / 10n) {
+      maxFee = most;
+      if (tip > maxFee) tip = maxFee;
+    } else throw new Error('the network fee is now above the maximum you were shown. nothing was signed. look at a fresh preview.');
+  }
 
   return {
     ...tx,

@@ -57,10 +57,10 @@ export async function runSwapSteps(steps: SwapSteps, io: SwapIo): Promise<`0x${s
       checked = await io.preview(tx);
     }
     if (!checked.ok) throw new Error(checked.error ?? 'it would revert.');
-    // the first step is held to the gas the user read, the rest to their own preview
-    const gasSeen = (shown ?? checked).gasLimit;
+    // the first step is held to the gas and fee the user read, the rest to their own preview
+    const { gasLimit: gasSeen, maxFeeWei: feeSeen } = shown ?? checked;
     shown = null;
-    return io.send({ ...tx, from: owner, gasSeen }, what);
+    return io.send({ ...tx, from: owner, gasSeen, feeSeen }, what);
   };
 
   try {

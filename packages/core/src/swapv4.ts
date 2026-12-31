@@ -18,6 +18,7 @@ import { erc20Abi } from 'viem';
 import { client, RAD_TOKEN } from './chain.js';
 import { chainClient, isRpcTransportError, multicallUnderGasCap, type MulticallAnswer } from './tokens.js';
 import { applySlippage } from './swap.js';
+import { mustResetAllowance } from './allowance.js';
 
 // canonical mainnet deployments (docs.uniswap.org/contracts/v4/deployments)
 export const V4_POOL_MANAGER = '0x000000000004444c5dc75cB358380D2e3dE08A90' as const;
@@ -725,7 +726,7 @@ export function buildUnwrapTx(weth: `0x${string}`, amount: bigint) {
 }
 
 export interface V4Approval {
-  kind: 'erc20-to-permit2' | 'permit2-to-router';
+  kind: 'reset' | 'erc20-to-permit2' | 'permit2-to-router';
   to: `0x${string}`;
   data: `0x${string}`;
   /** what the user is being asked to allow, for the preview */
@@ -759,6 +760,15 @@ export async function v4ApprovalsNeeded(
   const erc20Allowance = (await c.readContract({
     address: token, abi: erc20Abi, functionName: 'allowance', args: [owner, PERMIT2],
   }).catch(() => 0n)) as bigint;
+  if (mustResetAllowance(chainId, token, erc20Allowance, amountIn)) {
+    out.push({
+      kind: 'reset',
+      to: token,
+      data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [PERMIT2, 0n] }),
+      spender: PERMIT2,
+      amount: 0n,
+    });
+  }
   if (erc20Allowance < amountIn) {
     out.push({
       kind: 'erc20-to-permit2',

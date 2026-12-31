@@ -23,6 +23,7 @@ import {
   previewDappTx,
   demoPreviewSend,
   resolveEns,
+  NoAgreement,
   chainInfo,
   parseMetaAddress,
   newStealthSendPlan,
@@ -33,7 +34,7 @@ import {
   type TransferAsset,
   type TxPreview,
 } from '@radwallet/core';
-import { ChainIcon, EthIcon, TxLink, useModalDialog } from '../bits.js';
+import { ChainIcon, EthIcon, MaxFee, TxLink, useModalDialog } from '../bits.js';
 import {
   planToWire,
   type StealthSendPlanWire,
@@ -223,14 +224,17 @@ export function SendSheet() {
     setPrepared(null);
     try {
       let dest = to;
+      let ensNodes = 0;
       if (looksEns) {
-        const resolved = DEMO ? null : await resolveEns(endpointForChain(1), to);
+        if (DEMO) { say('ENS lookup is off in demo mode'); return; }
+        const resolved = await resolveEns(endpointsForChain(1), to).catch((e) => {
+          throw e instanceof NoAgreement
+            ? new Error(`could not resolve ${to}: ${e.message}. nothing was sent. try again, or paste the address.`) : e;
+        });
         if (!current()) return;
-        if (!resolved) {
-          say(DEMO ? 'ENS lookup is off in demo mode' : `could not resolve ${to}`);
-          return;
-        }
-        dest = resolved;
+        if (!resolved.address) { say(`no address found for ${to} on Ethereum. a name that keeps its records off chain cannot be looked up here: paste the address.`); return; }
+        dest = resolved.address;
+        ensNodes = resolved.nodes;
       }
       const asset = toTransferAsset(choice, amt);
       const tx = buildTransferTx(activeAccount.address, dest, asset);
@@ -242,7 +246,7 @@ export function SendSheet() {
       if (looksEns) {
         setTo(dest);
         setNamed({ name: to, address: dest });
-        say(`${to} → ${dest.slice(0, 8)}… (ENS, resolved via your own RPC)`);
+        say(`${to} → ${dest.slice(0, 8)}… (ENS, ${ensNodes > 1 ? `${ensNodes} nodes agree` : 'one node only, check the address'})`);
       }
       setPrepared({ key: keyFor(dest), tx, endpoint: ep });
       const label = transferLabel(asset);
@@ -359,7 +363,7 @@ export function SendSheet() {
         return;
       }
       const asset = toTransferAsset(choice, amt);
-      const hash = await session.sendTx(activeAccount.index, prepared.endpoint, currentChain, { ...prepared.tx, from: activeAccount.address, gasSeen: currentPreview.gasLimit });
+      const hash = await session.sendTx(activeAccount.index, prepared.endpoint, currentChain, { ...prepared.tx, from: activeAccount.address, gasSeen: currentPreview.gasLimit, feeSeen: currentPreview.maxFeeWei });
       await recordTx({ hash, chainId: currentChain, kind: 'send', to });
       setSent({ hash, chainId: currentChain });
       say(`${transferLabel(asset).asset} broadcast. check the chain.`);
@@ -500,8 +504,9 @@ export function SendSheet() {
                     {currentPreview.in_.map((x) => (
                       <div class="simrow in" key={`in-${x.asset}`}><span class="dir">+ IN</span><span class="what">{x.asset}</span></div>
                     ))}
-                    <div class="simrow"><span class="dir">{isStealth ? 'MAX GAS' : 'EST. GAS'}</span><span class="what">{currentPreview.gasEth} ETH</span></div>
-                    {!isStealth && <div class="note">Network fees are estimated. The final fee can change before signing.</div>}
+                    <div class="simrow"><span class="dir">{isStealth ? 'MAX GAS' : 'EST. GAS'}</span><span class="what">{currentPreview.gasEth} {chainInfo(currentChain).nativeSymbol}</span></div>
+                    {!isStealth && <MaxFee preview={currentPreview} chainId={currentChain} />}
+                    {!isStealth && <div class="note">The final fee can be different, but the network fee never goes above the maximum shown.</div>}
                   </div>
                 )}
                 {currentPreview && !currentPreview.ok && (

@@ -51,6 +51,7 @@ import {
 import { WETH_FOR } from './price.js';
 // one slippage rule for every pair, shared with the house-pair path
 import { applySlippage } from './swap.js';
+import { mustResetAllowance } from './allowance.js';
 
 /** SwapRouter02 per chain, from the one registry map. Absent = cannot swap. */
 export const ROUTER_FOR: Record<number, `0x${string}`> = Object.fromEntries(
@@ -567,6 +568,8 @@ export interface SwapStep {
   /** what this asks the user to sign, in their words */
   label: string;
   tx: DappTxRequest;
+  /** sets an old limit to 0, because this token refuses to change it directly */
+  reset?: true;
 }
 
 /**
@@ -588,6 +591,10 @@ export interface SwapPlan {
   swap: SwapStep;
   /** WETH turned back into ETH, so you are paid in what you asked for */
   unwrap?: { label: string; weth: `0x${string}`; build: (received: bigint) => DappTxRequest };
+}
+
+export function resetStep(symbol: string, tx: DappTxRequest): SwapStep {
+  return { label: `set your old ${symbol} limit to 0 first`, tx, reset: true };
 }
 
 export async function planSwap(
@@ -619,6 +626,9 @@ export async function planSwap(
       const have = await ponsVenueAllowance(client, spendToken, owner, q.curve).catch(() => 0n);
       if (have < amountIn) {
         allowed = false;
+        if (mustResetAllowance(chainId, spendToken, have, amountIn)) {
+          approvals.push(resetStep(from.symbol, buildPonsVenueApproveTx(spendToken, q.curve, 0n)));
+        }
         approvals.push({
           label: `let the Pons curve move your ${from.symbol}`,
           tx: buildPonsVenueApproveTx(spendToken, q.curve, amountIn),
@@ -646,6 +656,9 @@ export async function planSwap(
     const approvals: SwapStep[] = [];
     if (from.address) {
       const have = await allowanceFor(endpoint, chainId, from.address, owner).catch(() => 0n);
+      if (mustResetAllowance(chainId, from.address, have, amountIn)) {
+        approvals.push(resetStep(from.symbol, buildApproveTx(chainId, from.address, 0n)));
+      }
       if (have < amountIn) {
         approvals.push({
           label: `let the router move your ${from.symbol}`,
@@ -692,7 +705,7 @@ export async function planSwap(
   }
   if (spendToken) {
     const needed = await v4ApprovalsNeeded(endpoint, chainId, owner, spendToken, amountIn, now);
-    plan.approvals = needed.map((a) => ({
+    plan.approvals = needed.map((a) => (a.kind === 'reset' ? resetStep(from.symbol, { to: a.to, data: a.data }) : {
       label: a.kind === 'erc20-to-permit2'
         ? `let Permit2 hold your ${from.symbol} allowance`
         : `let the router spend that ${from.symbol} allowance`,

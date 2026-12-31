@@ -37,12 +37,21 @@
 import { decodeAbiParameters, formatUnits, getAddress } from 'viem';
 import { CANNOT_PAY_TEXT, isChainVerdict, isHttpFailure, simConditions, type DappTxRequest } from './chain.js';
 import { chainClient } from './tokens.js';
+import { PERMIT2 } from './swapv4.js';
 import { CHAINS, COLLECTIONS, TOKENS, normalizeContract, type KnownToken } from './chains.js';
 
 /** keccak256('Transfer(address,address,uint256)') */
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 /** keccak256('Approval(address,address,uint256)') */
 const APPROVAL = '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925';
+/** WETH9: keccak256('Deposit(address,uint256)') and keccak256('Withdrawal(address,uint256)') */
+const WETH_DEPOSIT = '0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c';
+const WETH_WITHDRAWAL = '0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65';
+/** Permit2's Approval(owner, token, spender, uint160, uint48) and Permit(… , uint48 nonce) */
+const PERMIT2_GRANTS = [
+  '0xda9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b',
+  '0xc6a377bfc4eb120024a8ac08eef205be16b817020812c73223e81d1bdb9708ec',
+];
 /** keccak256('ApprovalForAll(address,address,bool)') */
 const APPROVAL_FOR_ALL = '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31';
 /** keccak256('TransferSingle(address,address,address,uint256,uint256)') */
@@ -173,18 +182,57 @@ function readMovement(log: SimLog): { kind: 'erc20' | 'erc721' | 'erc1155'; move
   return null;
 }
 
+/** WETH9's own mint and burn, as a movement from or to nobody */
+function readWrap(log: SimLog): ReturnType<typeof readMovement> {
+  const topic0 = log.topics?.[0]?.toLowerCase();
+  if ((topic0 !== WETH_DEPOSIT && topic0 !== WETH_WITHDRAWAL) || log.topics.length !== 2) return null;
+  try {
+    const who = addrFromTopic(log.topics[1]);
+    const items = [{ id: null, amount: BigInt(log.data) }];
+    return {
+      kind: 'erc20',
+      move: topic0 === WETH_DEPOSIT ? { from: ZERO, to: who, items } : { from: who, to: ZERO, items },
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Net every transfer in `logs` that touches `owner`, per asset contract:
  * ERC-20, ERC-721, and ERC-1155 single and batch. Keyed by contract; a contract
  * that emits a second kind gets a second slot, `address#kind`, because an
  * amount and a count of ids cannot share one total.
  * Canned logs test this pure calculation without a live node.
+ *
+ * `wrapped` is the chain's own wrapped-native contract. WETH9 mints and burns
+ * with Deposit and Withdrawal and no Transfer, so an unwrap showed ETH arriving
+ * and nothing leaving. Only that one contract is believed about those events.
  */
-export function netTransfers(logs: SimLog[], owner: string): Map<string, NetSlot> {
+export function netTransfers(logs: SimLog[], owner: string, wrapped?: string): Map<string, NetSlot> {
   const me = owner.toLowerCase();
+  const weth = wrapped?.toLowerCase();
   const netted = new Map<string, NetSlot>();
+  // some deployments emit the Transfer to or from zero as well: count it once
+  const minted = new Map<string, number>();
+  if (weth) {
+    for (const log of logs) {
+      if (log.address.toLowerCase() !== weth || log.topics?.[0]?.toLowerCase() !== TRANSFER) continue;
+      const m = readMovement(log)?.move;
+      if (!m || (m.from !== ZERO && m.to !== ZERO)) continue;
+      const key = `${m.from}|${m.to}|${m.items[0].amount}`;
+      minted.set(key, (minted.get(key) ?? 0) + 1);
+    }
+  }
   for (const log of logs) {
-    const read = readMovement(log);
+    let read = readMovement(log);
+    if (!read && weth && log.address.toLowerCase() === weth) {
+      read = readWrap(log);
+      const m = read?.move;
+      const key = m ? `${m.from}|${m.to}|${m.items[0].amount}` : '';
+      const twin = minted.get(key) ?? 0;
+      if (twin > 0) { minted.set(key, twin - 1); continue; }
+    }
     if (!read) continue;
     const { from, to, items } = read.move;
     if (from !== me && to !== me) continue;
@@ -229,6 +277,20 @@ export function approvalsFromLogs(logs: SimLog[], owner: string): SimApproval[] 
   const found = new Map<string, SimApproval>();
   for (const log of logs) {
     const topic0 = log.topics?.[0]?.toLowerCase();
+    // Permit2 keeps its own list of who may spend what, and announces it itself
+    if (PERMIT2_GRANTS.includes(topic0) && log.topics.length === 4
+      && log.address.toLowerCase() === PERMIT2.toLowerCase() && addrFromTopic(log.topics[1]) === me) {
+      try {
+        const amount = BigInt(log.data.slice(0, 66));
+        if (amount === 0n) continue;
+        const token = getAddress(addrFromTopic(log.topics[2]));
+        const spender = getAddress(addrFromTopic(log.topics[3]));
+        const key = `permit2:${token}:${spender}`;
+        const seen = found.get(key);
+        if (!seen || seen.amount! < amount) found.set(key, { kind: 'erc20', token, spender, amount });
+      } catch { /* malformed */ }
+      continue;
+    }
     if (topic0 !== APPROVAL && topic0 !== APPROVAL_FOR_ALL) continue;
     if (topic0 === APPROVAL && log.topics.length === 4) {
       if (addrFromTopic(log.topics[1]) !== me || addrFromTopic(log.topics[2]) === ZERO) continue;
@@ -335,7 +397,7 @@ export async function simulateTx(
 
   // ---- net every Transfer for the signer --------------------------------
   const logs = (first.logs ?? []) as SimLog[];
-  const netted = netTransfers(logs, owner);
+  const netted = netTransfers(logs, owner, CHAINS[chainId]?.wrappedNative);
 
   // ---- name what moved --------------------------------------------------
   const known = new Map(

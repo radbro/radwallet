@@ -7,7 +7,7 @@ import { runSwapSteps, SwapStopped, type SwapIo } from '../src/swapflow.js';
 const ME = '0x2Bc7ac8C41F86f4c27F06F090eC2F42e9aA4f29B' as const;
 const WETH = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2' as const;
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const ok = (gasLimit: `0x${string}`): TxPreview => ({ out: [], in_: [], gasEth: '0', gasWei: 0n, gasLimit, ok: true });
+const ok = (gasLimit: `0x${string}`): TxPreview => ({ out: [], in_: [], gasEth: '0', gasWei: 0n, gasLimit, maxFeeWei: `${gasLimit}00`, ok: true });
 const paid = (n: bigint) => ({ logs: [{ address: WETH, topics: [TRANSFER, pad(WETH), pad(ME)], data: `0x${n.toString(16)}` }] });
 
 function rig(over: Partial<SwapIo> = {}) {
@@ -40,6 +40,7 @@ test('swap steps: every step is simulated, and waits for the one before it', asy
     `preview ${amount}`, 'send unwrap',
   ]);
   assert.deepEqual(sent.map((t) => t.gasSeen), ['0x10', '0x20', '0x20'], 'the first is held to what the user read');
+  assert.deepEqual(sent.map((t) => t.feeSeen), ['0x1000', '0x2000', '0x2000'], 'and to the largest fee');
   assert.ok(sent.every((t) => t.from === ME));
 });
 

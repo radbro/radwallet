@@ -1,6 +1,6 @@
 # RADWALLET privacy policy
 
-Last updated: 2026-12-23.
+Last updated: 2026-12-28.
 
 RADWALLET is a self-custody wallet for EVM blockchains. 10xdegen, an individual
 developer, develops it. The source is public under GPL-3.0 at
@@ -32,7 +32,7 @@ extension deletes it. Save your seed phrases and imported keys first.
 | Address book | The names and addresses you save. |
 | Connected sites | Each site you connected and the wallet addresses it can see. |
 | Selected wallet | The address of the wallet you last selected. |
-| Activity | Transactions you sent, recent balances, and transactions that wait for confirmation. The wallet also keeps the exact contents of transactions it signed, so that you can speed them up or cancel them. |
+| Activity | Transactions you sent, recent balances, and transactions that wait for confirmation. The record of a transaction that a site asked for includes the address of that site. The wallet also keeps the exact contents of transactions it signed, so that you can speed them up or cancel them. |
 | Stealth payments | Unfinished stealth sends, the block ranges you scanned, and the stealth payments the scan found. This data links those stealth addresses to your wallet for anyone who can read your browser profile. |
 
 The wallet keeps the previous version of the encrypted vault as a backup. It
@@ -70,13 +70,30 @@ You can change the node list for each network in SETTINGS → NETWORKS. You can
 use a node on your own computer. The wallet assigns each address to one node for
 its own balance checks, and tries the others if that node fails. Other requests
 can reach more than one node. These include requests from a connected site,
-simulations, and stealth payments. The wallet confirms a stealth send with two
-nodes. This does not make requests anonymous.
+simulations, and stealth payments. This does not make requests anonymous.
+
+The wallet does not trust one node for some answers. It asks nodes of different
+hosts and needs two equal answers. It does this for an ENS name, for the decimals
+of a token that is not on its list, for a stealth send, and for the balance of a
+stealth payment that you move. Each of those nodes sees the question. If only one
+host can answer, as on Robinhood, the wallet uses that one answer.
+
+One node can learn that several addresses are yours. Two of your addresses can
+have the same node. A refresh of all wallets asks about each of them in a short
+time, from one IP address.
+
+After you send a transaction, the extension asks the nodes of that network for
+its result until it has one, for up to 30 days. It does this in the background
+while your browser is open, also while the wallet is locked. Those nodes see your
+IP address each time.
 
 A stealth scan reads the public announcements and matches them on your device.
 It can ask every node of that network. For each match, the wallet asks a node
 for the balance of that stealth address. That node can link those addresses to
 each other.
+
+Each seed phrase has one stealth address to give out. All wallets of that seed
+phrase share it, so two people who have it can see that they pay the same person.
 
 ## Optional services
 
@@ -86,7 +103,7 @@ before you turn it on. Each service also sees your IP address.
 | Service | What it receives | Hosts |
 |---|---|---|
 | Asset indexer | Your wallet addresses, and your own API key for Alchemy or Moralis | Blockscout: `eth`, `base`, `arbitrum`, `eth-sepolia`, `base-sepolia`, and `robinhoodchain` at `blockscout.com`, `explorer.testnet.chain.robinhood.com`, `explorer.inkonchain.com`, and `explorer-sepolia.inkonchain.com`. Alchemy: `g.alchemy.com`. Moralis: `deep-index.moralis.io`. |
-| NFT artwork | The token whose artwork the wallet loads. The request carries no cookies and no referrer. The host can redirect it. The wallet refuses private addresses, but it cannot check where a public name or a redirect leads. | `ipfs.io`, and any public `https` host that the token or its metadata names |
+| NFT artwork | The token whose artwork the wallet loads. The wallet asks for the token's data and its picture without cookies and without a referrer. It shows no picture if the host refuses that. The host can redirect the request. The wallet refuses private addresses, but it cannot check where a public name or a redirect leads. | `ipfs.io`, and any public `https` host that the token or its metadata names |
 | Price history | The token contract, network, and time range | `api.coingecko.com` |
 | Embedded chart | The token contract and network. The host runs its own code in a sandboxed frame and can set its own cookies. | `www.geckoterminal.com` |
 | KyberSwap quotes | The token pair, amount, wallet address, slippage limit, and the route you chose. Every request also carries the same fixed label, `RADWALLET`. | `aggregator-api.kyberswap.com` |
@@ -103,6 +120,10 @@ Tor routing is optional and off by default. It needs Tor on your computer at
 rule sends requests to your RPC nodes and to the optional services above through
 Tor. The wallet updates the rule before it asks a node that you add. The rule
 applies to the host, so a site that contacts the same host also uses Tor.
+
+The wallet checks the rule each time it opens, before its first request. If the
+browser does not answer in 5 seconds, the wallet shows an error and continues.
+Requests can then go direct if the rule is missing or old.
 
 The rule replaces any other proxy setting in the browser until you turn it off.
 All other requests then go direct. The embedded chart does not load while the
@@ -124,7 +145,9 @@ for the change.
 ## Clipboard and notifications
 
 The wallet writes to the clipboard when you press a copy button. It tries to
-clear a copied secret after a short time. Closing the wallet can prevent this.
+clear a copied secret after a short time. To do that, it first reads the
+clipboard, and clears it only if it still holds that secret. The wallet does not
+keep or send what it reads. Closing the wallet can prevent this.
 Other programs on your device can read the clipboard.
 
 The wallet shows a system notification when a transaction confirms or fails.

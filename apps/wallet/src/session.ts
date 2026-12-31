@@ -49,6 +49,7 @@ import {
   sendDappTxDetailed,
   deriveStealthKeys,
   sweepStealth,
+  type StealthSweepPlan,
   scanStealthRange,
   findStealthPayments,
   chainClient,
@@ -126,6 +127,7 @@ interface DappTxWire {
   maxFeePerGas?: `0x${string}`;
   maxPriorityFeePerGas?: `0x${string}`;
   gasSeen?: `0x${string}`;
+  feeSeen?: `0x${string}`;
 }
 
 export interface StealthSendPlanWire {
@@ -205,7 +207,8 @@ export interface WalletSession {
   scanStealth(index: number, endpoints: string[], from: string, to: string): Promise<StealthScanWire>;
   /** the payments announced in one transaction */
   findStealth(index: number, endpoints: string[], hash: `0x${string}`): Promise<StealthPaymentWire[]>;
-  sweepStealth(index: number, endpoint: string, payment: StealthPaymentWire, to: `0x${string}`):
+  /** signs exactly the plan that was shown (planStealthSweep) */
+  sweepStealth(index: number, endpoint: string, plan: StealthSweepPlan):
     Promise<`0x${string}`>;
   announceStealthPlan(index: number, endpoint: string, plan: StealthSendPlanWire): Promise<`0x${string}`>;
   confirmStealthAnnouncement(
@@ -267,6 +270,8 @@ export class LocalSession implements WalletSession {
   private expiresAt = 0;
   /** moves on every lock and unlock, so a slow write cannot revive a session */
   private generation = 0;
+  /** moves on every lock, even one that finds nothing open (see LOCKED_WHILE_OPENING) */
+  private locks = 0;
   private readonly tabs: BroadcastChannel | null;
   onAutoLock?: () => void;
   onChanged?: (status: SessionStatus) => void;
@@ -287,7 +292,11 @@ export class LocalSession implements WalletSession {
 
   /** another tab locked the wallet, or changed the vault under this one */
   private async hear(news: TabNews | undefined): Promise<void> {
-    if (!this.secret) return;
+    if (!this.secret) {
+      // this tab may be deriving its key right now
+      if (news?.type === 'locked') this.locks += 1;
+      return;
+    }
     if (news?.type === 'locked') {
       this.drop();
       this.onLockedElsewhere?.();
@@ -304,6 +313,7 @@ export class LocalSession implements WalletSession {
 
   private drop(): void {
     this.generation += 1;
+    this.locks += 1;
     this.secret = null;
     this.vaultKey = null;
     this.expiresAt = 0;
@@ -340,8 +350,10 @@ export class LocalSession implements WalletSession {
     const minutes = checkedAutoLockMinutes(autoLockMin);
     // the vault on disk, not the page's copy (see sealedVaultOnDisk), and with
     // no edit from another tab landing between the read and the session
+    const { locks } = this;
     return withVaultLock(async () => {
       const opened = await openStoredVault(password);
+      if (locks !== this.locks) throw new Error(LOCKED_WHILE_OPENING);
       this.generation += 1;
       this.secret = opened.secret;
       this.vaultKey = opened.vaultKey;
@@ -352,17 +364,22 @@ export class LocalSession implements WalletSession {
 
   create(init: VaultInit, password: string, autoLockMin: number): Promise<SessionWrite> {
     const minutes = checkedAutoLockMinutes(autoLockMin);
+    const { locks } = this;
     return withVaultLock(async () => {
       // a second tab left on the welcome screen must not replace a vault made since
       if ((await readVault()).blob) throw new Error(VAULT_EXISTS);
       const secret = secretFrom(init);
       const vaultKey = await newVaultKey(password);
       const vault = await resealVault(secret, vaultKey);
-      await writeVault(vault);
+      // nothing is on disk yet, so a lock that arrived meanwhile costs nothing
+      if (locks !== this.locks) throw new Error(LOCKED_WHILE_OPENING);
+      // open BEFORE the write: a lock during it then closes the session as usual
       this.generation += 1;
       this.secret = secret;
       this.vaultKey = vaultKey;
       this.arm(minutes);
+      try { await writeVault(vault); } catch (e) { this.drop(); throw e; }
+      if (locks !== this.locks) throw new Error(LOCKED_WHILE_OPENING);
       return { status: statusOf(secret), vault };
     });
   }
@@ -491,10 +508,8 @@ export class LocalSession implements WalletSession {
     return findStealthWire(this.stealthKeys(index), endpoints, hash);
   }
 
-  async sweepStealth(
-    index: number, endpoint: string, payment: StealthPaymentWire, to: `0x${string}`,
-  ): Promise<`0x${string}`> {
-    return sweepStealth(endpoint, this.stealthKeys(index), payment, to);
+  async sweepStealth(index: number, endpoint: string, plan: StealthSweepPlan): Promise<`0x${string}`> {
+    return sweepStealth(endpoint, this.stealthKeys(index), plan);
   }
 
   async announceStealthPlan(index: number, endpoint: string, plan: StealthSendPlanWire): Promise<`0x${string}`> {
@@ -639,6 +654,9 @@ export async function removePendingStealthSend(id: string): Promise<void> {
  * still look open. Treat that answer as the lock event it is.
  */
 const LOCKED = 'locked';
+
+/** a lock that lands while a vault is being opened wins, and the screen says so */
+export const LOCKED_WHILE_OPENING = 'the wallet was locked while it was opening. try again.';
 let lockedListener: (() => void) | undefined;
 
 /** register the one handler that drops the UI back to the unlock screen */
@@ -746,10 +764,8 @@ class RemoteSession implements WalletSession {
     return sessionCall<{ payments: StealthPaymentWire[] }>({ t: 'sess.findStealth', index, endpoints, hash })
       .then((r) => r.payments);
   }
-  sweepStealth(
-    index: number, endpoint: string, payment: StealthPaymentWire, to: `0x${string}`,
-  ): Promise<`0x${string}`> {
-    return sessionCall<{ hash: `0x${string}` }>({ t: 'sess.sweepStealth', index, endpoint, payment, to })
+  sweepStealth(index: number, endpoint: string, plan: StealthSweepPlan): Promise<`0x${string}`> {
+    return sessionCall<{ hash: `0x${string}` }>({ t: 'sess.sweepStealth', index, endpoint, plan })
       .then((r) => r.hash);
   }
   private async accountAddress(index: number): Promise<`0x${string}`> {

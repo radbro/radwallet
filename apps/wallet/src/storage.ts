@@ -231,7 +231,9 @@ export const kv = {
 export async function writeVault(blob: VaultBlob): Promise<void> {
   const next = JSON.stringify(blob);
   const current = await kv.get('vault');
-  if (current && current !== next) await kv.set('vaultPrev', current);
+  // Never rotate junk: when `vault` is damaged, `vaultPrev` is the only good
+  // copy, and one edit used to put the damaged one over it.
+  if (current !== next && parse(current)) await kv.set('vaultPrev', current!);
   await kv.set('vault', next);
 }
 

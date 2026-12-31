@@ -90,7 +90,8 @@ test('transaction preview: one wei of value or gas never displays as zero', asyn
     const preview = await previewDappTx(`http://127.0.0.1:${address.port}`, owner, { to: recipient, value: '0x1' });
     assert.equal(preview.ok, true);
     assert.equal(preview.out[0].amount, '0.000000000000000001');
-    assert.equal(preview.gasEth, '0.000000000000000001');
+    // one gas at a base fee of 1 wei plus a tip of 1 wei
+    assert.equal(preview.gasEth, '0.000000000000000002');
   } finally {
     rpc.closeAllConnections();
     await new Promise<void>((resolve) => rpc.close(() => resolve()));

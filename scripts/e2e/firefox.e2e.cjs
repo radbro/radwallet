@@ -18,6 +18,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const { keccak256, toHex } = require('viem');
 const EXT_DIR = path.resolve(__dirname, '../../apps/extension/dist-firefox');
 const EXT_UUID = '3f5b1a2c-9d47-4e18-b6a1-9c4d7e18b6a1';
 const ADDON_ID = 'radwallet@radbro.xyz';
@@ -376,6 +377,104 @@ async function gotoExtensionPage(url) {
   }), 'the new extension document to finish loading');
 }
 
+// Run with RADWALLET_SIGNING_ONLY=1. The node computes the hash from the
+// received bytes. It never forwards them. Block external HTTP(S) in this
+// temporary profile, including any accidental use of a default endpoint.
+const signingOnly = process.env.RADWALLET_SIGNING_ONLY === '1';
+const broadcasts = [];
+function signingRpc({ id, method, params }) {
+  const results = {
+    eth_chainId: toHex(763373), eth_call: '0x', eth_getCode: '0x',
+    eth_blockNumber: '0x1', eth_estimateGas: '0x9999', eth_getBalance: '0x12345678912345678',
+    eth_getTransactionCount: '0x0', eth_gasPrice: '0x10000', eth_maxPriorityFeePerGas: '0x10',
+    eth_getBlockByNumber: { number: '0x1', baseFeePerGas: '0x1000' },
+    eth_simulateV1: [{ calls: [{ status: '0x1', logs: [], gasUsed: '0x9999' }] }],
+  };
+  if (method === 'eth_sendRawTransaction') {
+    const hash = keccak256(params[0]);
+    broadcasts.push(hash);
+    // Exercise the bad-reply path on the second explicit approval.
+    results[method] = broadcasts.length === 1 ? hash : null;
+  }
+  return { jsonrpc: '2.0', id, result: results[method] ?? null };
+}
+
+async function checkSigning(popup, check) {
+  const origin = `http://127.0.0.1:${DAPP_PORT}`;
+  const endpoint = `http://127.0.0.1:${NODE_PORT}`;
+  const from = await wd('POST', `${S()}/execute/async`, {
+    script: `const [origin, endpoint, done] = arguments;
+      chrome.runtime.sendMessage({ t: 'sess.status' }, ({ accounts }) => {
+        const addresses = [accounts[0].address];
+        chrome.runtime.sendMessage({ t: 'sess.setConnection', origin, addresses }, () => {
+          chrome.storage.local.set({
+            chainId: '763373', pools: JSON.stringify({763373: {endpoints: [endpoint], epoch: 0}})
+          }, () => chrome.runtime.sendMessage({t: 'sess.lock'}, () => done(addresses[0])));
+        });
+      });`,
+    args: [origin, endpoint],
+  });
+  await wd('POST', `${S()}/url`, { url: origin });
+  const site = await wd('GET', `${S()}/window`);
+  await waitFor(() => wd('POST', `${S()}/execute/sync`, {
+    script: `window.addEventListener('eip6963:announceProvider', ({detail}) => {
+        if (detail.info.rdns === 'xyz.radbro.radwallet') window.__provider = detail.provider;
+      }, {once: true});
+      window.dispatchEvent(new Event('eip6963:requestProvider'));
+      return !!window.__provider;`, args: [],
+  }), 'RADWALLET discovery');
+
+  for (const attempt of [0, 1]) {
+    await wd('POST', `${S()}/execute/sync`, {
+      script: `window.__tx = window.__provider.request({
+        method: 'eth_sendTransaction',
+        params: [{ from: arguments[0], to: '0x00005ea00ac477b1030ce78506496e8c2de24bf5',
+          value: '0x9184e72a000', data: '0x12345678' }]
+      }).then(hash => ({hash}), e => ({code: e.code, error: e.message}));`, args: [from],
+    });
+    const handle = await waitFor(async () =>
+      (await wd('GET', `${S()}/window/handles`)).find(h => h !== site), 'transaction prompt');
+    await wd('POST', `${S()}/window`, { handle });
+    if (!attempt) {
+      await waitFor(() => $('.pwform'), 'locked approval');
+      await sleep(35000);
+      await type('.pwform input', 'hunter2hunter2rad');
+      await click('.pwform button');
+    }
+    await waitFor(() => wd('POST', `${S()}/execute/sync`, {
+      script: `return [...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'SIGN IT' && !b.disabled);`,
+      args: [],
+    }), 'successful preview');
+    if (!attempt) await sleep(65000);
+    const pinned = await wd('POST', `${S()}/execute/async`, {
+      script: `const done = arguments[0];
+        chrome.runtime.sendMessage({type: 'get-approval', id: new URLSearchParams(location.search).get('approve')},
+          r => done(r?.endpoint));`, args: [],
+    });
+    if (pinned !== endpoint) throw new Error('missing approval or non-local endpoint');
+    check('no broadcast before explicit consent', broadcasts.length === attempt);
+    await clickText('SIGN IT', 'button');
+    if (attempt) {
+      await waitFor(async () => (await text()).includes('no valid transaction hash'), 'visible signing failure');
+      await clickText('CLOSE', 'button');
+    }
+    await waitFor(async () => !(await wd('GET', `${S()}/window/handles`)).includes(handle), 'approval close');
+    await wd('POST', `${S()}/window`, { handle: site });
+    const result = await wd('POST', `${S()}/execute/async`, {
+      script: 'window.__tx.then(arguments[0]);', args: [],
+    });
+    check('exactly one local broadcast per decision', broadcasts.length === attempt + 1);
+    if (!attempt) check('delayed unlock and SIGN IT deliver the exact hash', !!result.hash && result.hash === broadcasts[0]);
+    else check('invalid RPC hash rejects explicitly', result.code === -32603 && !!result.error);
+  }
+  await gotoExtensionPage(popup);
+  const history = await wd('POST', `${S()}/execute/async`, {
+    script: `const done = arguments[0]; chrome.storage.local.get('history', r => done(JSON.parse(r.history || '[]')));`,
+    args: [],
+  });
+  check('only the valid hash appears in Activity', history.length === 1 && history[0].hash === broadcasts[0]);
+}
+
 // --------------------------------------------------------------------- run --
 (async () => {
   if (!fs.existsSync(EXT_DIR)) {
@@ -407,7 +506,7 @@ async function gotoExtensionPage(url) {
       let id = 1;
       try { id = JSON.parse(body).id ?? 1; } catch { /* keep 1 */ }
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ jsonrpc: '2.0', id, result: '0x1' }));
+      res.end(JSON.stringify(signingOnly ? signingRpc(JSON.parse(body)) : { jsonrpc: '2.0', id, result: '0x1' }));
     });
   });
   await new Promise((r) => node.listen(NODE_PORT, '127.0.0.1', r));
@@ -447,6 +546,11 @@ async function gotoExtensionPage(url) {
             args: ['-headless'],
             // pin the extension origin so we can navigate straight to the popup
             prefs: {
+              ...(signingOnly ? {
+                'network.proxy.type': 1,
+                'network.proxy.http': '127.0.0.1', 'network.proxy.http_port': 1,
+                'network.proxy.ssl': '127.0.0.1', 'network.proxy.ssl_port': 1,
+              } : {}),
               'extensions.webextensions.uuids': JSON.stringify({ [ADDON_ID]: EXT_UUID }),
             },
           },
@@ -517,6 +621,11 @@ async function gotoExtensionPage(url) {
       return /0x[0-9a-fA-F]{4}/.test(t) ? t : false;
     }, 'home screen with an address', 40000);
     check('keyring derived an account (home screen)', /0x[0-9a-fA-F]{4}/.test(acct));
+    if (signingOnly) {
+      await checkSigning(popup, check);
+      process.exitCode = failures ? 1 : 0;
+      return;
+    }
     // ---- address book: callback storage, saved-contact label, send surface --
     await clickText('SETTINGS', '.tabbar .tab');
     await waitFor(async () => (await text()).includes('ADDRESS BOOK'), 'the settings index with address book');

@@ -38,7 +38,7 @@ interface MockOpts {
   estimate?: bigint;
   nonce?: number;
   /** what eth_sendRawTransaction answers; default is the true hash of the bytes */
-  sendAnswer?: `0x${string}`;
+  sendAnswer?: string | null;
   /** a payload the node would claim for ANY hash asked of eth_getTransactionByHash */
   byHash?: Record<string, unknown>;
 }
@@ -99,7 +99,7 @@ async function withRpc(
       case 'eth_sendRawTransaction': {
         const raw = call.params?.[0] as `0x${string}`;
         mock.raw.push(raw);
-        return ok(sendAnswer ?? keccak256(raw));
+        return ok(sendAnswer === undefined ? keccak256(raw) : sendAnswer);
       }
       default:
         return { jsonrpc: '2.0', id: call.id, error: { code: -32601, message: `unexpected ${call.method}` } };
@@ -153,6 +153,16 @@ function record(over: Partial<SentTx> = {}): SentTx {
 }
 
 // ------------------------------------------------------------------ A1 ------
+
+test('sent: an invalid broadcast reply fails without sending the transaction again', async () => {
+  for (const sendAnswer of [null, '0x1234', '0x' + 'z'.repeat(64)] as const) {
+    await withRpc({ sendAnswer }, async (endpoint, mock) => {
+      await assert.rejects(sendDappTxDetailed(endpoint, account, { to: DEAD, value: '0x2a' }, 1),
+        { code: -32603, message: /no valid transaction hash/ });
+      assert.equal(mock.raw.length, 1);
+    });
+  }
+});
 
 test('sent: the hash is the one the wallet computed from the signed bytes, not the node answer', async () => {
   await withRpc({ sendAnswer: LIE }, async (endpoint, mock) => {

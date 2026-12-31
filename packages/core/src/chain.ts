@@ -414,7 +414,12 @@ async function broadcastRawDappTx(
       // names a transaction too, and a lying node can name any one it likes;
       // history and speed-up are keyed by this hash, so it is never taken
       // from the node. (Success still means the node accepted these bytes.)
-      await wc.sendRawTransaction({ serializedTransaction: raw });
+      const reply = await wc.sendRawTransaction({ serializedTransaction: raw });
+      if (typeof reply !== 'string' || !/^0x[0-9a-f]{64}$/i.test(reply)) {
+        throw Object.assign(new Error('RPC returned no valid transaction hash. Check the chain before retrying.'), {
+          code: -32603,
+        });
+      }
       return hash;
     } catch (e) {
       lastErr = e;

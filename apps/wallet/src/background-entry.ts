@@ -896,10 +896,13 @@ function openApproval(id: string): void {
   ext.windows.create(
     { url: ext.runtime.getURL(`index.html?approve=${id}`), type: 'popup', width: 390, height: 680 },
     (win?: { id: number }) => {
-      void ext.runtime.lastError;
+      const error = ext.runtime.lastError;
       const entry = pending.get(id);
-      if (!entry) return;
-      if (win) { entry.windowId = win.id; return; }
+      if (!entry) {
+        if (win) ext.windows.remove(win.id, () => void ext.runtime.lastError);
+        return;
+      }
+      if (win && !error) { entry.windowId = win.id; return; }
       // no window means nobody can answer, and a request left here counts
       // against the site's limit for as long as this worker lives
       pending.delete(id);
@@ -1079,7 +1082,7 @@ async function performApproved(
       request.origin,
       endpoint,
       normalizeSwapTrackTokens(autoTrack, account.address, 'bind'),
-    );
+    ).catch(() => {}); // A local history error must not hide an accepted hash.
     return hash;
   }
   throw new Error(`cannot perform ${method}`);
@@ -1328,12 +1331,11 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
     }
     const entry = pending.get(msg.id);
     if (!entry) {
-      sendResponse({ error: 'unknown approval' });
+      sendResponse({ ok: false, code: 4900, error: 'This approval has expired. Check activity before retrying.' });
       return false;
     }
     pending.delete(msg.id);
     (async () => {
-      // the approval window learns how the ORIGINAL transaction went: with
       let outcome: {
         ok: boolean;
         result?: unknown;
@@ -1345,8 +1347,10 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
           // 4001 is EIP-1193 for "the user said no". Dapps use it to stop
           // retrying and put their connect button back, instead of showing a
           // spinner over an error they can't classify.
-          entry.sendResponse({ code: 4001, error: msg.reason ?? 'user refused. rad.' });
+          outcome = { ok: false, code: 4001, error: msg.reason ?? 'user refused. rad.' };
+          entry.sendResponse(outcome);
         } else {
+          await ready;
           const result = await performApproved(entry.request, msg.override, msg.autoTrack, msg.gasSeen, msg.feeSeen);
           entry.sendResponse({ result });
           outcome = { ok: true, result };
@@ -1357,18 +1361,47 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
         entry.sendResponse({ code, error });
         outcome = { ok: false, code, error };
       }
-      if (entry.windowId) {
-        // callback form: Firefox's `chrome` alias returns undefined, not a promise
-        await call<void>((cb) => ext.windows.remove(entry.windowId, cb)).catch(() => {});
-      }
       sendResponse(outcome);
     })();
     return true;
   }
 
-  // ---- dapp requests (from content scripts) ----
-  if (msg?.type === 'rpc-request') {
+  return false;
+});
+
+// A one-shot response callback can disappear while the user is reading the
+// prompt. A port ties the pending request to its document. Heartbeats have no
+// authority to create a new request, extend auto-lock, or repeat an action.
+ext.runtime.onConnect.addListener((port: any) => {
+  if (port.name !== 'radwallet-rpc') return;
+  let started = false;
+  let finished = false;
+  let approvalId: string | undefined;
+  port.onDisconnect.addListener(() => {
+    finished = true;
+    if (!approvalId) return;
+    const entry = pending.get(approvalId);
+    pending.delete(approvalId);
+    if (entry?.windowId != null) ext.windows.remove(entry.windowId, () => void ext.runtime.lastError);
+  });
+  function sendResponse(reply: unknown) {
+    if (finished) return;
+    finished = true;
+    try { port.postMessage(reply); } catch { /* the document left */ }
+  }
+  port.onMessage.addListener((msg: any) => {
+    if (started || finished || msg?.type !== 'rpc-request') return;
+    started = true;
+    const sender = port.sender;
     const { method, params } = msg;
+    function prompt(origin: string, params: unknown[], chainId: number, endpoint: string) {
+      if (finished) return;
+      const id = approvalId = crypto.randomUUID();
+      pending.set(id, {
+        request: { id, origin, method, params, chainId, endpoint }, sendResponse, windowId: null,
+      });
+      openApproval(id);
+    }
     (async () => {
       try {
         const origin = originFromSender(sender);
@@ -1423,13 +1456,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
           if (pending.size > 0) {
             throw new RpcError(4001, 'finish or refuse the open wallet request before switching chains');
           }
-          const id = crypto.randomUUID();
-          pending.set(id, {
-            request: { id, origin, method, params, chainId: current, endpoint },
-            sendResponse,
-            windowId: null,
-          });
-          openApproval(id);
+          prompt(origin, params, current, endpoint);
           return;
         }
         if (APPROVAL_METHODS.has(method)) {
@@ -1451,13 +1478,7 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
           const endpoint = await poolEndpoint(chainId);
           // after the last await, so a burst cannot all pass at once
           assertRoomForApproval(origin);
-          const id = crypto.randomUUID();
-          pending.set(id, {
-            request: { id, origin, method, params: canonicalParams, chainId, endpoint },
-            sendResponse,
-            windowId: null,
-          });
-          openApproval(id);
+          prompt(origin, canonicalParams, chainId, endpoint);
           return;
         }
         // 4200: EIP-1193's "the wallet does not do this method"
@@ -1466,7 +1487,5 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
         sendResponse({ code: (e as any)?.code, error: e instanceof Error ? e.message : String(e) });
       }
     })();
-    return true;
-  }
-  return false;
+  });
 });

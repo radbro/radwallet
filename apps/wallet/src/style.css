@@ -492,6 +492,12 @@ label.row input:disabled + span{color:#9c9c9c}
   color:#b8b8b8; padding:6px 2px; text-align:left;
   font-family:'Courier New',monospace; font-size:13px; letter-spacing:1px; min-height:44px}
 .sectback:hover{color:var(--yl)}
+.txdetails{overflow-wrap:anywhere}
+.txdetails summary{cursor:pointer; font-weight:bold}
+.txdetails div{margin-top:6px}
+.txdetails bdi{white-space:pre-wrap}
+.txdetails pre{font:inherit; white-space:pre-wrap; max-height:12em; overflow:auto;
+  margin:6px 0; padding:6px; border:1px solid #555; user-select:all}
 .panel.guarantees{border-color:#2a2a2a}
 .panel.guarantees .hd{background:#2a2a2a; color:#dcdcdc}
 

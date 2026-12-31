@@ -120,6 +120,21 @@ checks each icon's real size and the 132-character description limit.
 
 ## What the approval window can trust
 
+Firefox can drop a one-time response while the user unlocks the wallet or
+reads a prompt. Give each request its own port. Send a waiting message every
+10 seconds until the request ends. A waiting message cannot create another
+request or reset the wallet lock timer. Close an unanswered prompt when its
+page disconnects. Never replay the request on another port.
+
+Check that the node returns a 32-byte hash after a broadcast. Use the hash
+computed from the signed bytes for the site and for Activity. A missing reply
+leaves the outcome uncertain. Check the chain before you retry.
+
+Transaction Details reads the same transaction as the simulation. Editing an
+allowance changes the displayed bytes. Identify the Ink clone factory by chain,
+destination and selector. Re-encode the arguments to verify the prefix. Show
+any remaining bytes separately. Keep the full calldata available for copying.
+
 Read typed data only after `canonicalizeTypedData`. It rebuilds the message
 from the declared types. viem ignores an undeclared field when it signs, so a
 site could use one to change a warning. Dropping it keeps the digest.

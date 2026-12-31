@@ -3,6 +3,9 @@ import test from 'node:test';
 
 type Handler = (message: unknown, sender: unknown, reply: (value: any) => void) => boolean;
 let handler!: Handler;
+let connect!: (port: unknown) => void;
+let created: ((win: { id: number }) => void) | undefined;
+const removed: number[] = [];
 let approvalWindows = 0;
 const extensionId = 'wallet-fixture';
 const extensionUrl = `chrome-extension://${extensionId}/`;
@@ -12,18 +15,32 @@ const extensionUrl = `chrome-extension://${extensionId}/`;
   runtime: {
     id: extensionId,
     getURL: (path: string) => extensionUrl + path,
+    onConnect: { addListener: (listener: typeof connect) => { connect = listener; } },
     onMessage: { addListener: (listener: Handler) => { handler = listener; } },
   },
   storage: { local: { get: (_key: unknown, reply: (value: object) => void) => reply({}) } },
   alarms: { onAlarm: { addListener: () => {} } },
   windows: {
     onRemoved: { addListener: () => {} },
-    create: () => { approvalWindows++; },
+    create: (_opts: unknown, callback: typeof created) => { approvalWindows++; created = callback; },
+    remove: (id: number, done: () => void) => { removed.push(id); done(); },
   },
 };
 await import('../src/background-entry.js');
 
-function request(message: unknown, sender: unknown): Promise<any> {
+function openPort(sender: unknown, postMessage: (reply: unknown) => void) {
+  let send!: (message: unknown) => void;
+  let disconnect!: () => void;
+  connect({
+    name: 'radwallet-rpc', sender, postMessage,
+    onMessage: { addListener: (listener: typeof send) => { send = listener; } },
+    onDisconnect: { addListener: (listener: typeof disconnect) => { disconnect = listener; } },
+  });
+  return { send, disconnect };
+}
+
+function request(message: { type?: string; t?: string; method?: string; params?: unknown[] }, sender: unknown): Promise<any> {
+  if (message.type === 'rpc-request') return new Promise((resolve) => openPort(sender, resolve).send(message));
   return new Promise((resolve) => handler(message, sender, resolve));
 }
 const site = { origin: 'https://dapp.example', url: 'https://dapp.example/' };
@@ -84,4 +101,23 @@ test('a well-formed request from a site that is not connected is still refused a
   }, site);
   assert.equal(response.code, 4100);
   assert.equal(approvalWindows, before);
+});
+
+test('a port owns at most one prompt and leaving the page removes it even during creation', async () => {
+  const request = { type: 'rpc-request', method: 'eth_requestAccounts', params: [] };
+  const replies: unknown[] = [];
+  for (const [id, leaveEarly] of [[11, true], [12, false]] as const) {
+    const before = approvalWindows;
+    const port = openPort(site, reply => replies.push(reply));
+    port.send(request);
+    port.send({ type: 'waiting' });
+    port.send(request);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(approvalWindows, before + 1);
+    if (leaveEarly) port.disconnect();
+    created!({ id });
+    if (!leaveEarly) port.disconnect();
+  }
+  assert.deepEqual(removed, [11, 12]);
+  assert.deepEqual(replies, []);
 });

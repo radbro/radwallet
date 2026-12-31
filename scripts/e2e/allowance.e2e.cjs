@@ -6,15 +6,17 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = (() => { try { return require('playwright'); } catch { return require('playwright-core'); } })();
+const { chromium, firefox } = (() => { try { return require('playwright'); } catch { return require('playwright-core'); } })();
 const {
   decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, erc20Abi, maxUint160, maxUint256,
   multicall3Abi, pad, parseAbi, parseUnits, toEventSelector, toHex,
 } = require('viem');
 
+// Exercise the packaged Firefox UI without installing an add-on.
+const FIREFOX = process.env.E2E_BROWSER === 'firefox';
 const dist = process.env.ALLOWANCE_DIST_DIR
   ? path.resolve(process.env.ALLOWANCE_DIST_DIR)
-  : path.resolve(__dirname, '../../apps/wallet/dist');
+  : path.resolve(__dirname, FIREFOX ? '../../apps/extension/dist-firefox' : '../../apps/wallet/dist');
 const origin = 'http://127.0.0.1:18931';
 const owner = '0x1111111111111111111111111111111111111111';
 const token = '0x2222222222222222222222222222222222222222';
@@ -40,15 +42,15 @@ async function openApproval(browser, decimals, options = {}) {
     method: options.typed ? 'eth_signTypedData_v4' : 'eth_sendTransaction',
     params: options.typed ? [owner, options.typed] : [options.transaction ?? { from: owner, to: token, data: approve(options.requestedAmount ?? maxUint256) }],
     // The selected wallet remains on Ethereum; token units must come from
-    // the approval's Base endpoint, never the selected network's endpoint.
-    chainId: 8453, endpoint: `${origin}/request-rpc`,
+    // the approval's endpoint, never the selected network's endpoint.
+    chainId: options.chainId ?? 8453, endpoint: `${origin}/request-rpc`,
   };
-  await context.addInitScript(({ request, owner, origin, secondNode }) => {
+  await context.addInitScript(({ request, owner, origin, secondNode, gecko }) => {
     const storage = {
       chainId: '1',
       pools: JSON.stringify({
         1: { endpoints: [`${origin}/selected-rpc`], epoch: 0 },
-        8453: { endpoints: [`${origin}/approval-pool-rpc`, ...(secondNode ? [`${origin}/second-pool-rpc`] : [])], epoch: 0 },
+        [request.chainId]: { endpoints: [`${origin}/approval-pool-rpc`, ...(secondNode ? [`${origin}/second-pool-rpc`] : [])], epoch: 0 },
       }),
     };
     const status = { locked: false, accounts: [{
@@ -78,7 +80,11 @@ async function openApproval(browser, decimals, options = {}) {
       set(items, callback) { Object.assign(storage, items); callback?.(); },
     } };
     window.chrome = chrome;
-  }, { request, owner, origin, secondNode: Boolean(options.secondNode) });
+    if (gecko) window.browser = { runtime: { id: chrome.runtime.id, async getBrowserInfo() { return { name: 'Firefox' }; } } };
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { async writeText(text) { window.__copied = text; } },
+    });
+  }, { request, owner, origin, secondNode: Boolean(options.secondNode), gecko: FIREFOX });
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) {
@@ -320,11 +326,65 @@ async function approvalWindowFindings(browser) {
 
 (async () => {
   assert.ok(fs.existsSync(path.join(dist, 'index.html')), 'build the wallet before running allowance.e2e.cjs');
-  const browser = await chromium.launch({
+  const browser = FIREFOX ? await firefox.launch() : await chromium.launch({
     channel: process.env.E2E_CHANNEL || 'chromium',
     executablePath: process.env.CHROME_PATH || undefined, headless: true,
   });
   try {
+    const factory = '0x008EbCCaE39d001200c3003c3225ce0A00690066';
+    const salt = '0x' + 'ab'.repeat(32);
+    const data = encodeFunctionData({
+      abi: parseAbi(['function createClone(string,string,bytes32)']), functionName: 'createClone',
+      args: ['InkTest', 'INKTEST', salt],
+    }) + '00dec0de';
+    const ink = await openApproval(browser, 0, {
+      chainId: 57073, finite: true, transaction: { from: owner, to: factory, value: '0x0', data },
+    });
+    try {
+      const { page, sign } = ink;
+      await page.setViewportSize({ width: 360, height: 600 });
+      await waitEnabled(page, sign);
+      const details = page.locator('.txdetails');
+      assert.equal(await details.locator('pre').isVisible(), false);
+      await details.locator('summary').click();
+      for (const line of [
+        'FROM ' + owner, 'TO ' + factory, 'CHAIN ID 57073', 'VALUE 0 ETH (0 wei)',
+        'SELECTOR 0x7e734c5a', 'OpenSea · ERC721SeaDropCloneFactory', 'createClone(string,string,bytes32)',
+        'NAME "InkTest"', 'SYMBOL "INKTEST"', 'SALT ' + salt, 'TRAILING BYTES (4) 0x00dec0de', 'CALLDATA (232 bytes)',
+      ]) assert.ok(await details.getByText(line, { exact: true }).isVisible(), line);
+      assert.equal(await details.locator('pre').textContent(), data);
+      assert.ok(await details.evaluate(el => el.scrollWidth <= el.clientWidth
+        && el.getBoundingClientRect().bottom <= [...document.querySelectorAll('button')]
+          .find(b => b.textContent.trim() === 'SIGN IT').getBoundingClientRect().top));
+      await details.getByRole('button', { name: 'COPY CALLDATA' }).click();
+      assert.equal(await page.evaluate(() => window.__copied), data);
+      assert.equal(await page.evaluate(() => window.__resolved.length), 0);
+      assert.ok(ink.rpc.some(r => r.method === 'eth_call' && r.params[0].data === data));
+      await page.getByRole('button', { name: 'REFUSE' }).click();
+      assert.equal(await page.evaluate(() => window.__resolved[0].refuse), true);
+      console.log('PASS Ink: 232 bytes, exact clone arguments, suffix, copy and refusal');
+    } finally { await ink.close(); }
+
+    for (const [to, input, selector] of [
+      [spender, data, '0x7e734c5a'], [factory, '0x7e734c5a00', '0x7e734c5a'],
+      [factory, '0x123456', 'none'], [factory, '0xDEADBEEF00', '0xDEADBEEF'],
+    ]) {
+      const generic = await openApproval(browser, 0, {
+        chainId: 57073, finite: true, transaction: { from: owner, to, data: input },
+      });
+      try {
+        await waitEnabled(generic.page, generic.sign);
+        const details = generic.page.locator('.txdetails');
+        await details.locator('summary').click();
+        const text = await details.innerText();
+        assert.doesNotMatch(text, /OpenSea|createClone|INKTEST/);
+        assert.ok(text.includes('SELECTOR ' + selector));
+        assert.ok(text.includes('VALUE 0 ETH (0 wei)'));
+        assert.equal(await details.locator('pre').textContent(), input);
+      } finally { await generic.close(); }
+    }
+    console.log('PASS generic inspection: wrong destination, truncated clone, short and unknown calls');
+
     const ordinary = await openApproval(browser, 6, {
       finite: true, transaction: { from: owner, to: spender, value: '0x1', data: '0x' },
     });
@@ -332,6 +392,11 @@ async function approvalWindowFindings(browser) {
       await waitEnabled(ordinary.page, ordinary.sign);
       assert.ok((await ordinary.page.textContent('.content')).includes('0.000000000000000001 ETH'), 'ordinary approval must show a nonzero exact one-wei value');
       assert.equal(ordinary.rpc.some((call) => call.method === 'eth_call' && call.params[0].data === '0x313ce567'), false, 'ordinary transactions do not need token metadata');
+      const details = ordinary.page.locator('.txdetails');
+      await details.locator('summary').click();
+      assert.equal(await details.locator('pre').textContent(), '0x');
+      assert.ok((await details.innerText()).includes('SELECTOR none'));
+      assert.ok((await details.innerText()).includes('CALLDATA (0 bytes)'));
       await ordinary.sign.click();
       const [message] = await ordinary.page.evaluate(() => window.__resolved);
       assert.equal(message.override, undefined, 'ordinary transactions remain unchanged');
@@ -394,6 +459,14 @@ async function approvalWindowFindings(browser) {
         fixture.metadata.resolve();
         await waitEnabled(page, sign);
         assert.equal(await input.inputValue(), '100');
+        const details = page.locator('.txdetails');
+        await details.locator('summary').click();
+        assert.equal(await details.locator('pre').textContent(), approve(100n * 10n ** BigInt(decimals)));
+        const unlimited = page.getByRole('checkbox', { name: /allow unlimited spending/ });
+        await unlimited.check();
+        assert.equal(await details.locator('pre').textContent(), approve(maxUint256));
+        await unlimited.uncheck();
+        await waitEnabled(page, sign);
         assert.ok(rpc.some((call) => call.method === 'eth_call'
           && call.params[0].data === approve(100n * 10n ** BigInt(decimals))), 'default 100 tokens must use verified token units');
         const metadataCalls = rpc.filter((call) => call.method === 'eth_call' && call.params[0].data === '0x313ce567');
@@ -403,14 +476,18 @@ async function approvalWindowFindings(browser) {
         for (const invalid of ['', '-1', '1e3', 'NaN', `0.${'0'.repeat(decimals)}9`]) {
           await input.fill(invalid);
           await page.getByRole('status').waitFor();
+          assert.equal(await details.count(), 0, 'do not show a stale limit');
           assert.equal(await sign.isEnabled(), false, `must refuse invalid amount ${invalid}`);
           assert.equal(await page.evaluate(() => window.__resolved.length), 0);
         }
         const exact = `100.${'0'.repeat(decimals - 1)}1`;
         await input.fill(exact);
         await waitEnabled(page, sign);
+        await details.locator('summary').click();
+        const displayed = await details.locator('pre').innerText();
         await sign.click();
         const [message] = await page.evaluate(() => window.__resolved);
+        assert.equal(displayed, message.override.tx.data);
         const decoded = decodeFunctionData({ abi: erc20Abi, data: message.override.tx.data });
         assert.equal(decoded.functionName, 'approve');
         assert.equal(decoded.args[0], spender);

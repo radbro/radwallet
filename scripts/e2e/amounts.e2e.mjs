@@ -116,7 +116,7 @@ try {
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`${origin}/?approve=quantity-fixture`);
-  await page.getByText('waiting for the request…').waitFor({ timeout: 15000 }).catch(async (error) => { console.error('INITIAL UI', await page.locator('body').innerText(), 'RUNTIME', errors); throw error; });
+  await page.getByText('This approval has expired.').waitFor({ timeout: 15000 }).catch(async (error) => { console.error('INITIAL UI', await page.locator('body').innerText(), 'RUNTIME', errors); throw error; });
   await page.evaluate(async ({ token }) => {
     const state = await import('/src/state.ts');
     window.__state = state;

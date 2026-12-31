@@ -156,6 +156,7 @@ function makeRuntime({ localStore, receipts }) {
       id: 'swap-confirmation-fixture',
       lastError: undefined,
       getURL: (asset) => `chrome-extension://swap-confirmation-fixture/${asset}`,
+      onConnect: { addListener() {} },
       onMessage: {
         addListener(listener) { runtimeListeners.push(listener); },
         removeListener(listener) {

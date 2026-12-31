@@ -22,6 +22,11 @@
       const err = new Error(ev.data.error);
       if (typeof ev.data.code === 'number') err.code = ev.data.code;
       p.reject(err);
+    } else if (p.method === 'eth_sendTransaction' &&
+        (typeof ev.data.result !== 'string' || !/^0x[0-9a-f]{64}$/i.test(ev.data.result))) {
+      const err = new Error('RADWALLET received no valid transaction hash. Check activity before retrying.');
+      err.code = -32603;
+      p.reject(err);
     } else p.resolve(ev.data.result);
   });
 
@@ -61,7 +66,7 @@
       dappIs('rpc');
       return new Promise((resolve, reject) => {
         const id = nextId++;
-        inflight.set(id, { resolve, reject });
+        inflight.set(id, { method, resolve, reject });
         window.postMessage({ target: 'radwallet-content', id, method, params }, '*');
       });
     },

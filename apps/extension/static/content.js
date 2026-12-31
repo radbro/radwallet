@@ -15,18 +15,33 @@ window.addEventListener('message', (ev) => {
   if (ev.source !== window || !ev.data || ev.data.target !== 'radwallet-content') return;
   if (ev.data.dapp) { dapp = ev.data.dapp; return; }
   const { id, method, params } = ev.data;
-  chrome.runtime.sendMessage({ type: 'rpc-request', method, params }, (resp) => {
-    window.postMessage(
-      {
-        target: 'radwallet-inpage',
-        id,
-        result: resp && resp.result,
-        error: (resp && resp.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message),
-        code: resp && resp.code,
-      },
-      '*',
-    );
-  });
+  // One port per request. Keep the event page active even during unlock.
+  // Never reconnect or resend a request after losing its outcome.
+  let port, timer, finished = false;
+  function finish(reply) {
+    if (finished) return;
+    finished = true;
+    clearInterval(timer);
+    port?.disconnect();
+    const { result, error, code } = reply;
+    window.postMessage({ target: 'radwallet-inpage', id, result, error, code }, '*');
+  }
+  function disconnected() {
+    void chrome.runtime.lastError;
+    finish({ code: 4900, error: 'RADWALLET disconnected. Check activity before retrying.' });
+  }
+  try {
+    port = chrome.runtime.connect({ name: 'radwallet-rpc' });
+    port.onDisconnect.addListener(disconnected);
+    port.onMessage.addListener((reply) => {
+      if (!reply || (!reply.error && reply.result === undefined)) disconnected();
+      else finish(reply);
+    });
+    port.postMessage({ type: 'rpc-request', method, params });
+    timer = setInterval(() => {
+      try { port.postMessage({ type: 'waiting' }); } catch { disconnected(); }
+    }, 10000);
+  } catch { disconnected(); }
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

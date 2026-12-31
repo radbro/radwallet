@@ -37,7 +37,8 @@ import {
 } from '@radwallet/core';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import { ChainIcon, FooterRing, MaxFee } from '../bits.js';
-import { ext } from '../ext.js';
+import { TransactionDetails } from './transaction-details.js';
+import { call, ext } from '../ext.js';
 
 export const approveId: string | null =
   typeof location !== 'undefined' ? new URLSearchParams(location.search).get('approve') : null;
@@ -162,6 +163,7 @@ export function Approve() {
   const [rewriteAmt, setRewriteAmt] = useState('100');
   const [signUnlimited, setSignUnlimited] = useState(false);
   const [working, setWorking] = useState(false);
+  const [failure, setFailure] = useState('');
   // A window that opens under a click or a key press the user aimed at the
   // page must not take it as an answer. REFUSE works at once; SIGN waits.
   const [settled, setSettled] = useState(false);
@@ -178,9 +180,10 @@ export function Approve() {
   }, []);
   useEffect(() => {
     if (!approveId || !ext?.runtime?.sendMessage) return;
-    ext.runtime.sendMessage({ type: 'get-approval', id: approveId }, (r: ApprovalRequest | null) =>
-      setReq(r),
-    );
+    ext.runtime.sendMessage({ type: 'get-approval', id: approveId }, (request: ApprovalRequest | null) => {
+      if (ext.runtime.lastError || !request?.id) setFailure('This approval has expired.');
+      else setReq(request);
+    });
   }, []);
 
   const acct = account.value;
@@ -297,6 +300,15 @@ export function Approve() {
     return () => { alive = false; };
   }, [req, signer, previewKey, previewTry]);
 
+  if (failure) {
+    return (
+      <div class="content">
+        <div class="simhead">[ APPROVAL ERROR ]</div>
+        <div class="panel" role="alert">{failure}</div>
+        <button class="btn block" onClick={() => window.close()}>CLOSE</button>
+      </div>
+    );
+  }
   if (!req) {
     return (
       <div class="content">
@@ -308,14 +320,18 @@ export function Approve() {
 
   function resolve(refuse: boolean, override?: ApprovalOverride) {
     setWorking(true);
-    ext.runtime.sendMessage(
+    const lost = 'Could not confirm the result. Check activity before retrying.';
+    void call<{ ok: boolean; error?: string; code?: number }>((cb) => ext.runtime.sendMessage(
       {
         type: 'resolve-approval', id: req!.id, refuse,
         reason: 'user refused. rad.', override, gasSeen: prev?.gasLimit, feeSeen: prev?.maxFeeWei,
         autoTrack: !refuse && moves?.ok ? swapOutputTokens(moves.moves) : [],
       },
-      () => window.close(),
-    );
+      cb,
+    )).then((outcome) => {
+      if (outcome?.ok || (refuse && outcome?.code === 4001)) window.close();
+      else setFailure(outcome?.error || lost);
+    }).catch(() => setFailure(lost));
   }
 
   let typed: { domain?: any; primaryType?: string; message?: any } = {};
@@ -693,6 +709,8 @@ export function Approve() {
             : 'Checked on your own RPC pool. Results may change before confirmation.'}</div>
         </div>
       )}
+
+      {isTx && previewTx && <TransactionDetails tx={previewTx} chainId={approvalChainId} />}
 
       <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
         <button class="btn danger" style={{ flex: 1 }} disabled={working} onClick={() => resolve(true)}>

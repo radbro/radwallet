@@ -1,0 +1,44 @@
+.listbar.asset-bar{display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 8px; padding:6px 0}
+/* The filter's value and the visible count share a single hit target. */
+.asset-filter{position:relative; color:var(--grn); border:1px solid #555}
+.asset-filter:hover{border-color:var(--yl)}
+.asset-filter .netsel::after{content:""; position:absolute; inset:0}
+.asset-filter > svg{position:absolute; left:5px; top:50%; transform:translateY(-50%); pointer-events:none}
+.listbar.asset-bar .netsel{width:100%; border:0; padding:2px 4px 16px 25px; gap:3px; font-size:12px}
+.asset-filter .netsel .choicemark{display:none}
+.listbar.asset-bar .choicevalue{white-space:normal; overflow-wrap:anywhere}
+.listbar.asset-bar .asset-filter .lbmeta{display:block; margin:-16px 5px 1px 26px; line-height:15px;
+  font-size:11px; letter-spacing:0; text-transform:none; white-space:normal; overflow-wrap:anywhere; pointer-events:none}
+.listbar.asset-bar .lbmanage,.asset-hidden-link{
+  background:#000; border:1px solid var(--yl); color:var(--yl); padding:4px 6px;
+  font:bold 12px 'Courier New',monospace; cursor:pointer; min-height:var(--tap-size,44px)}
+.listbar.asset-bar .lbmanage:hover{background:var(--yl); color:#000}
+.asset-hidden-link{border:0; text-align:right; font-weight:normal; color:#bbb}
+.asset-hidden-link:hover{color:var(--yl)}
+.tokrow.asset-row{container-type:inline-size; gap:0; padding:5px 0}
+.tokrow.asset-row .toksend,.tokrow.asset-row .asset-more{margin:0; padding:0; flex:none}
+.tokrow.asset-row .tokpick{gap:6px}
+.asset-row .tokwho{flex:1}
+.asset-row .amt{min-width:0; max-width:50%}
+.tokrow.asset-row .amt .amtnum,.tokrow.asset-row .amt .tokusd{white-space:normal; overflow-wrap:anywhere}
+.asset-row .amt .tokusd{max-width:100%}
+@container (max-width:300px){
+  .tokrow.asset-row .tokpick{display:grid; grid-template-columns:auto minmax(0,1fr); gap:2px 8px}
+  .tokrow.asset-row .tokpick > :first-child{grid-row:span 2}
+  .tokrow.asset-row .tokpick .amt{margin:0; max-width:100%; text-align:left; align-items:start;
+    flex-direction:row; gap:2px 8px; flex-wrap:wrap; font-size:13px}
+}
+body[data-ui-scale='large'] .listbar.asset-bar{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+body[data-ui-scale='large'] .listbar.asset-bar :is(.asset-filter,.lbmanage){grid-column:1/-1}
+.asset-network{width:100%; margin:5px 0 12px}
+.asset-entry{display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px dashed #444; flex-wrap:wrap}
+.asset-label{display:block; min-width:0; overflow-wrap:anywhere; color:#bbb; line-height:1.5; flex:1 1 115px}
+.asset-contract{display:block; font-size:12px; color:#aaa; overflow-wrap:anywhere}
+.asset-entry .iconbtn{font-size:19px; color:var(--yl)}
+.asset-entry .btn,.asset-decisions .btn{min-height:var(--tap-size,44px); padding:6px; font-size:12px}
+.drawer.asset-confirm{justify-content:center}
+.asset-confirm .drawerbox{flex:0 1 auto; max-height:calc(100% - 16px)}
+.asset-question{display:grid; gap:12px; padding:10px; border:1px solid #777; color:#fff; overflow-wrap:anywhere}
+.asset-question strong{color:var(--yl)}
+.asset-decisions{display:flex; flex-wrap:wrap; gap:8px}
+.asset-decisions .btn{flex:1 1 64px}

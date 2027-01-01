@@ -14,6 +14,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { account, accounts, say, sayError, pickerOpen, selectAccount } from '../state.js';
 import { session } from '../session.js';
+import { IconBtn } from '../bits.js';
 import {
   activeTab, onTabChanged, store as extStore, IS_EXTENSION, type DappSighting,
 } from '../ext.js';
@@ -40,10 +41,12 @@ export function SiteBar() {
     const tab = await activeTab();
     if (seq !== seqRef.current) return;   // a newer switch already won
     const o = tab?.origin ?? null;
+    if (!o) { setOrigin(null); return; }
+    const raw = await extStore.get<string>('connections');
+    // Do not show the previous site's account next to the new host.
+    if (seq !== seqRef.current) return;
     setOrigin(o);
     setDapp(tab?.dapp ?? null);
-    if (!o) return;
-    const raw = await extStore.get<string>('connections');
     try {
       const map = raw ? JSON.parse(raw) : {};
       setConnected(Array.isArray(map[o]) ? map[o] : []);
@@ -71,14 +74,16 @@ export function SiteBar() {
     A site you are already connected to always gets the full bar, so you can
     always find the disconnect.
   */
+  const recheck = <IconBtn className="refresh" glyph="↻" tip="recheck site"
+    label={`recheck connection to ${host(origin)}`} onClick={() => void load()} />;
   if (!dapp && connected.length === 0) {
     return (
       <div class="sitebar quiet">
         <span class="who">
           <span class="hostname">{host(origin)}</span>
-          <span class="state">no wallet request detected</span>
+          <span class="state">No wallet request</span>
         </span>
-        <button class="act refresh tip" data-tip="re-check" aria-label="re-check this site" onClick={() => void load()}>↻</button>
+        {recheck}
       </div>
     );
   }
@@ -95,7 +100,8 @@ export function SiteBar() {
     setBusy(true);
     try {
       await session.setConnection(origin!, addresses);
-      setConnected(addresses);
+      // The user can change tabs while the background saves the connection.
+      await load();
       say(msg);
     } catch (e) {
       sayError(e);
@@ -105,32 +111,23 @@ export function SiteBar() {
   }
 
   return (
-    <div class={`sitebar${mine ? ' on' : ''}`}>
+    <div class={`sitebar${mine ? ' on' : other ? ' mismatch' : ''}`}>
       <span class="dot" aria-hidden="true">{mine ? '●' : '○'}</span>
       <span class="who">
         <span class="hostname">{host(origin)}</span>
-        <span class="state">
-          {mine
-            ? `connected as ${acct.label}`
-            : other
-              ? `connected as ${otherLabel} — not this wallet`
-              : 'not connected'}
-        </span>
-        {otherAccount && (
-          <button
-            class="act switch-wallet" disabled={busy}
-            onClick={() => selectAccount(otherAccount.index)}
-          >switch to connected wallet</button>
-        )}
+        {other && <span class="state">
+          Connected to {otherLabel}{otherAccount && ` · ${short(other)}`} — not this wallet
+        </span>}
       </span>
       {mine ? (
         <button
-          class="act danger" disabled={busy}
+          class="act danger site-action" disabled={busy}
           onClick={() => void set([], `disconnected from ${host(origin)}.`)}
         >disconnect</button>
       ) : (
         <button
-          class="act" disabled={busy}
+          class="act site-action" disabled={busy}
+          aria-description={other ? `Connect ${host(origin)} to ${acct.label} ${short(acct.address)}` : undefined}
           onClick={() => void set(
             [acct.address],
             other
@@ -139,15 +136,14 @@ export function SiteBar() {
           )}
         >{busy ? '…' : other ? `use ${acct.label}` : 'connect'}</button>
       )}
-      {other && (
-        <button
-          class="act tip" data-tip="pick a different wallet" aria-label="pick a different wallet"
-          onClick={() => (pickerOpen.value = true)}
-        >⇅</button>
-      )}
+      {other && (otherAccount
+        ? <button class="act switch-wallet" disabled={busy}
+          aria-description={`View ${otherLabel} without changing the site connection`}
+          onClick={() => selectAccount(otherAccount.index)}>switch to connected wallet</button>
+        : <button class="act switch-wallet" onClick={() => (pickerOpen.value = true)}>choose another wallet</button>)}
       {/* the bar follows the tab on its own; this is for a connection made
           from the site's own button while the wallet was already open */}
-      <button class="act refresh tip" data-tip="re-check" aria-label="re-check this site" onClick={() => void load()}>↻</button>
+      {recheck}
     </div>
   );
 }

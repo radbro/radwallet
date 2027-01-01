@@ -26,6 +26,7 @@ import {
   dexChartSupports, dexChartUrl, DEXCHART_HOST, type PricePoint,
 } from '@radwallet/core';
 import { useModalDialog } from '../bits.js';
+import './asset-details.css';
 
 function short(a: string): string {
   return `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -130,6 +131,7 @@ export function AssetSheet() {
   const dexToken = dexChartSupports(chain)
     ? (a.address ?? CHAINS[chain]?.wrappedNative ?? null)
     : null;
+  const showQuote = !!a.address || a.symbol !== 'ETH';
   const worth = !a.unread && price && Number(price) > 0
     ? (amountOf(a) * Number(price))
     : null;
@@ -139,12 +141,12 @@ export function AssetSheet() {
       if ((e.target as HTMLElement).classList.contains('drawer')) close();
     }}>
       <div
-        class="drawerbox" ref={box} role="dialog" aria-modal="true"
+        class="drawerbox asset-detail" ref={box} role="dialog" aria-modal="true"
         aria-label={a.symbol} tabIndex={-1}
       >
         <div class="drawerhead">
-          <h2 class="simhead">[ {a.symbol} ]</h2>
-          <button class="x" title="close (esc)" onClick={close}>[X]</button>
+          <h2 class="simhead">{a.name || a.symbol}</h2>
+          <button class="x" aria-label="Close asset" title="close (esc)" onClick={close}>[X]</button>
         </div>
 
         <div class="drawerbody">
@@ -154,8 +156,10 @@ export function AssetSheet() {
             chain, not repeated inside every token you open.
           */}
           <div class="assethead">
-            <div class="aname">{a.name}</div>
             <div class="abal">{a.amount} {a.symbol}</div>
+            {showQuote && <div class="asset-worth">
+              {worth !== null ? `≈ ${worth.toPrecision(6)} ETH` : '—'}
+            </div>}
             <div class="note">
               {CHAINS[chain]?.name ?? `chain ${chain}`}
               {a.address && explorer
@@ -171,15 +175,15 @@ export function AssetSheet() {
             </div>
           </div>
 
-          <div class="pricebox">
+          {showQuote && <div class="pricebox">
             {priceState === 'looking' && <div class="note">asking a pool…</div>}
             {priceState === 'none' && (
               <div class="note">
-                no price: no Uniswap pool deep enough to price this token.
+                No price. Insufficient Uniswap liquidity.
               </div>
             )}
             {priceState === 'nodes' && (
-              <div class="note">no price: no node on this chain answered. reopen to try again.</div>
+              <div class="note">No price. No node answered. Reopen to retry.</div>
             )}
             {priceState === 'ok' && price && (
               <>
@@ -187,19 +191,13 @@ export function AssetSheet() {
                   <span>1 {a.symbol}</span>
                   <span class="pval">{Number(price).toPrecision(6)} ETH</span>
                 </div>
-                {worth !== null && (
-                  <div class="prow">
-                    <span>your {a.amount}</span>
-                    <span class="pval">≈ {worth.toPrecision(6)} ETH</span>
-                  </div>
-                )}
-                <div class="pooltag tip below" data-tip={DEMO
-                  ? 'demo mode: canned number. the real build quotes a live pool.'
-                  : `quoted from a live pool for 1 ${a.symbol} — the price you could get, not a number from a price API`}
-                >{DEMO ? 'canned (demo)' : 'from a pool'}</div>
+                <div class="pooltag tip below" tabIndex={0} data-tip={DEMO
+                  ? 'Demo data. No live quote.'
+                  : `Live pool price for 1 ${a.symbol}.`}
+                >{DEMO ? 'Demo price' : 'Pool quote'}</div>
               </>
             )}
-          </div>
+          </div>}
 
           {/*
             The chart, in order of what it costs you. A loaded embed wins; then
@@ -253,7 +251,7 @@ export function AssetSheet() {
                     )}
                   {a.address && !feed?.enabled && (
                     <div class="note">
-                      or draw one here from the opt-in price feed in{' '}
+                      Opt-in price feed in{' '}
                       <button class="act" onClick={() => { close(); screen.value = 'settings'; }}>
                         SETTINGS → PRIVACY
                       </button>.

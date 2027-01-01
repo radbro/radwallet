@@ -30,6 +30,7 @@ import {
 } from '../state.js';
 import { recordTx, settleBroadcast, UNSURE_TEXT } from '../history.js';
 import { session } from '../session.js';
+import { Broadcasts, HashActions, receiptStatus, useBroadcasts } from './broadcast.js';
 import { runSwapSteps, SwapStopped } from '../swapflow.js';
 import {
   bestEthToRadRouteAcross, quoteSwap, canSwapOn,
@@ -231,6 +232,9 @@ export function Swap() {
   const [readyKey, setReadyKey] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [sent, setSent] = useState<{ hash: string; chainId: number; unsure?: boolean } | null>(null);
+  const broadcasts = useBroadcasts();
+  const [stopped, setStopped] = useState('');
+  const submitting = useRef(false);
   const [working, setWorking] = useState(false);
   const [stage, setStage] = useState<string | null>(null);
   const [direct, setDirect] = useState<{
@@ -522,7 +526,7 @@ export function Swap() {
             setPendingApproval(null);
             throw new Error('No node knows this approval, so it was probably not sent. You can approve again.');
           }
-          throw new Error('Approval not confirmed yet. RECHECK APPROVAL checks it again without sending another.');
+          throw new Error('Approval pending. Rechecking sends nothing.');
         }
         await new Promise((resolve) => setTimeout(resolve, 2_000));
       }
@@ -565,6 +569,8 @@ export function Swap() {
 
   async function signKyberReview() {
     if (!acct || !review || review.key !== quoteKey || !quoteReady || needsApproval || working) return;
+    if (submitting.current) return;
+    submitting.current = true;
     setWorking(true);
     try {
       if (!prefs.value.aggregator?.enabled || Date.now() - review.createdAt > 60_000) {
@@ -581,11 +587,11 @@ export function Swap() {
         { ...review.built.tx, from: acct.address, gasSeen: review.preview.gasLimit, feeSeen: review.preview.maxFeeWei },
         { trackOnSuccess, record: { kind: 'swap', to: to.symbol } }));
       setSent({ hash, chainId: chain, unsure }); setReview(null);
-      await recordTx({ hash, chainId: chain, kind: 'swap', to: to.symbol });
+      await broadcasts.accepted('SWAP', { hash, chainId: chain, kind: 'swap', to: to.symbol }, unsure);
       say(unsure ? UNSURE_TEXT : `${from.symbol} → ${to.symbol} broadcast. Wallet fee: 0%.`);
       scheduleBalanceRefresh(chain, hash, trackOnSuccess);
     } catch (e) { sayError(e); }
-    finally { setWorking(false); }
+    finally { submitting.current = false; setWorking(false); }
   }
 
   /**
@@ -638,7 +644,10 @@ export function Swap() {
     }
     const { endpoint: ep, steps, owner, preview: shown } = direct;
     const index = acct.index;
+    if (submitting.current) return;
+    submitting.current = true;
     setWorking(true);
+    let lastStep = '';
     let inDoubt = false;
     try {
       await runSwapSteps({ ...steps, owner, amountIn: amt, shown }, {
@@ -653,7 +662,11 @@ export function Swap() {
             setSent({ hash: h, chainId: chain, unsure });
             scheduleBalanceRefresh(chain, h, trackOnSuccess);
           }
-          await recordTx({ hash: h, chainId: chain, kind: what === 'swap' ? 'swap' : 'send', to: what === 'swap' ? to.symbol : tx.to });
+          lastStep = what;
+          await broadcasts.accepted(what.toUpperCase(), {
+            hash: h, chainId: chain, kind: what === 'swap' ? 'swap' : 'send',
+            to: what === 'swap' ? to.symbol : tx.to,
+          }, unsure);
           return h;
         },
         mined: (h, what) => mined(ep, h, what),
@@ -662,9 +675,12 @@ export function Swap() {
       });
       say(inDoubt ? UNSURE_TEXT : `${from.symbol} → ${to.symbol} broadcast. 0% of it was ours.`);
     } catch (e) {
-      if (e instanceof SwapStopped) say(`stopped: ${e.message.split('\n')[0]} you now hold ${e.holding}.`);
-      else sayError(e);
+      if (e instanceof SwapStopped) {
+        const action = lastStep === 'wrap' ? 'Swap' : 'Unwrap';
+        setStopped(`${action} incomplete. ${e.message.split('\n')[0]} Holding: ${e.holding}.`);
+      } else sayError(e);
     } finally {
+      submitting.current = false;
       setStage(null);
       setDirect(null);
       setWorking(false);
@@ -678,8 +694,13 @@ export function Swap() {
     while (Date.now() < until) {
       const receipt = await withFailover(nodes, (node) =>
         chainClient(node, chain).getTransactionReceipt({ hash })).catch(() => null);
-      if (receipt?.status === 'success') return receipt;
-      if (receipt) throw new Error(`${what} failed on chain.`);
+      if (receipt) {
+        const status = receiptStatus(hash, receipt);
+        await broadcasts.mark(hash, status);
+        if (status === 'confirmed') return receipt;
+        if (status === 'failed') throw new Error(`${what} failed on chain.`);
+        throw new Error(`Could not verify the receipt for ${what}.`);
+      }
       await new Promise((resolve) => setTimeout(resolve, 2_000));
     }
     throw new Error(`${what} is not confirmed yet.`);
@@ -703,6 +724,19 @@ export function Swap() {
       ? formatTokenAmount(quote.minOut, to.decimals)
       : null;
 
+  if (broadcasts.rows.length) return (
+    <div class="content swapcontent">
+      <h1 class="simhead swaphead">RADSWAP</h1>
+      <Broadcasts log={broadcasts} note={stopped || stage} />
+      <button class="btn ghost block" disabled={working} onClick={() => {
+        broadcasts.clear();
+        setSent(null);
+        setStopped('');
+        setAmt('');
+      }}>NEW SWAP</button>
+    </div>
+  );
+
   return (
     <>
       <div class="content swapcontent">
@@ -720,8 +754,7 @@ export function Swap() {
         <div class="panel">
           <div class="hd">NO POOLS HERE</div>
           <div class="note">
-            {chainInfo(chain).name} has no Uniswap deployment we can quote, so there is
-            nothing to swap against. Pick another chain above.
+            No Uniswap routes on {chainInfo(chain).name}. Select another network.
           </div>
         </div>
       )}
@@ -739,7 +772,7 @@ export function Swap() {
                 <span>Compare with KyberSwap · 0% platform fee</span>
               </label>
               <div class="note">When enabled, {KYBER_HOST} receives the pair, amount, wallet address and IP.
-                The route with the higher quoted output is selected. Gas and pool fees still apply.</div>
+                Highest quote wins. Gas and pool fees apply.</div>
               {aggregatorNote && <div class="note" role="status">{aggregatorNote}</div>}
             </div>
           )}
@@ -841,7 +874,7 @@ export function Swap() {
                   <tr><td>Wallet fee</td><td class="free">0%</td></tr>
                   {kyber && <tr><td>Aggregator fee</td><td class="free">0%</td></tr>}
                 </table>
-                <div class="note">Network fees and any trading fees still apply.</div>
+                <div class="note">Network and trading fees apply.</div>
               </>
             )}
             {!amtOk && !outText && !quoting && !err && <div class="note">enter an amount.</div>}
@@ -855,15 +888,14 @@ export function Swap() {
               <div class="note">
                 {approvalSteps[0].reset
                   ? <>{approvalSteps[0].label}. {from.symbol} refuses to change a limit that is still open.</>
-                  : <>{approvalSteps[0].label} — for <b class="white">exactly {amt}</b>, not the
-                    unlimited approval most wallets sign here.</>}
+                  : <>{approvalSteps[0].label} · <b class="white">exactly {amt} {from.symbol}</b></>}
               </div>
               <table class="feetable">
                 <tr><td>Spender</td><td>{approvalSpender(approvalSteps[0].tx.data!) ?? 'unknown'}</td></tr>
                 <tr><td>Contract</td><td>{approvalSteps[0].tx.to}</td></tr>
                 <tr><td>Maximum gas fee</td><td>
                   {checkedApproval?.ok ? maxFeeText(checkedApproval, chain)
-                    : checkedApproval ? 'not known' : '[ SIMULATION INTENSIFIES ]'}
+                    : checkedApproval ? 'not known' : 'Simulating…'}
                 </td></tr>
               </table>
               {checkedApproval && !checkedApproval.ok && !pendingApproval && (
@@ -876,9 +908,13 @@ export function Swap() {
                 {working ? (pendingApproval ? '[ CONFIRMING APPROVAL ]' : '[ APPROVING ]')
                   : pendingApproval ? 'RECHECK APPROVAL' : approvalSteps[0].reset ? 'CLEAR OLD LIMIT' : `APPROVE ${amt} ${from.symbol}`}
               </button>
-              {pendingApproval && <div class="note" role="status">
-                Approval sent. Waiting for confirmation and allowance.
-                {' '}<TxLink chainId={chain} hash={pendingApproval.hash}>View approval</TxLink>
+              {pendingApproval && <div class="broadcast-row">
+                <div class="note" role="status">
+                  {pendingApproval.unsure ? 'Approval submission uncertain.' : 'Approval sent.'}
+                  {' '}Checking confirmation and allowance.
+                </div>
+                <TxLink chainId={chain} hash={pendingApproval.hash}>{pendingApproval.hash}</TxLink>
+                <HashActions chainId={chain} hash={pendingApproval.hash} />
               </div>}
               {approvalError && <div class="note red" role="status">{approvalError}</div>}
             </div>
@@ -891,14 +927,14 @@ export function Swap() {
                 <tr><td>You pay</td><td>{amt} {from.symbol}</td></tr>
                 <tr><td>Quoted output</td><td>{formatTokenAmount(review.built.amountOut, to.decimals)} {to.symbol}</td></tr>
                 <tr><td>Minimum you receive</td><td>{formatTokenAmount(review.built.minReturnAmount, to.decimals)} {to.symbol}</td></tr>
-                <tr><td>Receive token</td><td>{to.address ?? chainInfo(chain).nativeSymbol}</td></tr>
-                <tr><td>Recipient</td><td>{acct?.address}</td></tr>
+                <tr><td>Receive token</td><td class={to.address ? 'tx-identifier' : undefined}>{to.address ?? chainInfo(chain).nativeSymbol}</td></tr>
+                <tr><td>Recipient</td><td class="tx-identifier">{acct?.address}</td></tr>
                 <tr><td>Estimated gas</td><td>{review.preview.gasEth} {chainInfo(chain).nativeSymbol}</td></tr>
                 <tr><td>Maximum gas fee</td><td>{maxFeeText(review.preview, chain)}</td></tr>
                 <tr><td>Wallet / aggregator fee</td><td class="free">0% / 0%</td></tr>
               </table>
-              <div class="note">Simulation passed. Prices and network fees can change before confirmation.
-                A token new to RADWALLET shows on HOME once the swap confirms.</div>
+              <div class="note">Simulation passed. Prices and fees may change.
+                New tokens appear on Home after confirmation.</div>
               <div class="btnrow">
                 <button class="btn" disabled={working} onClick={() => setReview(null)}>REFUSE</button>
                 <button class="btn" disabled={working || !!sent} onClick={() => void signKyberReview()}>
@@ -913,8 +949,8 @@ export function Swap() {
                 <tr><td>You pay</td><td>{amt} {from.symbol}</td></tr>
                 <tr><td>Quoted output</td><td>{outText} {to.symbol}</td></tr>
                 <tr><td>Minimum you receive</td><td>{minText} {to.symbol}</td></tr>
-                <tr><td>Receive token</td><td>{to.address ?? chainInfo(chain).nativeSymbol}</td></tr>
-                <tr><td>Recipient</td><td>{direct.owner}</td></tr>
+                <tr><td>Receive token</td><td class={to.address ? 'tx-identifier' : undefined}>{to.address ?? chainInfo(chain).nativeSymbol}</td></tr>
+                <tr><td>Recipient</td><td class="tx-identifier">{direct.owner}</td></tr>
                 <tr><td>Contract</td><td>{direct.steps.swap.tx.to}</td></tr>
                 {poolHook && <tr><td>Pool hook contract</td><td>{poolHook}</td></tr>}
                 <tr><td>Estimated gas</td><td>
@@ -935,7 +971,7 @@ export function Swap() {
                   Keep the wallet open until the last one is sent.</div>
               )}
               <div class="note">{direct.steps.wrap ? 'The wrap passed simulation. The swap can only be simulated after it confirms.' : 'Simulation passed.'}
-                {' '}Prices and network fees can change before confirmation.</div>
+                {' '}Prices and fees may change.</div>
               <div class="btnrow">
                 <button class="btn" disabled={working} onClick={() => setDirect(null)}>REFUSE</button>
                 <button class="btn" disabled={working || !!sent} onClick={() => void signDirectReview()}>
@@ -948,7 +984,7 @@ export function Swap() {
             disabled={!outText || working || needsApproval || !!sent}
             onClick={() => void fire()}
           >
-            {working ? (needsApproval ? '[ APPROVAL REQUIRED ]' : '[ SIMULATION INTENSIFIES ]') : 'REVIEW SWAP'}
+            {working ? (needsApproval ? '[ APPROVAL REQUIRED ]' : 'Simulating…') : 'REVIEW SWAP'}
           </button>}
         </>
       )}

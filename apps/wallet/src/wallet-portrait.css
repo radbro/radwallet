@@ -1,0 +1,44 @@
+.wallet-portrait,.portrait-view {
+  width:var(--wallet-portrait-size,56px); aspect-ratio:1; position:relative;
+  min-width:44px; min-height:44px; flex:none; background:#000; padding:0;
+  border:1px solid #555; display:block; overflow:hidden;
+}
+.wallet-portrait {cursor:pointer}
+.wallet-portrait:hover,.wallet-portrait:focus-visible {border-color:var(--yl)}
+.portrait-edit,.portrait-number {
+  position:absolute; background:#000; color:var(--yl); font: bold 14px/17px monospace;
+  text-align:center; min-width:17px; right:0; bottom:0;
+}
+.portrait-number {right:auto; bottom:auto; left:0; top:0; color:#fff; font-size:12px}
+.portrait-tile {background-image:url('./portraits.webp?inline')}
+.portrait-tile,.wallet-portrait img,.portrait-view img {
+  display:block; position:absolute; inset:0; width:100%; height:100%;
+  background-size:800% 1500%; background-repeat:no-repeat; object-fit:contain;
+}
+.portrait-editor {text-align:left; white-space:normal}
+.portrait-editor .drawerhead .simhead {font-size:18px}
+.portrait-editor .portrait-body {padding:12px; overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere}
+.portrait-summary {display:flex; gap:12px; align-items:center; margin-bottom:12px}
+.portrait-summary strong {display:block; margin-bottom:5px}
+.portrait-view {width:clamp(64px,25vw,96px)}
+.portrait-options,.portrait-actions {display:flex; gap:6px}
+.portrait-options {margin-bottom:12px}
+.portrait-options .btn,.portrait-actions .btn:last-child {flex:1}
+.portrait-options .btn[aria-pressed=true] {color:#000; background:var(--yl)}
+.portrait-editor .choicebtn {width:100%; margin-bottom:12px}
+.portrait-editor label {display:block; margin-top:4px}
+.portrait-editor label input.field {min-height:44px; min-width:0}
+.portrait-editor .note {line-height:1.4; margin-top:6px}
+.portrait-note {margin-bottom:8px}
+.portrait-editor .btn {min-height:var(--tap-size,44px); padding:6px}
+.portrait-actions {border-top:1px solid #444; flex:none; padding:10px}
+.portrait-error {margin-top:8px; color:#fff; border-left:2px solid var(--red); padding-left:8px}
+
+@media (max-height:700px) {
+  .portrait-editor .portrait-body {padding:8px}
+  .portrait-view {width:56px}
+  .portrait-options,.portrait-summary,.portrait-editor .choicebtn {margin-bottom:6px}
+  .portrait-summary strong,.portrait-summary .note {margin:0}
+  .portrait-actions {padding:6px}
+  .portrait-editor label input.field {margin:2px 0; min-height:var(--tap-size,44px)}
+}

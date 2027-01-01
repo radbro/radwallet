@@ -1072,7 +1072,9 @@ async function runApprovalFixture() {
     await page.evaluate(() => { window.__unsure = true; });
     const approve = page.getByRole('button', { name: 'APPROVE 0.10 $RAD', exact: true });
     await approve.click();
-    await waitForText(page, '[role="status"]', 'Approval sent.');
+    await waitForText(page, '[role="status"]', 'Approval submission uncertain.');
+    assert.equal(await page.locator('.broadcast-row .txlink').innerText(), '0x' + 'ab'.repeat(32));
+    assert.ok(await page.getByRole('button', { name: /^Copy hash 0xabab…abab on/ }).isVisible());
     assert.equal(await approve.count(), 0, 'an approval in doubt was offered again before any node was asked');
     await page.evaluate(() => {
       const now = Date.now;
@@ -1120,7 +1122,7 @@ async function runApprovalFixture() {
     await page.waitForFunction(() => document.querySelector('.swaphead .netsel')?.value === '4663');
     control.receiptState = 'success';
     await page.waitForFunction(() => !document.querySelector('.swaphead .netsel')?.disabled, null, { timeout: 10_000 });
-    assert.equal(await page.getByText('View approval', { exact: true }).count(), 0, 'old approval leaked into new chain');
+    assert.equal(await page.locator('.broadcast-row .txlink').count(), 0, 'old approval leaked into new chain');
     assert.equal(control.approvalAllowanceReads, 0, 'retired approval queried the old allowance');
     assert.equal((await signedTxs(page)).length, 1);
   });

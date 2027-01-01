@@ -229,7 +229,7 @@ const listed = (panel) => panel.locator('.rpcrow .ep').allTextContents();
     await popup.waitForSelector('.assetpick', { timeout: 20000 });
     await popup.fill('input[placeholder="0x… or name.eth"]', SINK);
     await popup.fill('input[placeholder="amount in ETH"]', '1');
-    await popup.click('button:has-text("SIMULATE FIRST")');
+    await popup.getByRole('button', { name: 'SIMULATE', exact: true }).click();
     await popup.waitForSelector('text=TRANSACTION PREVIEW', { timeout: 30000 });
     check('the fork simulated the send before anything was signed', true);
     await makeNextBlockMineable();

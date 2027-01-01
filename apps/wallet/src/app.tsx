@@ -3,7 +3,7 @@ import { render } from 'preact';
 import { useEffect, useLayoutEffect } from 'preact/hooks';
 import {
   screen, boot, busy, toast, toastTransaction, hush, DEMO, blockNumber, account,
-  say, panelMode, canDock, dock, undock, pickerOpen, unlocked, revalidateSession, openNft, approveMode,
+  say, panelMode, canDock, dock, undock, pickerOpen, unlocked, revalidateSession, openNft, approveMode, refresh,
   prefs, openAsset, lock, sheet, adoptChain, adoptTrackedTokens, scheduleBalanceRefresh,
   adoptTransactionConfirmation,
 } from './state.js';
@@ -11,6 +11,7 @@ import {
   onWalletChainChanged, onWalletTokensTracked, onWalletTransaction, onWalletTransactionConfirmed,
 } from './ext.js';
 import { onBackground } from './native.js';
+import { watchAssetList } from './asset-list.js';
 import { watchAddressBook } from './addressbook.js';
 import { Starfield, TabBar, TxLink } from './bits.js';
 import { LOGO } from './assets.js';
@@ -97,6 +98,9 @@ function App() {
     const stopTransactionSync = onWalletTransaction(scheduleBalanceRefresh);
     const stopConfirmationSync = onWalletTransactionConfirmed(adoptTransactionConfirmation);
     const stopAddressBookSync = watchAddressBook();
+    const stopAssetSync = watchAssetList(() => {
+      if (!approveMode && unlocked.value) void refresh();
+    });
     return () => {
       document.removeEventListener('visibilitychange', recheck);
       window.removeEventListener('focus', recheck);
@@ -105,6 +109,7 @@ function App() {
       stopTransactionSync();
       stopConfirmationSync();
       stopAddressBookSync();
+      stopAssetSync?.();
     };
   }, []);
   const S = SCREENS[screen.value] ?? Welcome;

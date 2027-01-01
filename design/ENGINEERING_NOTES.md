@@ -216,9 +216,11 @@ rule is on. Call `coverWithTor` before the first request to a new node. Read
 
 Every wallet window shares one rule and one stored set of nodes. A window
 saves only the chains that it changed (`mergePools`), then tells the others.
-`sharedValue` in `shared.ts` does this for nodes, custom networks, preferences,
-added tokens and added collections. Preferences merge field by field. Give new
-stored state that several windows edit to it, never a plain `storage.set`.
+`sharedValue` in `shared.ts` does this for nodes, custom networks and preferences.
+Preferences merge field by field. For asset lists, merging all additions would
+restore a contract removed in another window. `asset-list.ts` reads the latest
+list under the `radwallet:customTokens` lock before each change. It tells other
+windows to reload the list. A change in scan targets also triggers a refresh.
 A custom network that was removed stays removed. `adoptNetworks` also updates
 the chain registry of that window, so any code that awaits must expect
 `CHAINS[id]` to be gone. An approval window does not adopt networks. The
@@ -227,6 +229,14 @@ background takes the same lock to add tokens.
 `boot()` updates the rule before the first request and waits at most five
 seconds. If the browser refuses the update, the wallet says so and continues
 with the old rule.
+
+## Home and portraits
+
+The Home filter does not change the signing network. Keep the two selectors
+separate when testing a dapp's network-change events. A custom portrait uses
+a one-time preview. Tor disables the preview and cancels an outstanding request.
+Only the thumbnail goes into local storage. The session log uses fixed messages
+so a node cannot put private addresses or endpoint credentials in it.
 
 ## Broadcasts in doubt
 

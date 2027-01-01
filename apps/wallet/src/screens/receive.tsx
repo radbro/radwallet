@@ -8,8 +8,10 @@
  */
 import { useMemo, useRef } from 'preact/hooks';
 import qrcode from 'qrcode-generator';
-import { screen, account, groups, stealthMeta, say, closeSheet } from '../state.js';
+import { screen, account, chainId, CHAINS, stealthMeta, closeSheet } from '../state.js';
 import { useModalDialog } from '../bits.js';
+import { copyPublicAddress } from '../copy-public-address.js';
+import './receive.css';
 
 /** QR rendered locally as an SVG — no image service, obviously. */
 function qrSvg(text: string): string {
@@ -35,66 +37,65 @@ export function ReceiveSheet() {
   useModalDialog(box, closeSheet);
 
   if (!acct) return null;
+  const network = CHAINS[chainId.value];
+  const stealth = stealthMeta.value;
 
   return (
     <div class="drawer" onMouseDown={(e) => {
       if ((e.target as HTMLElement).classList.contains('drawer')) closeSheet();
     }}>
       <div
-        class="drawerbox" ref={box} role="dialog" aria-modal="true"
+        class="drawerbox receive-sheet" ref={box} role="dialog" aria-modal="true"
         aria-label="receive" tabIndex={-1}
       >
         <div class="drawerhead">
-          <h2 class="simhead">RECEIVE · {acct.label.toUpperCase()}</h2>
-          {/* two seeds can each hold a "wallet 1"; say which one gets paid */}
-          {(groups.value.length > 1 || acct.kind === 'imported') && (
-            <span class="count">{acct.groupLabel}</span>
-          )}
-          <button class="x" title="close (esc)" onClick={closeSheet}>[X]</button>
+          <div class="receive-wallet">
+            <h2 class="simhead">RECEIVE<span class="receive-dot"> · </span><span class="receive-name">{acct.label.toUpperCase()}</span></h2>
+            <div class="count">{acct.groupLabel}</div>
+          </div>
+          <button class="x" title="close (esc)" aria-label="Close receive" onClick={closeSheet}>[X]</button>
         </div>
 
         <div class="drawerbody">
-          <div class="center">
-            <img class="qr" src={qr} width={150} height={150} alt={`QR code for ${acct.address}`} />
-          </div>
-          <div class="addr">{acct.address}</div>
-
-          <div class="panel" style={{ marginTop: 12 }}>
-            <div class="hd">STEALTH RECEIVE · ETHEREUM</div>
-            <div class="note">
-              receive ETH on Ethereum at a fresh address for each payment. the sender needs
-              a wallet that supports ERC-5564. the sender knows the payment address, and
-              transactions stay public.
+          <section class="receive-standard center" aria-label="Standard wallet address">
+            <div class="receive-network">
+              Active network · <strong>{network.name}</strong>{network.testnet && ' · TESTNET'}
             </div>
-            {stealthMeta.value
-              ? (
-                <>
-                  <div class="addr" style={{ fontSize: 10 }}>{stealthMeta.value}</div>
-                  <div class="btnrow">
-                    <button class="btn ghost" onClick={async () => {
-                      await navigator.clipboard.writeText(stealthMeta.value!);
-                      say('stealth receiving address copied. share it with a sender who supports ERC-5564.');
-                    }}>⧉ COPY IT</button>
-                    <button class="btn ghost" onClick={() => { closeSheet(); screen.value = 'activity'; }}>
-                      CHECK FOR PAYMENTS
-                    </button>
-                  </div>
-                </>
-              )
-              : (
-                <div class="note" style={{ marginTop: 6, color: '#ff2a2a' }}>
-                  this wallet uses an imported private key. RADWALLET derives stealth receiving
-                  addresses from a seed phrase, so switch to a seed wallet to receive stealth payments.
-                </div>
-              )}
-          </div>
-        </div>
+            <img class="qr" src={qr} width={150} height={150} alt={`QR code for ${acct.address}`} />
+            <div class="addr">{acct.address}</div>
+            <button class="btn block" onClick={() => void copyPublicAddress(acct.address, 'wallet')}>
+              <span aria-hidden="true">⧉ </span>COPY ADDRESS
+            </button>
+            <div class="note">
+              QR has only the address. Confirm the network with the sender.
+            </div>
+          </section>
 
-        <div class="drawerfoot">
-          <button class="btn block" onClick={async () => {
-            await navigator.clipboard.writeText(acct.address);
-            say('address copied. go get paid, bro.');
-          }}>⧉ COPY ADDRESS</button>
+          <section class="panel" aria-label="Stealth receive on Ethereum">
+            <div class="hd">STEALTH RECEIVE · ETHEREUM</div>
+            {stealth ? (
+              <>
+                <div class="note">
+                  ETH only. One stealth address per seed group.
+                  The sender needs an ERC-5564 wallet and sees a new address per payment.
+                  Transactions stay public.
+                </div>
+                <div class="addr">{stealth}</div>
+                <button class="btn ghost block" onClick={() => void copyPublicAddress(stealth, 'stealth')}>
+                  <span aria-hidden="true">⧉ </span>COPY STEALTH ADDRESS
+                </button>
+                <button class="act block center" onClick={() => { closeSheet(); screen.value = 'activity'; }}>
+                  CHECK FOR PAYMENTS
+                </button>
+              </>
+            ) : (
+              <div class="note">
+                {acct.kind === 'imported'
+                  ? 'No stealth address because this wallet uses an imported private key. Switch to a seed wallet.'
+                  : 'No stealth address for this seed group.'}
+              </div>
+            )}
+          </section>
         </div>
       </div>
     </div>

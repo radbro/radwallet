@@ -20,6 +20,7 @@ const dist = process.env.ALLOWANCE_DIST_DIR
 const origin = 'http://127.0.0.1:18931';
 const owner = '0x1111111111111111111111111111111111111111';
 const token = '0x2222222222222222222222222222222222222222';
+const repeatOwner = '0x5555555555555555555555555555555555555555';
 const replacementToken = '0x4444444444444444444444444444444444444444';
 const spender = '0x3333333333333333333333333333333333333333';
 const approve = (amount) => encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [spender, amount] });
@@ -45,7 +46,7 @@ async function openApproval(browser, decimals, options = {}) {
     // the approval's endpoint, never the selected network's endpoint.
     chainId: options.chainId ?? 8453, endpoint: `${origin}/request-rpc`,
   };
-  await context.addInitScript(({ request, owner, origin, secondNode, gecko }) => {
+  await context.addInitScript(({ request, owner, origin, secondNode, repeatOwner, duplicateName, gecko }) => {
     const storage = {
       chainId: '1',
       pools: JSON.stringify({
@@ -57,6 +58,9 @@ async function openApproval(browser, decimals, options = {}) {
       index: 0, address: owner, label: 'Wallet 1', groupId: 'fixture',
       groupLabel: 'Fixture', kind: 'hd', pathIndex: 0, labels: [],
     }], stealthMetas: {}, labels: [] };
+    if (duplicateName) status.accounts.push({
+      ...status.accounts[0], index: 1, address: repeatOwner, groupId: 'cold', groupLabel: 'Cold vault',
+    });
     window.__resolved = [];
     window.__setApproval = null;
     window.close = () => {};
@@ -84,7 +88,7 @@ async function openApproval(browser, decimals, options = {}) {
     Object.defineProperty(navigator, 'clipboard', {
       value: { async writeText(text) { window.__copied = text; } },
     });
-  }, { request, owner, origin, secondNode: Boolean(options.secondNode), gecko: FIREFOX });
+  }, { request, owner, origin, repeatOwner, duplicateName: options.duplicateName, secondNode: Boolean(options.secondNode), gecko: FIREFOX });
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) {
@@ -154,7 +158,7 @@ async function openApproval(browser, decimals, options = {}) {
   const sign = page.getByRole('button', { name: options.finite ? 'SIGN IT' : 'SIGN REWRITTEN', exact: true });
   try {
     if (options.finite || options.requestedAmount !== undefined) {
-      await page.getByText('WHO IS ASKING', { exact: true }).waitFor();
+      await page.getByRole('region', { name: 'Request details' }).getByText('SITE', { exact: true }).waitFor();
     } else {
       await input.waitFor();
       await page.getByRole('status').filter({ hasText: "Checking the token's decimals" }).waitFor();
@@ -202,7 +206,7 @@ async function approvalWindowFindings(browser) {
     try {
       const text = async () => (await w.page.textContent('.content')).replace(/\s+/g, ' ');
       if (options.typed) await w.page.getByText('TYPED DATA', { exact: false }).waitFor();
-      else await w.page.waitForFunction(() => !document.body.textContent.includes('SIMULATION INTENSIFIES'));
+      else await w.page.waitForFunction(() => !document.body.textContent.includes('Simulating…'));
       await check(await text(), w, text);
     } finally { await w.close(); }
   };
@@ -241,7 +245,7 @@ async function approvalWindowFindings(browser) {
   });
   try {
     plain.metadata.resolve();
-    await plain.page.getByText('this request sets the token spending limit below').waitFor();
+    await plain.page.getByText('This sets the spending limit below').waitFor();
     assert.equal((await plain.page.textContent('.content')).includes('no transfer or approval'), false);
   } finally { await plain.close(); }
   console.log('PASS a plain approval is not described as no approval');
@@ -331,6 +335,68 @@ async function approvalWindowFindings(browser) {
     executablePath: process.env.CHROME_PATH || undefined, headless: true,
   });
   try {
+    // The active account and the requested signer are both named Wallet 1.
+    const duplicate = await openApproval(browser, 6, {
+      duplicateName: true, transaction: { from: repeatOwner, to: token, data: approve(maxUint256) },
+    });
+    try {
+      const { page, sign, input, request } = duplicate;
+      duplicate.metadata.resolve();
+      await waitEnabled(page, sign);
+      const details = page.getByRole('region', { name: 'Request details' });
+      const identity = await details.innerText();
+      for (const expected of [request.origin, 'Cold vault', 'Wallet 1', repeatOwner, 'Base', 'chain 8453']) {
+        assert.ok(identity.includes(expected), 'missing approval identity: ' + expected);
+      }
+      assert.ok(!identity.includes(owner) && !identity.includes('Fixture'));
+      const warning = page.locator('.obey').filter({ hasText: 'UNLIMITED ALLOWANCE' });
+      for (const width of [390, 320]) {
+        const height = width === 390 ? 680 : 600;
+        await page.setViewportSize({ width, height });
+        const emptyMoves = page.getByText('No transfer now. This sets the spending limit below.', { exact: true });
+        assert.ok(await emptyMoves.evaluate(el => {
+          const text = el.firstChild;
+          const range = document.createRange();
+          range.setStart(text, text.length - 'below.'.length);
+          range.setEnd(text, text.length);
+          return range.getClientRects().length === 1;
+        }), 'the final word in the simulation summary must stay intact');
+        if (process.env.APPROVAL_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.APPROVAL_SHOTS, `approval-${width}.png`) });
+        }
+        const refuse = await page.getByRole('button', { name: 'REFUSE', exact: true }).boundingBox();
+        const confirm = await sign.boundingBox();
+        assert.ok(Math.abs(refuse.width - confirm.width) < 1 && Math.abs(refuse.height - confirm.height) < 1,
+          'approval and refusal must remain equal at ' + width);
+        const header = await details.boundingBox();
+        const risk = await warning.boundingBox();
+        const field = await input.boundingBox();
+        assert.ok(header.y >= 0 && header.y + header.height <= risk.y, 'show identity before risk');
+        assert.ok(risk.y + risk.height <= Math.min(height, field.y), 'keep risk visible above the limit');
+        assert.ok(await details.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+      }
+
+      // Change only the request. Never substitute the active wallet for a missing signer.
+      const show = (method, params) => page.evaluate(next => window.__setApproval(next), { ...request, method, params });
+      for (const [from, warningText] of [[undefined, 'SITE DID NOT NAME A SIGNER'], [spender, 'NOT ONE OF YOUR WALLETS']]) {
+        await show('eth_sendTransaction', [{ from, to: token }]);
+        await page.getByText(warningText, { exact: false }).waitFor();
+        assert.ok(!(await details.innerText()).includes('SIGNING AS'));
+        assert.ok(await page.getByRole('button', { name: 'SIGN IT', exact: true }).isDisabled());
+      }
+      await show('eth_signTypedData_v4', [repeatOwner, JSON.stringify({ domain: { chainId: 1 } })]);
+      await page.getByText('Ethereum (chain 1)').waitFor();
+      assert.ok((await details.innerText()).includes(repeatOwner));
+      await show('eth_requestAccounts', []);
+      await details.getByText('CONNECTING AS').waitFor();
+      assert.ok((await details.innerText()).includes(owner));
+      await show('wallet_switchEthereumChain', [{ chainId: '0x1' }]);
+      await page.getByText('NETWORK CHANGE').waitFor();
+      assert.equal(await details.locator('.approval-address').count(), 0);
+      assert.equal(await page.evaluate(() => window.__resolved.length), 0);
+      console.log('PASS approval identity: duplicate names, narrow prompts, unknown signers, typed data, connect and switch');
+    } finally { await duplicate.close(); }
+
     const factory = '0x008EbCCaE39d001200c3003c3225ce0A00690066';
     const salt = '0x' + 'ab'.repeat(32);
     const data = encodeFunctionData({
@@ -356,7 +422,9 @@ async function approvalWindowFindings(browser) {
       assert.ok(await details.evaluate(el => el.scrollWidth <= el.clientWidth
         && el.getBoundingClientRect().bottom <= [...document.querySelectorAll('button')]
           .find(b => b.textContent.trim() === 'SIGN IT').getBoundingClientRect().top));
-      await details.getByRole('button', { name: 'COPY CALLDATA' }).click();
+      const copy = details.getByRole('button', { name: 'Copy transaction calldata' });
+      assert.equal(await copy.getAttribute('data-tip'), 'Copy calldata');
+      await copy.press('Enter');
       assert.equal(await page.evaluate(() => window.__copied), data);
       assert.equal(await page.evaluate(() => window.__resolved.length), 0);
       assert.ok(ink.rpc.some(r => r.method === 'eth_call' && r.params[0].data === data));

@@ -20,6 +20,7 @@ import {
 } from '@radwallet/core';
 import { ChainIcon, useModalDialog } from '../bits.js';
 import { torOn } from '../tor.js';
+import './asset-details.css';
 
 /**
  * tokenURI points at a metadata DOCUMENT, not a picture — the image is a field
@@ -138,13 +139,13 @@ export function NftSheet() {
       if ((e.target as HTMLElement).classList.contains('drawer')) close();
     }}>
       <div
-        class="drawerbox" ref={box} role="dialog" aria-modal="true"
+        class="drawerbox collectible-detail" ref={box} role="dialog" aria-modal="true"
         aria-label={n.name} tabIndex={-1}
       >
         <div class="drawerhead">
-          <h2 class="simhead">[ {n.symbol} ]</h2>
+          <h2 class="simhead">{n.symbol}</h2>
           <span class="count">{n.count}</span>
-          <button class="x" title="close (esc)" onClick={close}>[X]</button>
+          <button class="x" aria-label="Close collection" title="close (esc)" onClick={close}>[X]</button>
         </div>
 
         <div class="drawerbody">
@@ -164,20 +165,13 @@ export function NftSheet() {
             </div>
             {hidden > 0 && (
               <div class="note">
-                showing {n.tokenIds.length} of {n.count}. scan limits can leave token IDs missing.
-                {canLoadMore ? ' Load the next page, or check a specific ID.' : ' Check a specific ID if you know it.'}
-              </div>
-            )}
-            {n.tokenIds.length === 0 && (
-              <div class="note">
-                we could read your collection balance, but could not identify the individual tokens.
+                Scan found {n.tokenIds.length} of {n.count} token IDs.
               </div>
             )}
           </div>
 
           {hidden > 0 && (
             <div class="panel">
-              <div class="hd">MISSING IDS</div>
               {canLoadMore && (
                 <button class="btn ghost block" disabled={checking} onClick={() => void loadMoreIds()}>
                   {checking ? '[ CHECKING ]' : 'LOAD MORE IDS'}
@@ -193,7 +187,7 @@ export function NftSheet() {
                   CHECK
                 </button>
               </div>
-              <div class="note">Checking an ID asks the chain who owns that token.</div>
+              <div class="note">Checks ownership on chain.</div>
             </div>
           )}
 
@@ -250,6 +244,7 @@ export function NftSheet() {
                         class="exlink" target="_blank" rel="noreferrer"
                         href={tokenExplorer}
                         title={`#${id} on ${new URL(tokenExplorer).host}`}
+                        aria-label={`View ${n.symbol} #${id} on the block explorer`}
                       >#{id} ↗</a>
                       : <span class="dim">#{id}</span>}
                   </div>
@@ -263,7 +258,7 @@ export function NftSheet() {
                     : <span class="note">no metadata link</span>}
                 </div>
                 <button
-                  class="btn ghost nftsend"
+                  class="btn ghost nftsend" aria-label={`Send ${n.symbol} #${id}`}
                   onClick={() => {
                     openNft.value = null;
                     openSend({
@@ -275,10 +270,6 @@ export function NftSheet() {
               </div>
             );
           })}
-        </div>
-
-        <div class="drawerfoot">
-          <div class="note center">read from the chain</div>
         </div>
       </div>
     </div>

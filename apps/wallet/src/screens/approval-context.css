@@ -1,0 +1,9 @@
+.panel.approval-context{margin:4px 0; padding:2px 8px; line-height:1.25; overflow-wrap:anywhere}
+.approval-context > div{display:flex; align-items:baseline; flex-wrap:wrap; gap:3px 6px; padding:5px 0}
+.approval-context > div + div{border-top:1px dashed #333}
+.panel.approval-context .hd{background:none; color:#bbb; font:inherit; font-size:12px; margin:0; padding:0}
+.txdetails .calldata-header{display:flex; align-items:center; justify-content:space-between; gap:6px}
+.txdetails .calldata-header .iconbtn{font-size:18px; color:var(--yl)}
+.approval-context .approval-address{flex-basis:100%; user-select:all}
+.tx-preview .simrow .dir{flex:0 0 70px}
+.tx-preview .simrow .what,.approval-moves .simrow .what{min-width:0; word-break:normal; overflow-wrap:anywhere}

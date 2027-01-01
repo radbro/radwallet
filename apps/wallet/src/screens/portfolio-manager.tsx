@@ -1,10 +1,10 @@
 import { useRef, useState } from 'preact/hooks';
 import { portfolioAddress } from '@radwallet/core';
-import { useModalDialog } from '../bits.js';
+import { IconBtn, useModalDialog } from '../bits.js';
 import { accounts, portfolioWallets } from '../state.js';
 import {
   ALL_WALLETS, deletePortfolio, portfolioSettings, removeWallets, savePortfolio, saveWatch,
-  selectPortfolio, type NamedPortfolio, type PortfolioWallet, type Watch,
+  selectPortfolio, updateSelection, type NamedPortfolio, type PortfolioWallet, type Watch,
 } from '../portfolio-settings.js';
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
@@ -19,8 +19,21 @@ export function CheckRow({ label, title, detail, checked, mixed, onChange }: {
   </label>;
 }
 
-export function WalletChecks({ wallets, query, included, toggle }: {
-  wallets: PortfolioWallet[]; query: string; included: (id: string) => boolean; toggle: (ids: string[]) => void;
+export function matchingWallets(wallets: PortfolioWallet[], query: string) {
+  return wallets.filter((a) => `${a.groupLabel} ${a.label} ${a.address} ${a.labels.join(' ')}`.toLowerCase().includes(query));
+}
+
+export function SelectionActions({ count, searching, select }: {
+  count: number; searching: boolean; select: (all: boolean) => void;
+}) {
+  return <div class="portfolio-filter-actions">
+    <button disabled={!count} onClick={() => select(true)}>{searching ? `Select ${count}` : 'Select all'}</button>
+    <button disabled={!count} onClick={() => select(false)}>{searching ? `Clear ${count}` : 'Clear selection'}</button>
+  </div>;
+}
+
+export function WalletChecks({ wallets, included, toggle }: {
+  wallets: PortfolioWallet[]; included: (id: string) => boolean; toggle: (ids: string[]) => void;
 }) {
   const groups = new Map<string, PortfolioWallet[]>();
   for (const wallet of wallets) {
@@ -29,15 +42,13 @@ export function WalletChecks({ wallets, query, included, toggle }: {
   }
   return <>{[...groups].map(([id, group]) => {
     const title = group[0].groupLabel;
-    const members = group.filter((a) => `${title} ${a.label} ${a.address} ${a.labels.join(' ')}`.toLowerCase().includes(query));
-    if (!members.length) return null;
     const ids = group.map((a) => a.address.toLowerCase());
     const count = ids.filter(included).length;
     return <section class="portfolio-filter-group" key={id}>
       <CheckRow label={`Include ${title}`} title={title}
-        detail={`${count}/${ids.length} wallets${id === 'imported' ? ' · imported keys' : ''}`}
+        detail={`${count}/${ids.length} wallet${ids.length === 1 ? '' : 's'}${id === 'imported' ? ' · imported keys' : ''}`}
         checked={count === ids.length} mixed={count > 0 && count < ids.length} onChange={() => toggle(ids)} />
-      <div class="portfolio-filter-members">{members.map((a) => <CheckRow key={a.address}
+      <div class="portfolio-filter-members">{group.map((a) => <CheckRow key={a.address}
         label={`Include wallet ${a.label} ${short(a.address)}`} title={a.label} detail={short(a.address)}
         checked={included(a.address.toLowerCase())} onChange={() => toggle([a.address.toLowerCase()])} />)}</div>
     </section>;
@@ -73,19 +84,21 @@ export function PortfolioManager({ onClose }: { onClose: () => void }) {
             <div class="portfolio-choice" key={row.name}>
               <button class="portfolio-open" aria-pressed={row.name === selected} disabled={busy}
                 onClick={() => save(selectPortfolio(row.name))}>
-                <b>{row.name || ALL_WALLETS}</b>
-                <small>{row.members.length} wallet{row.members.length === 1 ? '' : 's'}{row.name === selected && ' · selected'}</small>
+                <b>{row.name || ALL_WALLETS}{row.name === selected && <span aria-hidden="true"> ✓</span>}</b>
+                <small>{row.members.length} wallet{row.members.length === 1 ? '' : 's'}</small>
               </button>
-              {row.name && <button class="act" aria-label={`Edit ${row.name}`}
-                onClick={() => edit({ kind: 'portfolio', item: portfolios.find((p) => p.name === row.name) })}>Edit</button>}
+              {row.name && <IconBtn glyph="✎" tip="Edit portfolio" label={`Edit ${row.name}`}
+                onClick={() => edit({ kind: 'portfolio', item: portfolios.find((p) => p.name === row.name) })} />}
             </div>)}
           <button class="btn ghost block" onClick={() => edit({ kind: 'portfolio' })}>+ New portfolio</button>
           <h3>Watch only</h3>
-          <p class="note">Track an address or public key without signing access.</p>
+          <p class="note">No signing access.</p>
           {watches.map((watch) => <div class="portfolio-choice" key={watch.address}>
-            <div><b>{watch.label || short(watch.address)}</b><small>{watch.address}</small></div>
-            <button class="act" aria-label={`Edit watch ${watch.label || short(watch.address)}`}
-              onClick={() => edit({ kind: 'watch', item: watch })}>Edit</button>
+            <button class="portfolio-open portfolio-watch" aria-label={`Edit watch ${watch.label || short(watch.address)}`}
+              title="Edit watch" onClick={() => edit({ kind: 'watch', item: watch })}>
+              <span><b>{watch.label || short(watch.address)}</b><small>{watch.address}</small></span>
+              <span aria-hidden="true">✎</span>
+            </button>
           </div>)}
           <button class="btn ghost block" onClick={() => edit({ kind: 'watch' })}>+ Track wallet</button>
         </div>}
@@ -106,11 +119,10 @@ function EditorForm({ editor, cancel, save, busy }: {
   const [confirm, setConfirm] = useState(false);
   const address = portfolioAddress(input);
   const owned = accounts.value.some((a) => a.address.toLowerCase() === address?.toLowerCase());
-  const toggle = (ids: string[]) => {
-    const next = new Set(members);
-    const remove = ids.every((id) => next.has(id));
-    for (const id of ids) { if (remove) next.delete(id); else next.add(id); }
-    setMembers([...next]);
+  const query = search.trim().toLowerCase();
+  const matches = matchingWallets(portfolioWallets.value, query);
+  const toggle = (ids: string[], include = !ids.every((id) => members.includes(id))) => {
+    setMembers(updateSelection(members, ids, include));
   };
   const submit = () => {
     if (editor.kind === 'portfolio') {
@@ -132,11 +144,10 @@ function EditorForm({ editor, cancel, save, busy }: {
         {nameField}
         <input class="field search" aria-label="Search wallets" placeholder="Search wallets" value={search}
           onInput={(e) => setSearch(e.currentTarget.value)} />
-        <div class="portfolio-filter-actions">
-          <button onClick={() => setMembers(portfolioWallets.value.map((a) => a.address.toLowerCase()))}>Select all</button>
-          <button onClick={() => setMembers([])}>Clear selection</button>
-        </div>
-        <WalletChecks wallets={portfolioWallets.value} query={search.trim().toLowerCase()}
+        <SelectionActions count={matches.length} searching={!!query}
+          select={(all) => toggle(matches.map((a) => a.address.toLowerCase()), all)} />
+        {query && !matches.length && <p class="empty note">No matches.</p>}
+        <WalletChecks wallets={matches}
           included={(id) => members.includes(id)} toggle={toggle} />
       </> : <>
         {!editor.item && <>

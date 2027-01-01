@@ -1,0 +1,24 @@
+.broadcasts,.broadcast-row{min-width:0; overflow-wrap:anywhere}
+.broadcast-row{scroll-margin-block:18px 72px; line-height:1.45}
+.broadcast-row + .broadcast-row{border-top:1px dashed #666; padding-top:10px}
+.broadcast-row .txlink{display:block; text-align:left; user-select:all; margin:6px 0}
+.broadcast-row strong{color:#fff}
+.broadcast-summary{display:flex; justify-content:space-between; flex-wrap:wrap; gap:0 8px}
+.broadcast-row a.txlink{position:relative; padding-right:1.5em}
+.broadcast-row a.txlink::after{content:'↗'; position:absolute; top:0; right:0; color:var(--yl)}
+.hash-actions{container:hash-actions / inline-size; position:relative; display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:2px}
+.hash-actions .iconbtn{font-size:18px; color:#ddd; display:inline-grid; place-items:center; text-decoration:none}
+.hash-actions .iconbtn:hover,.hash-actions .iconbtn:focus-visible{color:var(--yl)}
+.hash-actions .iconbtn:disabled{color:#666}
+.hash-actions .tip::after{right:0; top:auto; bottom:100%; transform:none; letter-spacing:0}
+@container hash-actions (max-width:199px){
+  .hash-actions .tip::after{white-space:normal; max-width:72cqi}
+}
+/* Keep the focused action's tip off the hash when the row has room.
+   In narrow layouts it opens above the icons, away from the resend warning. */
+@container hash-actions (min-width:200px){
+  .hash-actions .tip{position:static}
+  .hash-actions .tip::after{left:0; right:auto; top:50%; bottom:auto; transform:translateY(-50%);
+    max-width:calc(100% - 3 * var(--tap-size,44px) - 8px); white-space:normal}
+}
+.broadcast-row .red{color:var(--red); font-weight:bold}

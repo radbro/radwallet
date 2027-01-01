@@ -1,0 +1,33 @@
+.collections .collections-head{display:flex; align-items:center; justify-content:space-between}
+.collections-head .iconbtn{font-size:19px}
+.collections-head .tip::after{letter-spacing:0}
+.collections .simhead,.collections .chainhead,.collections .nftids{overflow-wrap:anywhere}
+body[data-ui-scale=large] .collections{padding:4px 8px}
+body[data-ui-scale=large] .collections .simhead{margin:0; font-size:14px}
+body[data-ui-scale=large] .collections .chainblock{margin-top:4px}
+body[data-ui-scale=large] .collections .nftrow{padding:4px; gap:4px}
+.collections .nftrow .amt{white-space:nowrap}
+.collections .manage .act,.collectible-detail .nftsend{min-height:var(--tap-size,44px)}
+.asset-detail,.collectible-detail{overflow-wrap:anywhere; container:asset-sheet / inline-size}
+.asset-detail .drawerhead .simhead,.collectible-detail .drawerhead .simhead{
+  min-width:0; max-height:3em; overflow:auto;
+}
+.asset-detail .assethead .exlink,.collectible-detail .nftmeta .exlink{display:inline-block}
+.asset-detail .assethead .abal{font-size:18px; font-weight:bold}
+.asset-detail .asset-worth{font-size:14px; color:#fff}
+.asset-detail .prow,.asset-detail .sparkfoot,.collectible-detail .nftitem{flex-wrap:wrap}
+.asset-detail .pricebox{min-height:65px}
+.asset-detail .pricebox .pooltag{border:none; padding:0; letter-spacing:0}
+.asset-detail .pooltag.tip::after{width:180px; max-width:calc(100cqw - 34px); white-space:normal}
+.collectible-detail .nftmeta .note{word-break:normal}
+.collectible-detail .nftitem .nftitemtext{flex-basis:92px}
+
+@container asset-sheet (max-width:220px){
+  .asset-detail .drawerhead,.collectible-detail .drawerhead,
+  .asset-detail .drawerfoot{padding:4px 6px}
+  .asset-detail .drawerfoot .btnrow{margin-top:0; gap:4px; flex-direction:row; flex-wrap:wrap}
+  .asset-detail .drawerfoot .btn{padding:4px 2px; min-height:var(--tap-size,44px); font-size:12px}
+  .asset-detail .assethead .abal{font-size:15px}
+  .asset-detail .prow{gap:2px}
+  .asset-detail .chartnote .btn,.collectible-detail .artrow .btn{padding:6px; font-size:12px}
+}

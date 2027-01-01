@@ -94,3 +94,53 @@ export async function resolveArt(tokenUri: string, gate: MediaGate): Promise<str
     return null;
   }
 }
+
+/**
+ * A portrait is fetched once, by PREVIEW. Return bytes so the UI can store
+ * just a local thumbnail. Never make the user's saved portrait a tracking URL.
+ */
+export async function portraitArtwork(
+  uri: string, type: 'image' | 'metadata', gate: MediaGate, signal: AbortSignal,
+): Promise<Blob | null> {
+  if (!gate.allowed || gate.gatewayOnly || signal.aborted) return null;
+  async function read(source: string, limit: number): Promise<Blob> {
+    const inline = /^data:(?:image\/(?:png|jpeg|gif|webp|avif|svg\+xml)|application\/json)[;,]/i.test(source);
+    const href = inline ? source : toLoadableUrl(source, gate.gateway);
+    if (!href || href.length > (inline ? 2 * limit : 8192)) throw new Error('Invalid artwork link.');
+    const url = new URL(href);
+    // Remote metadata is untrusted. Reject credentials, IP literals, local
+    // names and redirects. Even a public host could redirect to a local one.
+    if (!inline && (url.protocol !== 'https:' || url.username || url.password || url.port
+      || !url.hostname.includes('.') || /(?:\.local|\.localhost|\.internal|\.\d+|\.)$/i.test(url.hostname))) {
+      throw new Error('Use a public HTTPS or IPFS link.');
+    }
+    const response = await fetch(href, {
+      signal, credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', cache: 'no-store',
+    });
+    if (!response.ok || !response.body) throw new Error('No artwork returned.');
+    const reader = response.body.getReader();
+    const chunks: BlobPart[] = [];
+    let length = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > limit) {
+        await reader.cancel();
+        throw new Error('Artwork too large.');
+      }
+      chunks.push(value);
+    }
+    return new Blob(chunks, { type: response.headers.get('content-type')?.split(';')[0] });
+  }
+
+  let src = uri.trim();
+  if (type === 'metadata' && !src.startsWith('data:image/')) {
+    const metadata = await read(src, 1024 * 1024);
+    const image = imageFromMetadata(JSON.parse(await metadata.text()), gate.gateway);
+    if (signal.aborted) return null;
+    if (!image) throw new Error('Use a public HTTPS or IPFS link.');
+    src = image;
+  }
+  return read(src, 8 * 1024 * 1024);
+}

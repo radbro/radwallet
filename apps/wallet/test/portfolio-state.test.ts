@@ -37,7 +37,7 @@ import {
 } from '../src/state.ts';
 import {
   cleanPortfolioSettings, deletePortfolio, hydratePortfolioSettings, portfolioFilters,
-  portfolioSettings, removeWallets, savePortfolio, saveWatch, selectPortfolio, setFilters,
+  portfolioSettings, removeWallets, savePortfolio, saveWatch, selectPortfolio, setFilters, updateSelection,
 } from '../src/portfolio-settings.js';
 import { kv } from '../src/storage.js';
 
@@ -396,4 +396,27 @@ test('watch-only RPC results never enter vault totals or HOME, even when members
     portfolioSettings.value = cleanPortfolioSettings(null);
     resetPortfolioState();
   }
+});
+
+test('filtered selections merge with newer hidden rows in the saved portfolio', async (t) => {
+  let stored = JSON.stringify({ excludedChains: [1] });
+  t.mock.method(kv, 'get', async () => stored);
+  t.mock.method(kv, 'set', async (_key: string, value: string) => { stored = value; });
+  t.after(() => { portfolioSettings.value = cleanPortfolioSettings(null); });
+  await hydratePortfolioSettings();
+  await savePortfolio('', 'Shared', [ADDRESS, WATCH]);
+  // A second window excluded Ethereum and a wallet after this sheet opened.
+  const newer = JSON.parse(stored);
+  newer.portfolios[0].excludedChains = [1];
+  newer.portfolios[0].excludedWallets = [WATCH.toLowerCase()];
+  stored = JSON.stringify(newer);
+  await setFilters((p) => ({
+    excludedChains: updateSelection(p.excludedChains, [8453], true),
+    excludedWallets: updateSelection(p.excludedWallets, [ADDRESS], false),
+  }));
+  assert.deepEqual(portfolioFilters.value.excludedChains, [1, 8453]);
+  assert.deepEqual(portfolioFilters.value.excludedWallets, [WATCH.toLowerCase()]);
+  await selectPortfolio('');
+  assert.deepEqual(portfolioFilters.value.excludedChains, [1]);
+  assert.deepEqual(portfolioFilters.value.excludedWallets, []);
 });

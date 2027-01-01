@@ -1,0 +1,104 @@
+/* The wallet can be a narrow sidebar even on a large desktop. Measure its
+   actual space after the owner has chosen their text size. */
+.home-account{container-type:inline-size}
+.home-account .acctbar{--wallet-portrait-size:56px; padding:0 0 6px; gap:4px 8px; flex-wrap:wrap}
+.acctdetails{flex:1; min-width:0}
+.acctline{display:flex; align-items:center}
+.home-account .acctline button.who{min-width:0; text-align:left; line-height:1.2}
+.acctline .acctsub{display:block; padding:0 0 2px; font-size:11px;
+  font-weight:normal; color:#b8b8b8; overflow:hidden; text-overflow:ellipsis}
+.acctname{display:flex; align-items:center; gap:5px}
+.acctname span{overflow:hidden; text-overflow:ellipsis}
+.home-account .acctaddress .addrcopy{padding:0; min-height:var(--tap-size,44px);
+  border:0; font-size:12px; letter-spacing:0; text-decoration:underline dotted #888;
+  text-underline-offset:4px}
+.home-account .acctaddress .addrex{min-width:var(--tap-size,44px); min-height:var(--tap-size,44px);
+  justify-content:center; margin-left:auto; font-size:16px}
+.home-account .acctbar .acctrefresh{margin:0}
+.home-account .key-warning{flex-basis:100%; grid-column:1/-1; color:var(--yl2)}
+
+.home-account .sitebar{display:grid; grid-template-columns:auto minmax(0,1fr) auto auto;
+  gap:0 3px; padding:2px 0 2px 4px; margin:0}
+.home-account .sitebar.quiet{grid-template-columns:1fr auto}
+.home-account .sitebar .hostname{white-space:normal; overflow-wrap:anywhere}
+.home-account .sitebar .state{overflow-wrap:anywhere; color:#aaa}
+.home-account .sitebar .act{min-width:var(--tap-size,44px); min-height:var(--tap-size,44px);
+  font-size:12px; overflow-wrap:anywhere}
+.home-account .sitebar .refresh,.home-account .acctaddress :is(.addrex,.acctrefresh){
+  font-size:18px; color:#ddd;
+}
+.home-account :is(.sitebar .refresh,.acctaddress .addrex,.acctrefresh):is(:hover,:focus-visible){color:var(--yl)}
+.home-account .tip::after{max-width:100cqi; white-space:normal; overflow-wrap:anywhere}
+.home-account .tip:not(.below)::after{top:100%; right:0; transform:none; width:max-content; max-width:75cqi}
+.home-account .sitebar .site-action{border:1px solid var(--yl); color:var(--yl);
+  font-weight:bold; max-width:9em; text-decoration:none; padding:2px 4px}
+.home-account .sitebar .site-action:hover{background:var(--yl); color:#000}
+.home-account .sitebar .danger{border-color:#777; color:#fff}
+.home-account .sitebar .danger:hover{background:var(--red); color:#fff}
+/* The first action changes what the site can see. The second only changes the wallet view. */
+.home-account .sitebar.mismatch{grid-template-columns:auto minmax(0,1fr) auto}
+.home-account .sitebar.mismatch .refresh{grid-row:1; grid-column:3}
+.home-account .sitebar.mismatch .site-action,.home-account .sitebar.mismatch .switch-wallet{
+  grid-column:1/-1; margin:2px 4px 0 0; max-width:none; text-align:center; text-wrap:balance;
+}
+.home-account .sitebar.mismatch .switch-wallet{color:var(--yl)}
+
+.acctnetwork{position:relative; display:flex; align-items:center; justify-content:space-between; gap:6px;
+  padding:4px 0; margin-bottom:6px; border-bottom:1px solid #333; color:#bbb; font-size:11px}
+.acctnetwork strong{display:block; color:var(--yl)}
+.acctnetwork .active-network{flex:0 1 auto; border-color:transparent; padding-right:4px;
+  margin-left:auto; font-weight:bold; justify-content:flex-end}
+.acctnetwork .active-network::after{content:""; position:absolute; inset:0}
+.acctnetwork:hover{border-color:var(--yl)}
+.acctnetwork .choicevalue{white-space:normal; overflow-wrap:anywhere}
+
+@container (width < 260px){
+  .home-account .acctbar{--wallet-portrait-size:44px; gap:5px}
+  .home-account .acctline button.who{font-size:14px}
+}
+@container (width < 224px){
+  .home-account .sitebar:not(.quiet){grid-template-columns:auto minmax(0,1fr) auto}
+  .home-account .sitebar .site-action{grid-column:1/-1; grid-row:2; max-width:none; margin:2px 6px 2px 0}
+  .home-account .sitebar .refresh{grid-row:1; grid-column:-2/-1}
+}
+@container (width < 230px){
+  .acctnetwork>span{max-width:7ch}
+}
+@container (width < 200px){
+  .acctnetwork{display:block}
+  .acctnetwork>span{max-width:none; display:flex; justify-content:space-between; flex-wrap:wrap}
+  .acctnetwork .active-network{width:100%; padding-inline:0; gap:4px}
+  .home-account .acctbar{display:grid; grid-template-columns:auto minmax(0,1fr)}
+  .acctdetails{display:contents}
+  .acctaddress{grid-column:1/-1}
+  .acctline:first-child{flex-wrap:wrap; justify-content:flex-end}
+  .acctline button.who{flex-basis:100%}
+  .home-account .acctaddress .addrcopy{white-space:normal; overflow-wrap:anywhere}
+}
+
+/* Keep the filter and Add Asset above the tabs in a short popup. Leave the
+   tap targets at full size and tighten the space between rows instead. */
+@media (max-height: 700px) {
+  .content:has(> .home-account){padding-top:7px}
+  .home-account .acctbar{padding-bottom:2px}
+  .acctnetwork{padding-block:0; margin-bottom:4px}
+  .balance.home-account .acrossline{margin-top:1px}
+  .home-account + .actions{margin:7px 0 3px}
+  .actions + .listbar.asset-bar{margin-top:2px; padding-block:3px}
+}
+@media (max-height: 630px) {
+  .home-account > .center{display:flex; flex-wrap:wrap; justify-content:center;
+    align-items:center; column-gap:8px}
+  .balance.home-account .big{width:100%; line-height:1.2}
+  .balance.home-account .native{margin-top:0; letter-spacing:.5px}
+  .home-account + .actions .tile{min-height:max(48px,var(--tap-size,44px)); padding-block:5px}
+}
+
+/* At 180% the sidebar can be just 120 layout pixels wide. */
+body[data-ui-scale='large'] .home-account + .actions{
+  grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px; container-type:inline-size;
+}
+body[data-ui-scale='large'] .home-account + .actions .tile{padding-inline:0}
+body[data-ui-scale='large'] .home-account + .actions .tile .lb{
+  font-size:min(11px,6.9cqi); letter-spacing:0;
+}

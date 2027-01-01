@@ -10,10 +10,11 @@ import {
   valueAllWallets, valuingWallets, walletValueProgress, usdRate, usdRateError, usd, sayError,
 } from '../state.js';
 import {
-  portfolioSettings, portfolioFilters, updatePortfolioView, setFilters, EMPTY_FILTERS,
+  portfolioSettings, portfolioFilters, updatePortfolioView, setFilters, updateSelection, EMPTY_FILTERS,
 } from '../portfolio-settings.js';
-import { PortfolioManager, WalletChecks, CheckRow } from './portfolio-manager.js';
+import { PortfolioManager, WalletChecks, CheckRow, matchingWallets, SelectionActions } from './portfolio-manager.js';
 import { IconBtn, useModalDialog } from '../bits.js';
+import './portfolio-tools.css';
 
 const COLORS = ['#ffe000', '#fff27a', '#39ff14', '#b26bff', '#9be7ff'];
 const OTHER_COLOR = '#8d8d8d';
@@ -73,7 +74,7 @@ function Donut({ rows, total, label, value }: { rows: PortfolioRow[]; total: num
       })}
     </svg>
     <div class="portfolio-chart-center">
-      <span>{label}</span>
+      {label && <span>{label}</span>}
       <strong class="portfolio-total" aria-live="polite" title={value} style={{ fontSize: `${Math.min(16, 142 / Math.max(1, value.length))}px` }}>{value}</strong>
     </div>
   </div>;
@@ -131,18 +132,24 @@ function PortfolioFilters({ onClose }: { onClose: () => void }) {
   const [search, setSearch] = useState('');
   const settings = portfolioFilters.value;
   const q = search.trim().toLowerCase();
+  const wallets = matchingWallets(portfolioMembers.value, q);
   const assets = [...new Map(portfolioHoldings.value.map((h) => [keyOf(h), h])).values()]
+    .filter((a) => `${a.symbol} ${a.name} ${a.address ?? ''} ${network(a.chainId)}`.toLowerCase().includes(q))
     .sort((a, b) => a.symbol.localeCompare(b.symbol) || (a.chainId ?? 1) - (b.chainId ?? 1));
-  const toggle = (kind: 'excludedWallets' | 'excludedAssets', ids: string[]) => {
-    const excluded = new Set(settings[kind]);
-    const allIncluded = ids.every((id) => !excluded.has(id));
-    for (const id of ids) { if (allIncluded) excluded.add(id); else excluded.delete(id); }
-    changeFilters({ [kind]: [...excluded] });
+  const networks = SCAN_CHAIN_IDS.filter((id) => network(id).toLowerCase().includes(q));
+  const walletCount = buildPortfolioView(portfolioHoldings.value, portfolioMembers.value, settings, 'assets').walletCount;
+  const count = tab === 'Wallets' ? wallets.length : tab === 'Assets' ? assets.length : networks.length;
+  const toggle = (kind: 'excludedWallets' | 'excludedAssets', ids: string[], include?: boolean) => {
+    const exclude = include === undefined ? ids.every((id) => !settings[kind].includes(id)) : !include;
+    changeFilters((current) => ({ [kind]: updateSelection(current[kind], ids, exclude) }));
+  };
+  const setNetworks = (ids: number[], include: boolean) => {
+    changeFilters((current) => ({ excludedChains: updateSelection(current.excludedChains, ids, !include) }));
   };
   const selectTab = (all: boolean) => {
-    if (tab === 'Wallets') changeFilters({ excludedWallets: all ? [] : portfolioMembers.value.map((a) => a.address.toLowerCase()) });
-    if (tab === 'Assets') changeFilters({ excludedAssets: all ? [] : assets.map(keyOf) });
-    if (tab === 'Networks') changeFilters({ excludedChains: all ? [] : [...SCAN_CHAIN_IDS] });
+    if (tab === 'Wallets') toggle('excludedWallets', wallets.map((a) => a.address.toLowerCase()), all);
+    if (tab === 'Assets') toggle('excludedAssets', assets.map(keyOf), all);
+    if (tab === 'Networks') setNetworks(networks, all);
   };
   return <div class="drawer portfolio-filters" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div class="drawerbox" ref={dialog} role="dialog" aria-modal="true" aria-label="Portfolio filters" tabIndex={-1}>
@@ -154,23 +161,23 @@ function PortfolioFilters({ onClose }: { onClose: () => void }) {
       <div class="drawerfilters">
         <input class="field search" aria-label={`Search ${tab.toLowerCase()}`} placeholder={`Search ${tab.toLowerCase()}`}
           value={search} onInput={(event) => setSearch(event.currentTarget.value)} />
-        <div class="portfolio-filter-actions"><button onClick={() => selectTab(true)}>Select all</button><button onClick={() => selectTab(false)}>Clear selection</button></div>
+        <SelectionActions count={count} searching={!!q} select={selectTab} />
       </div>
       <div class="drawerbody">
-        {tab === 'Wallets' && <WalletChecks wallets={portfolioMembers.value} query={q}
+        {q && !count && <p class="empty note">No matches.</p>}
+        {tab === 'Wallets' && <WalletChecks wallets={wallets}
           included={(id) => !settings.excludedWallets.includes(id)} toggle={(ids) => toggle('excludedWallets', ids)} />}
-        {tab === 'Assets' && assets.filter((a) => `${a.symbol} ${a.name} ${a.address ?? ''} ${network(a.chainId)}`.toLowerCase().includes(q)).map((a) =>
+        {tab === 'Assets' && assets.map((a) =>
           <CheckRow key={keyOf(a)} label={`Include asset ${a.symbol} on ${network(a.chainId)}`} title={a.symbol}
             detail={`${network(a.chainId)}${a.address ? ` · ${short(a.address)}` : ' · native'}`}
             checked={!settings.excludedAssets.includes(keyOf(a))} onChange={() => toggle('excludedAssets', [keyOf(a)])} />)}
-        {tab === 'Assets' && assets.length === 0 && <p class="empty note">No assets loaded yet.</p>}
-        {tab === 'Networks' && SCAN_CHAIN_IDS.filter((id) => network(id).toLowerCase().includes(q)).map((id) =>
+        {tab === 'Assets' && !q && assets.length === 0 && <p class="empty note">No assets loaded yet.</p>}
+        {tab === 'Networks' && networks.map((id) =>
           <CheckRow key={id} label={`Include network ${network(id)}`} title={network(id)} checked={!settings.excludedChains.includes(id)}
-            onChange={() => changeFilters({ excludedChains: settings.excludedChains.includes(id)
-              ? settings.excludedChains.filter((value) => value !== id) : [...settings.excludedChains, id] })} />)}
+            onChange={() => setNetworks([id], settings.excludedChains.includes(id))} />)}
       </div>
       <div class="drawerfoot">
-        <div class="portfolio-filter-summary">{buildPortfolioView(portfolioHoldings.value, portfolioMembers.value, settings, 'assets').walletCount} wallets included · changes apply immediately</div>
+        <div class="portfolio-filter-summary">{walletCount} wallet{walletCount === 1 ? '' : 's'}<span> · applies immediately</span></div>
         <div class="btnrow"><button class="btn ghost" onClick={() => {
           changeFilters(EMPTY_FILTERS); setSearch('');
         }}>Reset filters</button><button class="btn" onClick={onClose}>Done</button></div>
@@ -204,17 +211,22 @@ export function Portfolio() {
   const colors = new Map(view.rows.filter((r) => r.ethValue > 0).map((row, index) => [row.id, COLORS[index] ?? OTHER_COLOR]));
   return <>
     <main class="content portfolio-page">
-      <div class="portfolio-heading"><h1 class={settings.selected ? 'named' : undefined} title={settings.selected || 'All wallets'}>{settings.selected || 'Portfolio'}</h1>
-        <button class="act portfolio-manage" aria-label="Manage portfolios" onClick={() => setManaging(true)}>Manage</button>
-        <div class="portfolio-currency" role="group" aria-label="Portfolio value currency">
-          {(['usd', 'eth'] as const).map((currency) => <button key={currency} aria-pressed={settings.currency === currency}
-            onClick={() => void updatePortfolioView({ currency }).catch(sayError)}>{currency.toUpperCase()}</button>)}
+      <div class="portfolio-heading">
+        <h1 class={settings.selected ? 'named' : undefined} title={settings.selected || 'All wallets'}>{settings.selected || 'Portfolio'}</h1>
+        <div class="portfolio-tools">
+          <button class="act portfolio-manage" aria-label="Manage portfolios" onClick={() => setManaging(true)}>Manage</button>
+          <div class="portfolio-currency" role="group" aria-label="Portfolio value currency">
+            {(['usd', 'eth'] as const).map((currency) => <button key={currency} aria-pressed={settings.currency === currency}
+              onClick={() => void updatePortfolioView({ currency }).catch(sayError)}>{currency.toUpperCase()}</button>)}
+          </div>
         </div>
       </div>
       <div class="portfolio-scope"><span>{view.walletCount} wallet{view.walletCount === 1 ? '' : 's'} · {view.assetCount} asset{view.assetCount === 1 ? '' : 's'}</span>
         <span class="portfolio-scope-actions">
           <IconBtn glyph="↻" tip="Refresh portfolio" disabled={refreshing} onClick={refreshNow} />
-          <button class="btn ghost" aria-label="FILTERS" onClick={() => setFiltersOpen(true)}>FILTERS{filtered ? ' •' : ''}</button>
+          <IconBtn glyph="" className={filtered ? 'portfolio-funnel active' : 'portfolio-funnel'}
+            tip={filtered ? 'Filters active' : 'Filters'} label="FILTERS" expanded={filtersOpen}
+            onClick={() => setFiltersOpen(true)} />
         </span>
       </div>
       <div class="portfolio-grouping" role="group" aria-label="Portfolio breakdown">
@@ -222,7 +234,7 @@ export function Portfolio() {
           onClick={() => { void updatePortfolioView({ groupBy }).catch(sayError); setExpanded(null); }}>{label}</button>)}
       </div>
       <Donut rows={view.rows} total={view.totalEth} value={total}
-        label={!loaded ? (refreshing ? 'LOADING' : 'NOT LOADED') : errors.length ? 'PARTIAL TOTAL' : 'SELECTED TOTAL'} />
+        label={!loaded ? (refreshing ? 'LOADING' : 'NOT LOADED') : errors.length ? 'PARTIAL TOTAL' : filtered ? 'FILTERED' : ''} />
       {usdUnavailable && loaded && (usdRateError.value
         ? <details class="portfolio-notice"><summary>USD price unavailable. Select ETH to view values.</summary>
           <p>{usdRateError.value}</p>
@@ -249,8 +261,10 @@ export function Portfolio() {
       </div>
       <footer class="portfolio-footer">
         <div>
-          {view.unpricedAssetCount > 0 && <span>{view.unpricedAssetCount} unpriced assets <button class="act" aria-expanded={reviewUnpriced}
-            onClick={() => setReviewUnpriced(!reviewUnpriced)}>Review</button></span>}
+          {view.unpricedAssetCount > 0 && <button class="act" aria-expanded={reviewUnpriced}
+            onClick={() => setReviewUnpriced(!reviewUnpriced)}>
+            {view.unpricedAssetCount} unpriced asset{view.unpricedAssetCount === 1 ? '' : 's'} <span aria-hidden="true">{reviewUnpriced ? '⌄' : '›'}</span>
+          </button>}
           <small role="status">{refreshing ? `Refreshing ${walletValueProgress.value ?? ''}`
             : !loaded ? 'No snapshot yet' : portfolioStale.value
               ? (Object.keys(portfolioErrors.value).length ? 'Some reads failed · refresh to retry' : 'Balances changed · refresh')
@@ -258,7 +272,7 @@ export function Portfolio() {
         </div>
       </footer>
       {reviewUnpriced && unpriced.length > 0 && <div class="portfolio-unpriced">
-        <p class="note">These quantities are held, but have no price. They are excluded from the total and chart.</p>
+        <p class="note">The total and chart exclude unpriced holdings.</p>
         {unpriced.map((holding) => <div key={`${holding.walletAddress}:${keyOf(holding)}`}>
           <b>{formatAmount(formatUnits(holding.raw, holding.decimals))} {holding.symbol}</b>
           <span>{network(holding.chainId)} · {holding.walletLabel} · {holding.groupLabel}</span>

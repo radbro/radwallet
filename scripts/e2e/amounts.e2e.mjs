@@ -130,7 +130,7 @@ try {
   }, { token });
   const amount = page.getByPlaceholder('amount in USDC');
   const destination = page.getByPlaceholder('0x… or name.eth');
-  const simulate = page.getByRole('button', { name: 'SIMULATE FIRST (ALWAYS)', exact: true });
+  const simulate = page.getByRole('button', { name: 'SIMULATE', exact: true });
   await destination.fill(recipient);
   await amount.fill('1.0000009');
   assert.equal(await simulate.isEnabled(), false, 'unrepresentable send amount must be refused');
@@ -220,6 +220,7 @@ try {
   await page.getByRole('button', { name: 'SIGN & SEND', exact: true }).click();
   const doubt = page.getByRole('dialog').filter({ hasText: 'NO CLEAR ANSWER FROM THE NODE' });
   await doubt.waitFor();
+  assert.equal(await doubt.locator('.broadcasts .hd').innerText(), 'TRANSACTION STATUS');
   assert.ok((await doubt.innerText()).includes('c'.repeat(64)), 'the hash is on screen');
   assert.equal(await page.getByRole('button', { name: 'SIGN & SEND', exact: true }).count(), 0, 'the same payment is not offered again');
   assert.equal(await page.evaluate(() => window.__sends.length), before + 1);
@@ -289,9 +290,10 @@ try {
   assert.equal(drained.nativeEth, 0, 'a drained ETH row has no value left');
   assert.equal(drained.totalEth, 0.05, 'and the total drops to the kept token');
   await page.evaluate(() => { window.__state.screen.value = 'home'; });
-  const banner = page.locator('.chainerr').first();
-  await banner.waitFor();
-  assert.match(await banner.textContent(), /could not read tokens on /, 'HOME names the read that failed');
+  const log = page.getByRole('button', { name: /^Wallet log.*Balances may be stale/ });
+  await log.click();
+  assert.match(await page.locator('#wallet-log-list').textContent(), /Base token refresh failed/,
+    'HOME names the network and the read that failed');
   assert.doesNotMatch(String(drained.toast ?? ''), /no node answered on any chain/, 'the nodes did answer');
   for (const how of ['refresh', 'all']) {
     const unknown = await sweep(how, true);

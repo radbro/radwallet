@@ -10,6 +10,8 @@ import {
 import {
   listHistory, updateStatus, recordTx, settleBroadcast, UNSURE_TEXT, type HistoryEntry,
 } from '../history.js';
+import { onWalletTransactionConfirmed } from '../ext.js';
+import { HashActions, readReceipt } from './broadcast.js';
 import { findSent } from '../sent.js';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
@@ -487,28 +489,67 @@ function StealthInbox() {
   );
 }
 
+const CHECK_NOTES = {
+  checking: 'Checking…',
+  unavailable: 'No usable network response.',
+  pending: 'No receipt yet.',
+  failed: 'Transaction reverted.',
+  confirmed: '',
+  unsaved: 'Could not save this status locally.',
+};
+
 export function Activity() {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
+  const [checks, setChecks] = useState<Record<string, keyof typeof CHECK_NOTES>>({});
+  const running = useRef(new Set<string>());
+  const settled = useRef(new Map<string, 'confirmed' | 'failed'>());
+  function showList(list: HistoryEntry[]) {
+    // A worker confirmation can arrive during a local history read.
+    setEntries(list.map(entry => ({
+      ...entry, status: settled.current.get(`${entry.chainId}:${entry.hash}`) ?? entry.status,
+    })));
+  }
+  const reload = () => { void listHistory().then(showList).catch(sayError); };
 
-  const reload = () => { void listHistory().then(setEntries); };
+  function settle(chainId: number, hash: string, status: 'confirmed' | 'failed') {
+    settled.current.set(`${chainId}:${hash}`, status);
+    setEntries(rows => rows.map(row => row.chainId === chainId && row.hash === hash ? { ...row, status } : row));
+    setChecks(prev => ({ ...prev, [`${chainId}:${hash}`]: status }));
+  }
+
+  async function recheck({ hash, chainId }: HistoryEntry) {
+    const key = `${chainId}:${hash}`;
+    if (!CHAINS[chainId] || running.current.has(key) || settled.current.has(key)) return;
+    running.current.add(key);
+    const note = (value: keyof typeof CHECK_NOTES) => setChecks(prev => ({ ...prev, [key]: value }));
+    note('checking');
+    try {
+      const status = await readReceipt(chainId, hash);
+      if (settled.current.has(key)) return;
+      if (status === 'unavailable' || status === 'pending') note(status);
+      else {
+        settle(chainId, hash, status);
+        await updateStatus(hash, status, () => note('unsaved'));
+      }
+    } finally {
+      running.current.delete(key);
+    }
+  }
 
   useEffect(() => {
-    void (async () => {
-      const list = await listHistory();
-      setEntries(list);
+    let active = true;
+    const stop = onWalletTransactionConfirmed(settle);
+    void listHistory().then(async list => {
+      if (!active) return;
+      showList(list);
       if (DEMO) return;
-      // resolve pending statuses via the user's own RPC — no indexer API
-      for (const e of list.filter((x) => x.status === 'pending')) {
-        try {
-          const r = await chainClient(endpointForChain(e.chainId), e.chainId).getTransactionReceipt({
-            hash: e.hash as `0x${string}`,
-          });
-          const status = r.status === 'success' ? 'confirmed' : 'failed';
-          await updateStatus(e.hash, status);
-          setEntries(await listHistory());
-        } catch { /* still pending or other-chain endpoint — leave it */ }
+      // Keep the initial checks sequential. A user can check a specific row immediately.
+      for (const entry of list) {
+        if (!active) return;
+        if (entry.status === 'pending') await recheck(entry);
       }
-    })();
+    }).catch(sayError);
+    return () => { active = false; stop(); };
   }, []);
 
   return (
@@ -517,50 +558,45 @@ export function Activity() {
 
       <StealthInbox />
 
-      <div class="testhead">TRANSACTION HISTORY · SAVED ON THIS DEVICE</div>
-      <div class="note">transactions sent from this device, latest 100. incoming transfers are not listed.</div>
+      <div class="testhead">LAST 100 SENT · THIS DEVICE</div>
+      <div class="note">Incoming transfers excluded.</div>
 
       {entries.length === 0 && (
         <div class="panel" style={{ marginTop: 14 }}>
           <div class="hd">NOTHING YET</div>
-          <div class="note">no transactions recorded here yet.</div>
         </div>
       )}
-      {entries.map((e) => (
-        <div class="panel" key={e.hash} style={{ marginBottom: 6 }}>
-          <div style={{ fontSize: 12 }}>
-            <span style={{ color: STATUS_COLOR[e.status], fontWeight: 'bold' }}>
-              <span aria-hidden="true">{STATUS_GLYPH[e.status]}</span> {e.status.toUpperCase()}
-            </span>{' '}
-            · <span class="white">{e.kind}</span> · {CHAINS[e.chainId]?.name ?? e.chainId} ·{' '}
-            <span class="dim">{ago(e.ts)}</span>
-            {e.origin && <span class="dim"> · {e.origin}</span>}
+      {entries.map((e) => {
+        const key = `${e.chainId}:${e.hash}`;
+        return (
+          <div class="panel" key={key} style={{ marginBottom: 6 }}>
+            <div style={{ fontSize: 12 }}>
+              <span style={{ color: STATUS_COLOR[e.status], fontWeight: 'bold' }}>
+                {checks[key] === 'unavailable' ? '⚠ UNAVAILABLE' : <>
+                  <span aria-hidden="true">{STATUS_GLYPH[e.status]}</span> {e.status.toUpperCase()}
+                </>}
+              </span>{' '}
+              · <span class="white">{e.kind}</span> · {CHAINS[e.chainId]?.name ?? e.chainId}{' '}
+              <span class="dim" style={{ whiteSpace: 'nowrap', display: 'inline-block' }}>{ago(e.ts)}</span>
+              {e.origin && <span class="dim"> · {e.origin}</span>}
+            </div>
+            <div class="dim tx-identifier" style={{ fontSize: 12, marginTop: 4 }}>
+              {e.hash}
+            </div>
+            {e.to && <div class="send-recipient">
+              <div class="note">TO</div>
+              <LabeledAddress address={e.to} />
+              <QuickAddAddress key={e.to.toLowerCase()} address={e.to} />
+            </div>}
+            {checks[key] && <div class="note" role="status">{CHECK_NOTES[checks[key]]}</div>}
+            {e.status !== 'demo' && <HashActions hash={e.hash} chainId={e.chainId}
+              explorer={CHAINS[e.chainId]?.explorerTx}
+              checking={running.current.has(key)}
+              recheck={e.status === 'pending' && !DEMO && CHAINS[e.chainId] ? () => void recheck(e) : undefined} />}
+            {e.status === 'pending' && !DEMO && CHAINS[e.chainId] && e.kind !== 'stealth' && <Rescue entry={e} onDone={reload} />}
           </div>
-          <div class="dim" style={{ fontSize: 10, wordBreak: 'break-all', marginTop: 4 }}>
-            {e.hash}
-          </div>
-          {e.to && <div class="send-recipient">
-            <div class="note">TO</div>
-            <LabeledAddress address={e.to} />
-            <QuickAddAddress key={e.to.toLowerCase()} address={e.to} />
-          </div>}
-          {/* A stealth send is two transactions that belong together, and its transfer
-              waits for a FINAL announcement. Replacing either one breaks the pair:
-              money can then reach an address that nothing announces. */}
-          {e.status === 'pending' && !DEMO && e.kind !== 'stealth' && <Rescue entry={e} onDone={reload} />}
-          {e.status !== 'demo' && CHAINS[e.chainId]?.explorerTx && (
-            <a
-              class="redlink"
-              style={{ fontSize: 11 }}
-              href={`${CHAINS[e.chainId].explorerTx}${e.hash}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              check the chain →
-            </a>
-          )}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

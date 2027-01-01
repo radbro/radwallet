@@ -42,7 +42,7 @@ import {
  */
 export const PERSISTED_KEYS = [
   'vault', 'vaultPrev', 'prefs', 'pools', 'pool', 'chainId',
-  'customTokens', 'customCollections', 'customNetworks', 'selectedAddress', 'history', 'sentTxs', 'stealthPending', 'stealthScan', 'backupPending', 'bio',
+  'customTokens', 'customCollections', 'hiddenAssets', 'walletPortraits', 'customNetworks', 'selectedAddress', 'history', 'sentTxs', 'stealthPending', 'stealthScan', 'backupPending', 'bio',
   'balanceCache', 'confirmationWatches', 'portfolioSettings', 'addressBook', 'walletList',
 ] as const;
 
@@ -215,6 +215,18 @@ export const kv = {
     if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
   },
 };
+
+// Home, a second wallet window and the receipt watcher share one watchlist.
+// Serialize their read-modify-write operations, even without Web Locks.
+let assetWrite: Promise<unknown> = Promise.resolve();
+
+export function withAssetListLock<T>(run: () => Promise<T>): Promise<T> {
+  const next = assetWrite.then(async () => typeof navigator !== 'undefined' && navigator.locks?.request
+    ? navigator.locks.request('radwallet:customTokens', run)
+    : run());
+  assetWrite = next.catch(() => {});
+  return next;
+}
 
 // ---------------------------------------------------------------- vault -----
 /**

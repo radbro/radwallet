@@ -7,9 +7,12 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm -w @radwallet/core run test && npm run test:swap && npm run test:clipboard && npm run test:addressbook && npm run test:wallet-list && npm run test:provider && npm run test:portfolio && npm run test:usd-rate && npm run test:sent && npm run test:links && npm run test:sw && npm run test:session",
+    "test": "npm -w @radwallet/core run test && npm run test:swap && npm run test:clipboard && npm run test:addressbook && npm run test:wallet-list && npm run test:provider && npm run test:portfolio && npm run test:usd-rate && npm run test:sent && npm run test:links && npm run test:sw && npm run test:session && tsx --test apps/wallet/test/wallet-log.test.ts",
     "test:wallet-list": "tsx --test apps/wallet/test/wallet-list.test.ts",
     "test:addressbook": "tsx --test apps/wallet/test/addressbook.test.ts",
+    "e2e:gui": "npm run e2e:gui:home && npm run e2e:gui:wallet",
+    "e2e:gui:wallet": "node scripts/e2e/import-settings.e2e.mjs && node scripts/e2e/receive-copy.e2e.mjs && node scripts/e2e/portfolio-ux.e2e.mjs && node scripts/e2e/broadcast.e2e.mjs",
+    "e2e:gui:home": "node scripts/e2e/home-identity.e2e.mjs && node scripts/e2e/portrait.e2e.mjs && node scripts/e2e/asset-list.e2e.mjs && node scripts/e2e/wallet-log.e2e.mjs",
     "e2e:addressbook": "npm run build && node scripts/e2e/addressbook.e2e.cjs",
     "test:clipboard": "tsx --test apps/wallet/test/secret-clipboard.test.ts",
     "test:swap": "tsx --test apps/wallet/test/tokenpick.test.ts apps/wallet/test/swaptrack.test.ts",

@@ -159,6 +159,23 @@ try {
   assert.equal(await page.evaluate(() => window.__nftState.openNft.value), null);
   assert.equal(await page.evaluate(() => window.__nftState.nfts.value[0].tokenIds.length), 24);
   console.log('PASS closed NFT sheet: delayed page cannot reopen or update dismissed collection');
+  await page.setViewportSize({ width: 320, height: 600 });
+  await page.evaluate(() => {
+    const s = window.__nftState;
+    s.prefs.value = { ...s.prefs.value, uiScale: 1.8 };
+  });
+  await page.locator('body[data-ui-scale=large]').waitFor();
+  const rescan = page.getByRole('button', { name: 'Rescan NFTs' });
+  await rescan.focus();
+  assert.equal(await rescan.getAttribute('data-tip'), 'Rescan NFTs');
+  assert.ok(await page.locator('.collections').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await page.locator('.nftrow').press('Enter');
+  await dialog.getByText('Scan found 24 of 30 token IDs.').waitFor();
+  assert.ok(await dialog.getByRole('button', { name: /LOAD THE ART.*IP/ }).isVisible());
+  assert.equal(await dialog.locator('.nftart').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.nftrow:focus');
+  console.log('PASS keyboard access, 180% narrow layout, partial IDs and art consent');
   assert.deepEqual(errors, [], 'fixture must have no runtime errors or external requests');
 } finally {
   releasePage?.();

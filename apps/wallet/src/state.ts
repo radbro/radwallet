@@ -12,7 +12,6 @@ import {
   type RpcPoolState,
   type NftHolding,
   type KnownToken,
-  type KnownCollection,
   newMnemonic,
   validateMnemonic,
   normalizeMnemonic,
@@ -80,8 +79,15 @@ import {
 } from './ext.js';
 import { mergePools, parsePools, type Pools } from './pools.js';
 import { mergeNetworks, parseNetworks } from './networks.js';
-import { mergeAdded, mergeFields, parseAdded, sharedValue } from './shared.js';
+import { mergeFields, sharedValue } from './shared.js';
 import { kv, readVault, requestPersistence, VAULT_EXISTS } from './storage.js';
+import {
+  assetKey, customCollections, customTokens, hiddenAssets, loadAssetList,
+  trackCollection, trackTokens, type AssetItem,
+} from './asset-list.js';
+export { assetKey, customCollections, customTokens } from './asset-list.js';
+import { prunePortraits } from './portrait-data.js';
+import { recentMessages, recordEvent, type LogEvent } from './wallet-log-data.js';
 import { savedContacts, loadAddressBook, saveContact, type AddressBookContact } from './addressbook.js';
 import { loadWalletList, forgetWalletGroupLayout, resetWalletList } from './wallet-list.js';
 import {
@@ -215,7 +221,15 @@ export function openSend(intent: SendIntent | null = null): void {
   sheet.value = 'send';
 }
 export function openReceive(): void { sheet.value = 'receive'; }
-export function openTokenList(): void { sheet.value = 'tokenlist'; }
+export const removeAssetTarget = signal<AssetItem | null>(null);
+export function openTokenList(): void {
+  removeAssetTarget.value = null;
+  sheet.value = 'tokenlist';
+}
+export function openRemoveAsset(item: AssetItem): void {
+  removeAssetTarget.value = item;
+  sheet.value = 'tokenlist';
+}
 export { CHAINS };
 
 /**
@@ -411,10 +425,6 @@ export const portfolioEth = signal<number | null>(null);
  */
 export const assetEth = signal<Record<string, number>>({});
 
-/** how a holding is identified in `assetEth` */
-export function assetKey(chainId: number, address?: `0x${string}` | null): string {
-  return `${chainId}:${address ? address.toLowerCase() : 'native'}`;
-}
 /** every wallet's value in ETH, filled on demand when the drawer opens */
 export const walletValues = signal<Record<string, number>>({});
 export const valuingWallets = signal(false);
@@ -487,21 +497,6 @@ function landOnHome(read: Awaited<ReturnType<typeof sweepChains>>, started: numb
   return { sweeps, kept: (b: TokenBalance) => stays(b.chainId ?? 1) || rowUnread(byChain.get(b.chainId ?? 1), b) };
 }
 let portfolioEpoch = 0;
-/** extra scan targets learned from swaps or pasted by the user; always on-device */
-export const customTokens = signal<Record<number, KnownToken[]>>({});
-export const customCollections = signal<Record<number, KnownCollection[]>>({});
-/** another window added these: scan for them here too */
-function adoptAdded(): void {
-  if (!approveMode && unlocked.value) void refresh();
-}
-const sharedTokens = sharedValue('customTokens', storage, {
-  base: customTokens.value, parse: parseAdded<KnownToken>, mine: () => customTokens.value,
-  merge: mergeAdded<KnownToken>, adopt: (next) => { customTokens.value = next; adoptAdded(); },
-});
-const sharedCollections = sharedValue('customCollections', storage, {
-  base: customCollections.value, parse: parseAdded<KnownCollection>, mine: () => customCollections.value,
-  merge: mergeAdded<KnownCollection>, adopt: (next) => { customCollections.value = next; adoptAdded(); },
-});
 export const blockNumber = signal<bigint>(0n);
 export const busy = signal<string | null>(null);
 export const toast = signal<string | null>(null);
@@ -656,7 +651,8 @@ function dwell(msg: string): number {
  */
 let toastSeq = 0;
 
-export function say(msg: string): void {
+export function say(msg: string, event?: LogEvent): void {
+  if (event && unlocked.peek()) recordEvent(event);
   const seq = ++toastSeq;
   toast.value = msg;
   toastTransaction.value = null;
@@ -675,6 +671,12 @@ export function hush(): void {
   toastTransaction.value = null;
 }
 
+function clearWalletLog(): void {
+  recentMessages.value = [];
+  sweepErrors.value = {};
+  nftError.value = null;
+}
+
 /**
  * Every way the session can end lands here: the auto-lock timer, LOCK in
  * another window, or a browser or add-on restart that clears the encrypted
@@ -683,6 +685,7 @@ export function hush(): void {
  */
 function dropToUnlock(why: string): void {
   if (screen.value === 'unlock' || screen.value === 'welcome' || screen.value === 'loading') return;
+  clearWalletLog();
   accounts.value = [];
   forgetHoldings();
   clearPortfolioSnapshot();
@@ -818,7 +821,7 @@ export function sayError(e: unknown): void {
     say('biometric unlock is off: the fingerprints or face on this phone changed. your password still works.');
     return;
   }
-  say(msg);
+  say(msg, 'action');
 }
 
 /**
@@ -882,23 +885,20 @@ function migratePools(raw: unknown): Record<number, RpcPoolState> {
   return migrated;
 }
 
-  const [v, p, pr, ch, ct, cc, cn, sel, portfolio] = await Promise.all([
+  const [v, p, pr, ch, cn, sel, portfolio] = await Promise.all([
     readVault(),
     storage.get('pools'),
     storage.get('prefs'),
     storage.get('chainId'),
-    storage.get('customTokens'),
-    storage.get('customCollections'),
     storage.get('customNetworks'),
     storage.get('selectedAddress'),
     storage.get('portfolioSettings'),
+    loadAssetList().catch(() => { say('saved asset list could not be loaded'); }),
     loadAddressBook().catch(() => { say('address book could not be loaded'); }),
     loadWalletList().catch(() => { say('saved wallet order could not be loaded. showing the default order.'); }),
   ]);
   // read BEFORE applyStatus, which is what turns it back into an index
   wantedAddress = (sel ?? '').toLowerCase();
-  customTokens.value = parseAdded<KnownToken>(ct);
-  customCollections.value = parseAdded<KnownCollection>(cc);
   let customNetworkConfigs: CustomChainConfig[] = [];
   try { customNetworkConfigs = replaceCustomChains(cn ? JSON.parse(cn) : []); } catch { /* discard malformed local network data */ }
   customNetworks.value = customNetworkConfigs;
@@ -920,8 +920,7 @@ function migratePools(raw: unknown): Record<number, RpcPoolState> {
   void sharedNetworks.save().catch(() => undefined);
   prefs.value = parsePrefs(pr);
   sharedPrefs.setBase(prefs.value);
-  // these read storage again too, and write only if this window holds more
-  void Promise.all([sharedPrefs.save(), sharedTokens.save(), sharedCollections.save()]).catch(() => undefined);
+  void sharedPrefs.save().catch(() => undefined);
   if (portfolio) {
     try { portfolioSettings.value = cleanPortfolioSettings(JSON.parse(portfolio)); } catch { /* keep defaults */ }
   }
@@ -992,7 +991,7 @@ export function undock(): void {
 
 export async function persistPrefs(): Promise<void> {
   await sharedPrefs.save();
-  await Promise.all([sharedTokens.save(), sharedCollections.save(), sharedNetworks.save()]);
+  await sharedNetworks.save();
   await sharedPools.save();
   await storage.set('chainId', String(chainId.value));
   await storage.set('selectedAddress', accounts.value[selected.value]?.address ?? '');
@@ -1012,7 +1011,7 @@ export function setChain(id: number): void {
   chainId.value = id;
   void persistPrefs();
   publishWalletChainSelection(id);
-  say(`network: ${CHAINS[id].name}.`);
+  say(`network: ${CHAINS[id].name}.`, 'network');
   tickBlocks();
   void refresh();
 }
@@ -1035,7 +1034,7 @@ export function switchChain(dir: 1 | -1): void {
   chainId.value = CHAIN_IDS[(i + dir + CHAIN_IDS.length) % CHAIN_IDS.length];
   void persistPrefs();
   publishWalletChainSelection(chainId.value);
-  say(`network: ${CHAINS[chainId.value].name}.`);
+  say(`network: ${CHAINS[chainId.value].name}.`, 'network');
   tickBlocks();
   void refresh();
 }
@@ -1091,6 +1090,7 @@ async function applyWrite(w: SessionWrite): Promise<void> {
   applyStatus(w.status);
   if (forgotten.length) await removeWallets(forgotten.map((a) => a.address)).catch(sayError);
   // a forgotten wallet leaves no cached rows behind
+  void prunePortraits(accounts.value).catch(() => {});
   void pruneBalanceSnapshots(accounts.value.map((a) => a.address)).catch(() => {});
   // adding or renaming a wallet changes what is on screen, so re-read it.
   // Nobody should have to press refresh to see a wallet they just made.
@@ -1247,6 +1247,7 @@ export async function unlockWithBiometrics(): Promise<void> {
 
 export function lock(): void {
   void session.lock();
+  clearWalletLog();
   accounts.value = [];
   forgetHoldings();
   clearPortfolioSnapshot();
@@ -1568,6 +1569,9 @@ export async function refresh(): Promise<void> {
       return per;
     };
     for (const id of scan) {
+      // A custom network may have been disabled while its quote was pending.
+      // Its replacement refresh starts after the settings write completes.
+      if (!CHAINS[id]) return;
       // testnet ETH is play money: pricing it would put fake dollars in a real
       // total, which is a worse lie than showing nothing. A custom network can
       // also leave the registry while this runs.
@@ -1656,7 +1660,7 @@ export async function refresh(): Promise<void> {
     if (!stillCurrent()) return; // superseded mid-scan
     nfts.value = rs.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
     if (indexerTrouble) {
-      say(`indexer failed (${indexerTrouble}). showing the bundled list and your added tokens only.`);
+      say(`indexer failed (${indexerTrouble}). showing the bundled list and your added tokens only.`, 'indexer');
     }
     const failed = rs.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
     nftError.value = failed.length
@@ -1722,20 +1726,10 @@ export function endpointsForChain(id: number): string[] {
   return [pinned, ...p.endpoints.filter((e) => e !== pinned)];
 }
 
-/**
- * Which chain the asset list is FILTERED to, or null for all of them.
- *
- * This is a viewing choice, and it used to be conflated with `chainId` — the
- * chain a signature goes out on. The header said "Ethereum" while the list
- * under it showed Base and Robinhood, which is a bad thing for a header to say
- * a scroll above a SIGN button. Naming a chain here filters the list AND
- * switches the wallet to it; "all networks" leaves the wallet where it was and
- * lets the asset you tap decide.
- */
+// Filtering holdings must never change a connected site's signing network.
 export const viewChain = signal<number | null>(null);
 export function setViewChain(id: number | null): void {
   viewChain.value = id;
-  if (id !== null) setChain(id);
 }
 
 /** one row of the asset list: a holding, its chain, and what it is worth */
@@ -1760,6 +1754,7 @@ function rowsFor(ids: number[]): AssetRow[] {
   }
   const rows = visibleBalances.value
     .filter((b) => ids.includes(b.chainId ?? 1))
+    .filter((b) => !hiddenAssets.value[assetKey(b.chainId ?? 1, b.address)])
     .filter((b) => viewChain.value === null || (b.chainId ?? 1) === viewChain.value)
     .map((b) => ({
       b,
@@ -1822,14 +1817,8 @@ export async function addContract(chainIdIn: number, address: string): Promise<s
   const ep = endpointForChain(chainIdIn);
   const col = await probeCollection(ep, chainIdIn, address, acct.address).catch(() => null);
   if (col) {
-    const have = customCollections.value[chainIdIn] ?? [];
-    if (!have.some((c) => c.address.toLowerCase() === col.address.toLowerCase())) {
-      customCollections.value = {
-        ...customCollections.value,
-        [chainIdIn]: [...have, { address: col.address, name: col.name, symbol: col.symbol }],
-      };
-      await persistPrefs();
-    }
+    await trackCollection(chainIdIn, { address: col.address, name: col.name, symbol: col.symbol });
+    if (account.value?.address !== acct.address) return `${col.name} added`;
     // The probe above has already read this exact collection from the chosen
     // owner node. Show it now instead of making the drawer wait for unrelated
     // public-chain sweeps to finish; the following refresh remains the source
@@ -1854,11 +1843,8 @@ export async function addContract(chainIdIn: number, address: string): Promise<s
   }
   if (refused) throw refused;
   if (!tok) throw new Error('could not read that contract as a token. check the address and network.');
-  const have = customTokens.value[chainIdIn] ?? [];
-  if (!have.some((t) => t.address.toLowerCase() === tok.token.address.toLowerCase())) {
-    customTokens.value = { ...customTokens.value, [chainIdIn]: [...have, tok.token] };
-    await persistPrefs();
-  }
+  await trackTokens(chainIdIn, [tok.token], true);
+  if (account.value?.address !== acct.address) return `${tok.token.symbol} added`;
   // `probeToken` just obtained this balance directly from the owner-selected
   // node. Publish that verified row immediately; a complete refresh can take
   // longer while the standing privacy sweep tries separate public RPC pools.
@@ -1870,24 +1856,8 @@ export async function addContract(chainIdIn: number, address: string): Promise<s
   return `${tok.token.symbol} added — balance ${tok.balance.amount}`;
 }
 
-let trackedTokenWrite: Promise<void> = Promise.resolve();
-
-/** Persist ERC-20 scan targets proved by a successful swap receipt. */
-export async function trackSwapTokens(
-  chainIdIn: number, candidates: KnownToken[],
-): Promise<KnownToken[]> {
-  let added: KnownToken[] = [];
-  const write = trackedTokenWrite.then(async () => {
-    const have = customTokens.value[chainIdIn] ?? [];
-    const next = mergeTrackedTokens(have, candidates, TOKENS[chainIdIn] ?? []);
-    if (next.length === have.length) return;
-    added = next.slice(have.length);
-    customTokens.value = { ...customTokens.value, [chainIdIn]: next };
-    await sharedTokens.save();
-  });
-  trackedTokenWrite = write.catch(() => {});
-  await write;
-  return added;
+export function trackSwapTokens(chainIdIn: number, candidates: KnownToken[]): Promise<KnownToken[]> {
+  return trackTokens(chainIdIn, candidates);
 }
 
 /** Adopt the background worker's durable write into any wallet view already open. */
@@ -1923,7 +1893,7 @@ export function adoptTransactionConfirmation(
     const network = CHAINS[chainIdIn]?.name ?? `chain ${chainIdIn}`;
     say(status === 'confirmed'
       ? `✓ transaction confirmed · ${network}`
-      : `✗ transaction failed · ${network}`);
+      : `✗ transaction failed · ${network}`, status);
     toastTransaction.value = { chainId: chainIdIn, hash };
   }
   if (balanceRefreshTimer) clearTimeout(balanceRefreshTimer);
@@ -2002,9 +1972,11 @@ function tickBlocks(): void {
 
 export function rotateNow(): void {
   updatePool(rotate(pool.value));
-  say(pool.value.endpoints.length > 1
-    ? 'RPC assignments rotated. Every wallet moved to the next endpoint on this network.'
-    : 'Only one RPC endpoint configured. Add another to rotate between them.');
+  if (pool.value.endpoints.length > 1) {
+    say('RPC assignments rotated. Every wallet moved to the next endpoint on this network.', 'rotate');
+  } else {
+    say('Only one RPC endpoint configured. Add another to rotate between them.', 'oneNode');
+  }
   void refresh();
 }
 

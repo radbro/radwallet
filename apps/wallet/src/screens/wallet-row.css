@@ -1,0 +1,8 @@
+/* Keep a readable name and suffix between the selection mark and row actions. */
+.walletrow .line {container-type:inline-size}
+@container (max-width:270px) {
+  .walletrow .line .pick {
+    display:grid; grid-template-columns:10px minmax(0,1fr); gap:2px 6px;
+  }
+  .walletrow .line .addr {grid-column:2; text-align:left; margin:0}
+}

@@ -315,7 +315,7 @@ async function firstOwnedAddress(page) {
         .then(() => 'SENT')
         .catch((e) => `ERR:${e.code}:${e.message}`), { from, to: APPROVAL_TARGET });
     approval = await approvalP;
-    await approval.waitForSelector('text=TRANSACTION INTENSIFIES');
+    await approval.getByText('REVIEW TRANSACTION', { exact: true }).waitFor();
     await approval.locator('.address-label', { hasText: 'approval vendor' }).waitFor();
     assert.equal((await approval.locator('.address-value', { hasText: APPROVAL_TARGET }).count()) > 0, true);
     await approval.close();

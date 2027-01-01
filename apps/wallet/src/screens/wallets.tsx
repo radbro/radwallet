@@ -36,6 +36,8 @@ import {
 } from '../state.js';
 import { IconBtn, useModalDialog, useScreenGuard } from '../bits.js';
 import { SecretClipboard, type SecretClipboardStatus } from '../secret-clipboard.js';
+import { copyPublicAddress } from '../copy-public-address.js';
+import './wallet-row.css';
 import { walletList, loadWalletList, orderedWalletGroups, toggleWalletGroup, moveSeedGroup } from '../wallet-list.js';
 
 /** past this many wallets a search box earns its space; below it, it is clutter */
@@ -116,12 +118,12 @@ function AddWallet({ onClose }: { onClose: () => void }) {
         {targetSeed ? (
           <>
             <div class="seedchoice">
-              <span>Use seed phrase</span>
+              <span>Seed phrase</span>
               <ChoicePicker title="SEED PHRASE" label="seed phrase for new wallet"
                 value={targetSeed.id} disabled={working} onChange={setSeedId}
                 choices={seedGroups.map((g) => ({ value: g.id, label: g.label }))} />
             </div>
-            <div class="note">The new wallet is backed up by this same seed phrase. No new phrase is created.</div>
+            <div class="note">The same seed phrase backs up this wallet. No new phrase.</div>
             <div class="btnrow">
               <button class="btn ghost" disabled={working} onClick={() => setMode('menu')}>BACK</button>
               <button class="btn" disabled={working} onClick={() => {
@@ -138,7 +140,7 @@ function AddWallet({ onClose }: { onClose: () => void }) {
           </>
         ) : (
           <>
-            <div class="note">An imported key is one wallet and cannot make more. Import a seed phrase to create more wallets from it.</div>
+            <div class="note">An imported key controls one wallet. Import a seed phrase to create more.</div>
             <div class="btnrow">
               <button class="btn ghost" onClick={() => setMode('menu')}>BACK</button>
               <button class="btn" onClick={() => { setMode('seed'); setText(''); setNick(''); }}>IMPORT SEED PHRASE</button>
@@ -157,10 +159,12 @@ function AddWallet({ onClose }: { onClose: () => void }) {
       <div class="hd">{isSeed ? 'IMPORT SEED PHRASE' : 'IMPORT PRIVATE KEY'}</div>
       <div class="note">
         {isSeed
-          ? 'an existing seed phrase, sealed into the same vault under the same password.'
-          : 'a private key, saved under the same password. your seed phrase cannot restore it — keep your own copy. no stealth address.'}
+          ? 'Your current vault password protects this phrase.'
+          : 'Same vault password. No stealth address. Back up this key. Your seed phrase cannot restore it.'}
       </div>
       <textarea
+        aria-label={isSeed ? 'Seed phrase' : 'Private key'}
+        spellcheck={false} autocomplete="off" autoCorrect="off" autocapitalize="off"
         class="field" placeholder={isSeed ? 'seed phrase…' : '0x…'} value={text}
         onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
       />
@@ -369,6 +373,7 @@ function Row({ a, editing, setEditing, armed, setArmed, selectedRef }: {
 }) {
   const [open, setOpen] = useState(false);
   const isSel = selected.value === a.index;
+  const identity = `${a.groupLabel} · ${short(a.address)}`;
   const editingNick = editing?.what === 'acct-nick' && editing.address === a.address;
   const editingLabels = editing?.what === 'acct-labels' && editing.address === a.address;
   const isArmed = armed === `acct:${a.address}`;
@@ -398,17 +403,12 @@ function Row({ a, editing, setEditing, armed, setArmed, selectedRef }: {
             has stopped being scannable. The tooltip carries the word instead. */}
         <IconBtn
           className="copyaddr" glyph="⧉" tip="copy address"
-          label={`copy ${a.label}'s address`}
-          onClick={() => {
-            void navigator.clipboard.writeText(a.address).then(() => say('address copied'));
-          }}
+          label={`copy ${a.label}'s address · ${identity}`}
+          onClick={() => void copyPublicAddress(a.address, 'wallet')}
         />
-        <button
-          class={`more tip${open ? ' on' : ''}`} data-tip="more"
-          aria-expanded={open ? 'true' : 'false'}
-          aria-label={`more for ${a.label}`}
-          onClick={() => setOpen(!open)}
-        >…</button>
+        <IconBtn glyph="…" tip="More" className={open ? 'more on' : 'more'}
+          expanded={open} label={`more for ${a.label} · ${identity}`}
+          onClick={() => setOpen(!open)} />
       </div>
 
       {editingNick && (
@@ -623,7 +623,7 @@ export function WalletPicker() {
         <div class="drawerhead">
           <h2 class="simhead">{backingUp ? '[ WALLET BACKUPS ]' : '[ WALLETS ]'}</h2>
           <span class="count">{accounts.value.length}</span>
-          <button class="x" title="close (esc)" onClick={close}>[X]</button>
+          <button class="x" title="close (esc)" aria-label="Close wallets" onClick={close}>[X]</button>
         </div>
 
         {/* one row, its own line: five controls across 372px is how the wallet
@@ -634,11 +634,8 @@ export function WalletPicker() {
               ? `[ ${walletValueProgress.value ?? 'COUNTING'} ]`
               : usdRate.value !== null ? usd(allWalletsEth.value * usdRate.value) : '—'}
           </span>
-          <button
-            class="act refreshall" title="re-read every wallet on every chain"
-            disabled={valuingWallets.value}
-            onClick={() => void refreshEverything()}
-          >{valuingWallets.value ? '…' : '↻ all'}</button>
+          <IconBtn className="refreshall" glyph="↻" tip="Refresh" label="Refresh all wallets"
+            disabled={valuingWallets.value} onClick={() => void refreshEverything()} />
         </div>}
 
         {!backingUp && (showSearch || knownLabels.value.length > 0) && (
@@ -741,12 +738,9 @@ export function WalletPicker() {
                     />
                   )}
                   {g.kind === 'seed' && (
-                    <button
-                      class={`more tip${groupOpen ? ' on' : ''}`} data-tip="more"
-                      aria-label={`more for ${g.label}`}
-                      aria-expanded={groupOpen ? 'true' : 'false'}
-                      onClick={() => setOpenGroup(groupOpen ? null : g.id)}
-                    >…</button>
+                    <IconBtn glyph="…" tip="More" className={groupOpen ? 'more on' : 'more'}
+                      label={`more for ${g.label}`} expanded={groupOpen}
+                      onClick={() => setOpenGroup(groupOpen ? null : g.id)} />
                   )}
                 </div>
 
@@ -820,8 +814,8 @@ export function WalletPicker() {
           {shown.length === 0 && (
             <div class="note center empty">
               {q
-                ? <>no wallet here is called "{query}".</>
-                : <>nothing carries the label "{labelFilter.value}". rad and unlabeled.</>}
+                ? <>No wallets match "{query}".</>
+                : <>No wallets labeled "{labelFilter.value}".</>}
             </div>
           )}
           </>}
@@ -839,8 +833,7 @@ export function WalletPicker() {
             LOCK IT
           </button>
           {!backingUp && <div class="note center">
-            one password, one vault, every wallet. a seed phrase backs up its own
-            wallets only — imported keys are on you.
+            Each seed backs up its wallets. Back up imported keys separately.
           </div>}
         </div>
       </div>

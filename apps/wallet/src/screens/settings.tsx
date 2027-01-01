@@ -4,8 +4,9 @@
  * Keep third-party data settings together so each opt-in is easy to find and
  * its disclosure stays beside the control.
  */
+import { IconBtn } from '../bits.js';
 import { ChoicePicker, networkChoices } from '../choice-picker.js';
-import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   prefs, pool, updatePoolFor, poolFor, persistPrefs, rotateNow, addCustomNetwork, removeCustomNetwork, customNetworks,
   setCustomNetworkEnabled,
@@ -31,9 +32,9 @@ const SECTIONS: { id: Section; title: string; hint: string }[] = [
   { id: 'networks', title: 'NETWORKS', hint: 'RPC pool, your own node, testnets, Tor' },
   { id: 'leaks', title: 'PRIVACY', hint: 'asset discovery, charts, swap quotes, NFT artwork' },
   { id: 'sites', title: 'CONNECTED SITES', hint: 'manage wallet connections' },
-  { id: 'addresses', title: 'ADDRESS BOOK', hint: 'saved addresses and your wallets' },
+  { id: 'addresses', title: 'ADDRESS BOOK', hint: 'Contacts and wallets' },
   { id: 'display', title: 'DISPLAY', hint: 'text size' },
-  { id: 'about', title: 'ABOUT', hint: 'wallet details, version, source code' },
+  { id: 'about', title: 'ABOUT', hint: 'Version and source' },
 ];
 
 /**
@@ -96,12 +97,22 @@ export function Settings() {
     finally { setSavingLock(false); }
   }
 
-  // Each settings section is its own view. Opening one from the bottom of the
-  // index must not strand its heading above the viewport.
+  // The index unmounts while a section is open. Keep its row ID and the
+  // position of both scroll roots used by the popup and the web app.
+  const origin = useRef<{ id: Section; top: number; bodyTop: number } | null>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLButtonElement>(null);
+  function openSection(id: Section) {
+    origin.current = { id, top: document.documentElement.scrollTop, bodyTop: document.body.scrollTop };
+    setSection(id);
+  }
+
   useLayoutEffect(() => {
-    document.documentElement.scrollTop = 0;
-    document.body.scrollTop = 0;
-    document.scrollingElement?.scrollTo({ top: 0, left: 0 });
+    const saved = section === null ? origin.current : null;
+    document.documentElement.scrollTop = saved?.top ?? 0;
+    document.body.scrollTop = saved?.bodyTop ?? 0;
+    if (section) back.current?.focus({ preventScroll: true });
+    else if (saved) row.current?.focus({ preventScroll: true });
     setLockInput(String(prefs.value.autoLockMin));
   }, [section]);
 
@@ -247,15 +258,15 @@ export function Settings() {
 
   function hintFor(s: Section): string {
     if (s === 'leaks') {
-      return leaksOn === 0 ? 'all 5 optional features off' : `${leaksOn} of 5 optional features on`;
+      return `${leaksOn} of 5 options on`;
     }
     if (s === 'sites') {
       const n = Object.keys(connections).length;
-      return !SESSION_IS_REMOTE ? 'available in the browser extension' : n === 0 ? 'no sites connected' : `${n} site${n === 1 ? '' : 's'}`;
+      return !SESSION_IS_REMOTE ? 'Browser extension only' : n === 0 ? 'no sites connected' : `${n} site${n === 1 ? '' : 's'}`;
     }
-    if (s === 'security') return `auto-lock after ${p.autoLockMin} minute${p.autoLockMin === 1 ? '' : 's'}`;
+    if (s === 'security') return `Auto-lock · ${p.autoLockMin} min`;
     if (s === 'networks') return DEMO ? 'demo mode — no node' : host;
-    if (s === 'display') return `text at ${Math.round((p.uiScale ?? 1) * 100)}%`;
+    if (s === 'display') return `Text · ${Math.round((p.uiScale ?? 1) * 100)}%`;
     return SECTIONS.find((x) => x.id === s)!.hint;
   }
 
@@ -267,7 +278,8 @@ export function Settings() {
 
         <div class="setlist">
           {SECTIONS.map((s) => (
-            <button class="setrowlink" key={s.id} onClick={() => setSection(s.id)}>
+            <button class="setrowlink" key={s.id} ref={origin.current?.id === s.id ? row : undefined}
+              onClick={() => openSection(s.id)}>
               <span class="sl">
                 <span class="slt">{s.title}</span>
                 <span class="slh">{hintFor(s.id)}</span>
@@ -282,7 +294,7 @@ export function Settings() {
     );
   }
 
-  const title = SECTIONS.find((s) => s.id === section)!.title;
+  const heading = <h1 class="simhead">{SECTIONS.find((s) => s.id === section)!.title}</h1>;
   return (
     <div class="content">
       {/*
@@ -290,27 +302,25 @@ export function Settings() {
         the index — that is not the second navigation control a tab-bar screen
         must not have, it is the only one this level has.
       */}
-      <button class="sectback" onClick={() => setSection(null)}>‹ ALL SETTINGS</button>
-      <h1 class="simhead">{title}</h1>
+      <button class="sectback" ref={back} onClick={() => setSection(null)}>‹ ALL SETTINGS</button>
+      {section !== 'sites' && heading}
 
       {section === 'addresses' && <AddressBookSettings />}
 
       {section === 'security' && (
         <div class="panel">
-          <div class="hd">KEYS AND SIGNING</div>
           <div class="setrow">
-            <span>Auto-lock after</span>
+            <span>Auto-lock</span>
             <input
               class="field num" value={lockInput} disabled={savingLock}
               inputMode="numeric" aria-label="auto-lock minutes"
               onInput={(e) => setLockInput(e.currentTarget.value)}
             />
-            <span>minutes</span>
-            <button class="act" disabled={!validLock || savingLock} onClick={() => void saveAutoLock()}>
+            <span>min</span>
+            <button class="act" style={{ minHeight: 'var(--tap-size, 44px)' }} disabled={!validLock || savingLock} onClick={() => void saveAutoLock()}>
               {savingLock ? 'APPLYING…' : 'APPLY'}
             </button>
-            <span class="dim">Choose 1–240 minutes. APPLY restarts the timer now.
-              Signing, wallet edits and stealth scans also restart it.</span>
+            <span class="dim">1–240 minutes. APPLY, signing, wallet edits and stealth scans restart the timer.</span>
           </div>
           <div class="fact">
             <span class="tick">✓</span>
@@ -361,8 +371,7 @@ export function Settings() {
             </div>
           )}
           <div class="note">
-            To back up a seed phrase or private key, open the wallet list from HOME
-            and choose BACK UP SEED PHRASES &amp; KEYS.
+            HOME → WALLETS → BACK UP SEED PHRASES &amp; KEYS
           </div>
         </div>
       )}
@@ -372,8 +381,8 @@ export function Settings() {
           <div class="panel">
             <div class="hd">ADD CUSTOM NETWORK</div>
             <div class="note">
-              RADWALLET checks the node's chain ID before saving, and never takes a node from a website.
-              New networks count as test networks unless you untick the box below.
+              RADWALLET checks the chain ID before saving and rejects nodes from websites.
+              Testnet by default.
             </div>
             <input class="field" aria-label="custom network name" placeholder="name — e.g. Local Anvil"
               value={customName} onInput={(e) => setCustomName((e.target as HTMLInputElement).value)} />
@@ -384,7 +393,7 @@ export function Settings() {
             <label class="row">
               <input type="checkbox" checked={customTestnet} onChange={() => setCustomTestnet(!customTestnet)} />
               <span>Test/development network
-                <span class="dim"> — kept out of portfolio totals. Scanned when Scan testnets is on, or when you add a token on it by address.</span></span>
+                <span class="dim"> — excluded from totals. Scans run when you enable Scan testnets or add a token by address.</span></span>
             </label>
             <div class="btnrow">
               <button class="btn" disabled={addingNetwork} onClick={addNetwork}>
@@ -455,17 +464,19 @@ export function Settings() {
             */}
             <div class="privline">
               <span class="ic" aria-hidden="true">⬡</span> {DEMO ? 'none (demo)' : host}
-              <span class="dim"> — assigned to this wallet on {CHAINS[chainId.value].name}</span>
+              <span class="dim"> · this wallet on {CHAINS[chainId.value].name}</span>
             </div>
+            <div class="note">Wallets can share a node. Failed requests may go to another node.</div>
+            <details>
+              <summary style={{ cursor: 'pointer', padding: '13px 0' }}>How rotation works</summary>
+              <div class="note">
+                Each wallet uses one node from this network's list. With multiple nodes,
+                ROTATE NOW moves each wallet to the next one.
+              </div>
+            </details>
           </div>
 
           <div class="panel">
-            <div class="hd">HOW THEY ARE USED</div>
-            <div class="note">
-              Each wallet is assigned an RPC endpoint from this network's list.
-              Wallets can share an endpoint; failed requests may use another.
-              With multiple endpoints, ROTATE NOW moves each wallet to the next one on the selected network.
-            </div>
             <label class="row">
               <input type="checkbox" checked={p.testnets} onChange={() => toggle('testnets')} />
               <span>Scan testnets
@@ -506,8 +517,8 @@ export function Settings() {
                 type="checkbox" checked={p.indexer.enabled}
                 onChange={() => setIndexer({ ...p.indexer, enabled: !p.indexer.enabled })}
               />
-              <span>Find more tokens and NFTs with an indexer
-                <span class="dim"> — checks supported networks for assets beyond your token list.</span>
+              <span>Find tokens and NFTs with an indexer
+                <span class="dim"> — scans beyond your list on supported networks.</span>
               </span>
             </label>
             <div class={`leak${p.indexer.enabled ? ' on' : ''}`}>
@@ -589,9 +600,7 @@ export function Settings() {
                 type="checkbox" checked={p.priceFeed?.enabled === true}
                 onChange={() => setFeed({ ...p.priceFeed, enabled: !p.priceFeed?.enabled })}
               />
-              <span>Price history from CoinGecko
-                <span class="dim"> — historical price charts on supported networks.</span>
-              </span>
+              <span>CoinGecko price history <span class="dim">on supported networks</span></span>
             </label>
             <div class={`leak${p.priceFeed?.enabled ? ' on' : ''}`}>
               <b>WHAT IS SHARED.</b> CoinGecko receives <b class="white">the token you look at</b>,
@@ -656,9 +665,9 @@ export function Settings() {
 
       {section === 'sites' && (
         <div class="panel">
-          <div class="hd">CONNECTED SITES</div>
+          {heading}
           {!SESSION_IS_REMOTE && (
-            <div class="note">Website connections are available in the browser extension.</div>
+            <div class="note">Use the browser extension to connect sites.</div>
           )}
           {SESSION_IS_REMOTE && Object.keys(connections).length === 0 && (
             <div class="note">No sites connected.</div>
@@ -681,16 +690,17 @@ export function Settings() {
 
       {section === 'display' && (
         <div class="panel">
-          <div class="hd">DISPLAY</div>
           {/*
             Type size is a preference, not a design decision someone else gets to
             make for you. It scales the whole UI rather than only the text,
             because bigger type inside fixed boxes just moves the problem.
           */}
           <div class="setrow scalerow">
-            <span>Text size</span>
+            <label for="text-size" style={{ flexBasis: '100%' }}>
+              Text size · <span class="scaleval">{Math.round((p.uiScale ?? 1) * 100)}%</span>
+            </label>
             <input
-              class="slider" type="range" min="90" max="180" step="5"
+              id="text-size" class="slider" type="range" min="90" max="180" step="5" style={{ minWidth: 0 }}
               value={String(Math.round((p.uiScale ?? 1) * 100))}
               aria-label="text size"
               onInput={(e) => {
@@ -699,12 +709,9 @@ export function Settings() {
               }}
               onChange={() => void persistPrefs()}
             />
-            <span class="scaleval">{Math.round((p.uiScale ?? 1) * 100)}%</span>
             {(p.uiScale ?? 1) !== 1 && (
-              <button
-                class="act"
-                onClick={() => { prefs.value = { ...prefs.value, uiScale: 1 }; void persistPrefs(); }}
-              >reset</button>
+              <IconBtn glyph="↺" className="act" tip="Reset" label="Reset text size to 100%"
+                onClick={() => { prefs.value = { ...prefs.value, uiScale: 1 }; void persistPrefs(); }} />
             )}
           </div>
         </div>
@@ -713,12 +720,9 @@ export function Settings() {
       {section === 'about' && (
         <>
           <div class="panel">
-            <div class="hd">WALLET DETAILS</div>
             <div class="fact">
               <span class="tick">✓</span>
-              <span>Telemetry: <b class="white">NONE</b>
-                <span class="dim"> — there is no server to send it to.</span>
-              </span>
+              <span>Telemetry: <b class="white">NONE</b></span>
             </div>
             <div class="fact">
               <span class="tick">✓</span>
@@ -729,8 +733,8 @@ export function Settings() {
             <div class="fact">
               <span class="tick">✓</span>
               <span>Stealth receiving (ERC-5564): <b class="white">SEED WALLETS ONLY</b>
-                <span class="dim"> — copy your stealth address from RECEIVE and check for
-                payments in ACTIVITY. Regular payments still use your public wallet address.</span>
+                <span class="dim"> — copy in RECEIVE. Check ACTIVITY for payments.
+                Regular payments use your public wallet address.</span>
               </span>
             </div>
             <div class="fact">
@@ -744,7 +748,7 @@ export function Settings() {
           <div class="panel">
             <div class="hd">VERSION AND NETWORK</div>
             <table class="feetable">
-              <tr><td>RPC endpoints assigned on {CHAINS[chainId.value].name}</td>
+              <tr><td>{CHAINS[chainId.value].name} RPC assignments</td>
                 <td>{DEMO ? '0 (demo)' : `${cov} of ${pool.value.endpoints.length}`}</td></tr>
               <tr><td>version</td><td class="white">v{__APP_VERSION__}</td></tr>
               <tr><td>source code</td><td class="white"><a href="https://github.com/radbro/radwallet"

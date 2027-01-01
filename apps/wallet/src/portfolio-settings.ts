@@ -125,10 +125,26 @@ function update(change?: Change): Promise<void> {
 export const hydratePortfolioSettings = () => update();
 export const updatePortfolioView = (patch: Partial<ViewSettings>) => update((p) => ({ ...p, ...patch }));
 
-export function setFilters(patch: Partial<PortfolioFilters>): Promise<void> {
+// Only change the matched rows. Hidden selections can also belong to a
+// temporarily unavailable asset or network.
+export function updateSelection<T>(current: T[], matches: T[], include: boolean): T[] {
+  const next = new Set(current);
+  for (const id of matches) {
+    if (include) next.add(id);
+    else next.delete(id);
+  }
+  return [...next];
+}
+
+type FilterChange = Partial<PortfolioFilters> | ((current: PortfolioFilters) => Partial<PortfolioFilters>);
+
+export function setFilters(change: FilterChange): Promise<void> {
   const name = portfolioSettings.value.selected;
-  return update((p) => !name ? { ...p, ...patch } : {
-    ...p, portfolios: p.portfolios.map((item) => item.name === name ? { ...item, ...patch } : item),
+  // Merge the visible selection under the storage lock so an earlier edit in
+  // another window survives even when this filter sheet predates that edit.
+  const patch = (current: PortfolioFilters) => typeof change === 'function' ? change(current) : change;
+  return update((p) => !name ? { ...p, ...patch(p) } : {
+    ...p, portfolios: p.portfolios.map((item) => item.name === name ? { ...item, ...patch(item) } : item),
   });
 }
 

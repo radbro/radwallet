@@ -40,22 +40,25 @@ let queue: Promise<void> = Promise.resolve();
  * It never throws. A row is written after a transaction has left, so a full disk
  * must not make a payment that was sent look like one that failed.
  */
-function change(edit: (list: HistoryEntry[]) => boolean): Promise<void> {
+function change(edit: (list: HistoryEntry[]) => boolean, onFailure?: () => void): Promise<void> {
   const run = queue.then(() => withWindowLock('radwallet:history', async () => {
     const list = await load();
     if (edit(list)) await kv.set(KEY, JSON.stringify(list.slice(0, MAX)));
-  })).catch((e) => console.warn('ACTIVITY was not saved', e));
+  })).catch((e) => {
+    console.warn('ACTIVITY was not saved', e);
+    onFailure?.();
+  });
   queue = run;
   return run;
 }
 
-export function recordTx(entry: Omit<HistoryEntry, 'ts' | 'status'> & { status?: HistoryEntry['status'] }): Promise<void> {
+export function recordTx(entry: Omit<HistoryEntry, 'ts' | 'status'> & { status?: HistoryEntry['status'] }, onFailure?: () => void): Promise<void> {
   return change((list) => {
     // the background records a send too, so a popup that closed early loses nothing
     if (list.some((e) => e.hash === entry.hash)) return false;
     list.unshift({ ts: Date.now(), status: entry.status ?? 'pending', ...entry });
     return true;
-  });
+  }, onFailure);
 }
 
 /**
@@ -81,11 +84,11 @@ export async function listHistory(): Promise<HistoryEntry[]> {
   return load();
 }
 
-export function updateStatus(hash: string, status: HistoryEntry['status']): Promise<void> {
+export function updateStatus(hash: string, status: HistoryEntry['status'], onFailure?: () => void): Promise<void> {
   return change((list) => {
     const hit = list.find((e) => e.hash === hash);
     if (!hit || hit.status === status) return false;
     hit.status = status;
     return true;
-  });
+  }, onFailure);
 }

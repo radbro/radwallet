@@ -34,6 +34,16 @@ Browser-store submission requires the review in [STORE.md](STORE.md).
 - Save names and labels for signing wallets inside the encrypted vault.
 - View tokens, NFTs, portfolio balances, contacts, and local history.
 
+Choose the portrait on **Home** to preview an image URL or an NFT by
+network, contract, and token ID. **Save portrait** stores a thumbnail
+on this device. **Reset** restores a [bundled portrait](apps/wallet/src/portraits.md).
+
+The network filter changes the asset list only. **Signing** changes the
+active network. **Add asset** accepts a token or collection contract.
+Confirm removal to hide an asset or stop tracking a contract across wallets
+on this device. This does not transfer funds. Expand **Log** to see current
+scan issues and recent wallet messages.
+
 ### Watch wallets and group them into portfolios
 
 Open **Portfolio → Manage**. Choose **+ Track wallet**. Paste an EVM address

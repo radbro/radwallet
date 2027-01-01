@@ -116,7 +116,8 @@ function deployFixture(contract) {
     const extensionId = new URL(worker.url()).host;
 
     const popup = await context.newPage();
-    popup.on('pageerror', (error) => console.log(`popup error: ${error.message}`));
+    const pageErrors = [];
+    popup.on('pageerror', (error) => pageErrors.push(error.stack || error.message));
     await popup.goto(`chrome-extension://${extensionId}/index.html`);
     // the risk acknowledgement gates both WELCOME buttons
     await popup.locator('label.riskack input[type=checkbox]').check();
@@ -151,7 +152,7 @@ function deployFixture(contract) {
     await popup.getByLabel('add a token or collection by address').click();
     const list = popup.getByRole('dialog', { name: 'token list' });
     await list.getByRole('button', { name: 'Local Anvil', exact: true }).waitFor({ timeout: 20_000 });
-    await list.getByPlaceholder('0x… token or NFT contract').fill(fixtures.token);
+    await list.getByPlaceholder('0x…').fill(fixtures.token);
     await list.getByRole('button', { name: 'ADD IT', exact: true }).click();
     await waitForStored(popup, async ({ address, chainId }) => {
       const saved = await new Promise((resolve) => chrome.storage.local.get('customTokens', resolve));
@@ -163,7 +164,7 @@ function deployFixture(contract) {
 
     await popup.getByLabel('add a token or collection by address').click();
     const collectionList = popup.getByRole('dialog', { name: 'token list' });
-    await collectionList.getByPlaceholder('0x… token or NFT contract').fill(fixtures.collection);
+    await collectionList.getByPlaceholder('0x…').fill(fixtures.collection);
     await collectionList.getByRole('button', { name: 'ADD IT', exact: true }).click();
     await waitForStored(popup, async ({ address, chainId }) => {
       const saved = await new Promise((resolve) => chrome.storage.local.get('customCollections', resolve));
@@ -193,9 +194,15 @@ function deployFixture(contract) {
       window.ethereum.on('chainChanged', (id) => window.__radChainEvents.push(id));
     });
     await popup.click('.tabbar .tab >> text=HOME');
+    const activeNetwork = popup.getByLabel('change active network', { exact: true });
     await pickChoice(networkFilter(popup), '1');
+    check('filtering assets leaves the active network and open dapp unchanged',
+      await activeNetwork.getAttribute('value') === String(CHAIN_ID)
+        && await dapp.evaluate(() => window.__radChainEvents.length === 0));
+    await pickChoice(networkFilter(popup), 'all');
+    await pickChoice(activeNetwork, '1');
     await dapp.waitForFunction(() => window.__radChainEvents.includes('0x1'), { timeout: 20_000 });
-    await pickChoice(networkFilter(popup), String(CHAIN_ID));
+    await pickChoice(activeNetwork, String(CHAIN_ID));
     await dapp.waitForFunction(() => window.__radChainEvents.includes('0x7a69'), { timeout: 20_000 });
     const walletSwitch = await dapp.evaluate(async () => ({
       current: await window.ethereum.request({ method: 'eth_chainId' }),
@@ -309,7 +316,7 @@ function deployFixture(contract) {
       JSON.stringify(onSaved));
     await popup.click('.tabbar .tab >> text=HOME');
     await popup.getByTitle('Local Anvil Token details').waitFor({ timeout: 20_000 });
-    await pickChoice(networkFilter(popup), String(CHAIN_ID));
+    await pickChoice(activeNetwork, String(CHAIN_ID));
     await dapp.waitForFunction((id) => window.__radChainEvents.at(-1) === id, hexId, { timeout: 20_000 });
     check('a switched-on network is back in the asset list and reaches the dapp', true);
 
@@ -385,7 +392,7 @@ function deployFixture(contract) {
     await popup.getByText(hashes[1].hash).waitFor({ timeout: 5_000 }).catch(() => undefined);
     check('ACTIVITY lists transactions on a removed network without an explorer link',
       await popup.getByText(hashes[0].hash).count() === 1 && await popup.getByText(hashes[1].hash).count() === 1
-        && await popup.locator('text=check the chain →').count() === 0);
+        && await popup.getByRole('link', { name: /Open explorer for/ }).count() === 0);
     await openNetworks(popup);
 
     await popup.getByLabel('custom network name').fill('Local Anvil');
@@ -439,8 +446,8 @@ function deployFixture(contract) {
     await popup.click('.tabbar .tab >> text=HOME');
     await popup.getByLabel('add a token or collection by address').click();
     const lateList = popup.getByRole('dialog', { name: 'token list' });
-    await lateList.getByRole('button', { name: 'Local Anvil', exact: true }).click();
-    await lateList.getByPlaceholder('0x… token or NFT contract').fill(lateToken);
+    await lateList.getByRole('button', { name: 'Local Anvil', exact: true }).waitFor();
+    await lateList.getByPlaceholder('0x…').fill(lateToken);
     await lateList.getByRole('button', { name: 'ADD IT', exact: true }).click();
     const tokenSaved = await until(storedToken);
     await box(second, 'Compare swaps with KyberSwap').click();
@@ -453,6 +460,7 @@ function deployFixture(contract) {
     check('a token added in one window survives a save in a second, which lists it too',
       tokenSaved && tokenKept && bothShown, JSON.stringify({ tokenSaved, tokenKept, bothShown }));
     check('neither window crashed', crashes.length === 0, crashes.join(' | '));
+    check('network and filter changes cause no popup errors', !pageErrors.length, pageErrors.join('\n'));
   } finally {
     if (context) await context.close();
     if (dappServer) await new Promise((resolve) => dappServer.close(resolve));

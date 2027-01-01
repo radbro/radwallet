@@ -1,0 +1,21 @@
+.wallet-log{container-type:inline-size; border-bottom:1px solid #333; font-size:12px}
+.wallet-log button{background:#000; color:#aaa; border:0; cursor:pointer; width:100%;
+  font:inherit; min-height:var(--tap-size, 44px); padding:5px 4px;
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:3px 6px}
+.wallet-log button:hover,.wallet-log button[aria-expanded=true]{background:#111}
+.wallet-log button span{white-space:nowrap}
+.wallet-log button > span:first-child,.wallet-log .warn{color:var(--yl)}
+.wallet-log .log{color:#fff}
+.wallet-log .error,.wallet-log button .stale{color:#ff7777}
+.wallet-log .log-count{display:flex; align-items:center; gap:4px}
+.wallet-log button .stale{flex-basis:100%; text-align:left; white-space:normal}
+.wallet-log ol{list-style:none; max-height:min(16em, calc(var(--ui-layout-height, 100vh) * .36)); overflow:auto}
+.wallet-log ol:focus-visible{outline:2px solid var(--yl); outline-offset:-2px}
+.wallet-log li,.wallet-log p{padding:7px 5px; border-top:1px dashed #333}
+.wallet-log li{overflow-wrap:anywhere; color:#ddd}
+.wallet-log li span{margin-left:1ch; color:#aaa}
+
+@container (max-width:205px) {
+  .wallet-log button{gap:2px; padding-inline:0}
+  .wallet-log .log-count{gap:2px; flex-direction:column}
+}

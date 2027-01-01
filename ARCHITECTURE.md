@@ -137,7 +137,8 @@ keyboard focus. Give icon controls accessible names. Keep destructive actions
 explicit. Red alone does not identify a destructive action.
 
 Keep wallet management in the wallet drawer. Home lists assets across scanned
-networks. The network selector filters the list and selects a signing network.
+networks. The Home filter changes only the list. The signing network has a
+separate selector.
 Send takes its network from the selected asset. Settings opens a section index.
 Approval review starts with risks and asset changes before raw payload details.
 

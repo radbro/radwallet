@@ -1,9 +1,9 @@
 import { ChoicePicker, networkChoices } from '../choice-picker.js';
 import {
-  screen, account, accounts, groups, cycleAccount, refresh,
-  prefs, chainId, ensName, pickerOpen, say,
-  balances, nfts, nftError, usdRate, portfolioEth, usd, openAsset,
-  openSend, openReceive, openTokenList,
+  screen, account, accounts, cycleAccount, refresh, setChain,
+  prefs, chainId, ensName, pickerOpen,
+  balances, nfts, usdRate, portfolioEth, usd, openAsset,
+  openSend, openReceive, openTokenList, openRemoveAsset,
   assetRows, testRows, chainErrors, chainsHeld, viewChain, setViewChain, viewChainEth,
   type AssetRow,
 } from '../state.js';
@@ -12,11 +12,15 @@ import {
   explorerAddressUrl,
 } from '@radwallet/core';
 import { formatEther } from 'viem';
-import { AVATAR_BRO, AVATAR_CAT, RADCOIN } from '../assets.js';
+import { RADCOIN } from '../assets.js';
+import { WalletPortrait } from '../wallet-portrait.js';
 import { AssetIcon, BlockCounter, EthIcon, FooterRing, IconBtn, LetterMark } from '../bits.js';
 import { SiteBar } from './site.js';
-
-const AVATARS = [AVATAR_BRO, AVATAR_CAT];
+import { hiddenAssets } from '../asset-list.js';
+import { copyPublicAddress } from '../copy-public-address.js';
+import { WalletLog } from '../wallet-log.js';
+import './asset-list.css';
+import './home-identity.css';
 
 function short(a: string): string {
   return `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -40,6 +44,8 @@ export function Home() {
     : null;
   const rows = assetRows.value;
   const tests = testRows.value;
+  const hidden = Object.values(hiddenAssets.value).filter((item) =>
+    CHAIN_IDS.includes(item.chainId) && (viewChain.value === null || item.chainId === viewChain.value)).length;
   // the explorer link is about YOUR ADDRESS, so it sits next to the address —
   // once, rather than repeated on every chain heading in the list
   const explorer = explorerAddressUrl(viewChain.value ?? chainId.value, acct.address);
@@ -47,91 +53,87 @@ export function Home() {
 
   return (
     <div class="content">
-      {/*
-        Header, balance, actions — the order every modern wallet converged on,
-        because it matches what people came to do: who am I, how much, act.
-
-        The network is NOT up here. It used to be, and it named one chain while
-        the list below it showed three: a header that says "Ethereum" a scroll
-        above a SIGN button should be telling the truth. It lives over the
-        asset list now, where it filters what it names.
-      */}
-      <div class="acctbar">
-        <img class="pfp" src={AVATARS[acct.index % AVATARS.length]} alt="" />
-        {accounts.value.length > 1 && (
-          <button
-            class="cycle" title="previous wallet" aria-label="previous wallet"
-            onClick={() => cycleAccount(-1)}
-          >‹</button>
-        )}
-        <button class="who" title="all your wallets" onClick={() => (pickerOpen.value = true)}>
-          {/* a nickname the user typed outranks reverse-ENS */}
-          {acct.named ? acct.label : ensName.value ?? acct.label} ▾
-        </button>
-        {accounts.value.length > 1 && (
-          <button
-            class="cycle" title="next wallet" aria-label="next wallet"
-            onClick={() => cycleAccount(1)}
-          >›</button>
-        )}
-        <IconBtn
-          className="acctrefresh" glyph="↻" tip="refresh balances"
-          onClick={() => void refresh()}
-        />
-      </div>
-      <SiteBar />
-      {(groups.value.length > 1 || acct.kind === 'imported') && (
-        <div class="acctsub">
-          {acct.groupLabel}
-          {acct.kind === 'imported' && ' · your seed phrase cannot restore this one'}
-        </div>
-      )}
-
-      {/*
-        What it is worth, big — the number every other wallet leads with, and
-        the one people open a wallet to read. It is not a tracker: the rate is
-        a QuoterV2 read of a USDC pool on your own RPC, taken at ONE ether, so
-        the node learns nothing about your size that your balances did not
-        already tell it. When no pool answers there is no dollar figure to show
-        and the ether takes the headline back.
-      */}
-      <div class="balance center">
-        {fiat
-          ? (
-            <>
-              <div class="big"><span>{fiat}</span></div>
-              <div class="native"><EthIcon /><span>{totalEth} ETH</span></div>
-            </>
-          )
-          : (
-            <>
-              <div class="big"><EthIcon /><span>{totalEth} ETH</span></div>
-              <div class="native dim">dollar estimate unavailable</div>
-            </>
-          )}
-        <div class="sub">
-          {/* the address IS the copy button — it is the thing people came to
-              copy, and making them find a separate word for it is a tax */}
-          <button
-            class="addrcopy" title="copy this address"
-            onClick={async () => {
-              await navigator.clipboard.writeText(acct.address);
-              say('address copied');
-            }}
-          >{short(acct.address)} ⧉</button>
-          {explorer
-            ? <a
-              class="addrex tip" href={explorer} target="_blank" rel="noreferrer"
-              data-tip={`this address on ${explorerName}`}
-              aria-label={`view this address on the ${explorerName} block explorer`}
-            >↗</a>
-            : <span class="addrex dim" title={`${explorerName} has no configured block explorer`}>—</span>}
-        </div>
-        {chainsHeld.value > 0 && (
-          <div class="acrossline">
-            across {chainsHeld.value} chain{chainsHeld.value === 1 ? '' : 's'}
+      <div class="balance home-account">
+        <div class="acctbar">
+          <WalletPortrait />
+          <div class="acctdetails">
+            <div class="acctline">
+              <button class="who" title="all your wallets" onClick={() => (pickerOpen.value = true)}>
+                <span class="acctsub">{acct.groupLabel}</span>
+                <span class="acctname">
+                  <span>{acct.named ? acct.label : ensName.value ?? acct.label}</span> ▾
+                </span>
+              </button>
+              {accounts.value.length > 1 && <>
+                <button
+                  class="cycle" title="previous wallet" aria-label="previous wallet"
+                  onClick={() => cycleAccount(-1)}
+                >‹</button>
+                <button
+                  class="cycle" title="next wallet" aria-label="next wallet"
+                  onClick={() => cycleAccount(1)}
+                >›</button>
+              </>}
+            </div>
+            <div class="acctline acctaddress">
+              <button
+                class="addrcopy tip below" data-tip="copy address" aria-label={`copy address ${acct.address}`}
+                onClick={() => void copyPublicAddress(acct.address, 'wallet')}
+              >{short(acct.address)} ⧉</button>
+              {explorer
+                ? <a
+                  class="addrex tip" href={explorer} target="_blank" rel="noreferrer"
+                  data-tip={`${explorerName} explorer`}
+                  aria-label={`view this address on the ${explorerName} block explorer`}
+                >↗</a>
+                : <span class="addrex dim" title={`${explorerName} has no configured block explorer`}>—</span>}
+              <IconBtn
+                className="acctrefresh" glyph="↻" tip="refresh balances" label={`refresh balances for ${acct.label}`}
+                onClick={() => void refresh()}
+              />
+            </div>
           </div>
-        )}
+          {acct.kind === 'imported' && (
+            <div class="note key-warning">your seed phrase cannot restore this one</div>
+          )}
+        </div>
+        <SiteBar />
+        {/* A site sees the active network even when the list shows all assets. */}
+        <div class="acctnetwork">
+          <span>SIGNING{isTestnet(chainId.value) && <strong>TESTNET</strong>}</span>
+          <ChoicePicker title="ACTIVE NETWORK" label="change active network" className="active-network"
+            value={String(chainId.value)} choices={networkChoices(CHAIN_IDS)}
+            onChange={(value) => setChain(Number(value))} />
+        </div>
+
+        {/*
+          What it is worth, big — the number every other wallet leads with, and
+          the one people open a wallet to read. It is not a tracker: the rate is
+          a QuoterV2 read of a USDC pool on your own RPC, taken at ONE ether, so
+          the node learns nothing about your size that your balances did not
+          already tell it. When no pool answers there is no dollar figure to show
+          and the ether takes the headline back.
+        */}
+        <div class="center">
+          {fiat
+            ? (
+              <>
+                <div class="big"><span>{fiat}</span></div>
+                <div class="native"><EthIcon /><span>{totalEth} ETH</span></div>
+              </>
+            )
+            : (
+              <>
+                <div class="big"><EthIcon /><span>{totalEth} ETH</span></div>
+                <div class="native dim">USD unavailable</div>
+              </>
+            )}
+          {chainsHeld.value > 0 && (
+            <div class="acrossline">
+              {chainsHeld.value} chain{chainsHeld.value === 1 ? '' : 's'}
+            </div>
+          )}
+        </div>
       </div>
 
       {/*
@@ -160,35 +162,35 @@ export function Home() {
         headers to answer. The badge is how every multi-chain wallet answers
         "which chain is this row on", and we were already drawing it.
       */}
-      <div class="listbar">
-        <ChoicePicker title="NETWORKS" label="filter the asset list by network"
-          value={viewChain.value === null ? 'all' : String(viewChain.value)}
-          choices={networkChoices(CHAIN_IDS, true)}
-          onChange={(v) => setViewChain(v === 'all' ? null : Number(v))} />
-        <span class="lbmeta">
-          {viewChain.value !== null && viewChainEth.value !== null && usdRate.value !== null
-            && !isTestnet(viewChain.value)
-            ? usd(viewChainEth.value * usdRate.value)
-            : `${rows.length} asset${rows.length === 1 ? '' : 's'}`}
-        </span>
-        <IconBtn
-          className="lbmanage" glyph="⚙" tip="manage the token list"
-          label="add a token or collection by address"
-          onClick={openTokenList}
-        />
-      </div>
-
-      {/* a chain that was asked and did not answer says so once, at the top,
-          rather than as a heading buried among the rows it failed to fill */}
-      {chainErrors.value.map((c) => (
-        <div class="chainerr" key={c.chainId}>
-          {c.nativeOnly ? `could not read tokens on ${c.name}` : `no answer from ${c.name}`} — {c.error}
+      <div class="listbar asset-bar">
+        <div class="asset-filter">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M1 2h14L10 8v5l-4 1V8Z" />
+          </svg>
+          <ChoicePicker title="NETWORKS" label="filter the asset list by network"
+            value={viewChain.value === null ? 'all' : String(viewChain.value)}
+            choices={networkChoices(CHAIN_IDS, true)}
+            onChange={(v) => setViewChain(v === 'all' ? null : Number(v))} />
+          <span class="lbmeta">
+            {rows.length + tests.length} asset{rows.length + tests.length === 1 ? '' : 's'}
+            {viewChain.value !== null && viewChainEth.value !== null && usdRate.value !== null
+              && !isTestnet(viewChain.value) && ` · ${usd(viewChainEth.value * usdRate.value)}`}
+          </span>
         </div>
-      ))}
+        <button type="button" class="lbmanage" aria-label="ADD ASSET — add a token or collection by address"
+          aria-haspopup="dialog" onClick={openTokenList}>+ ADD ASSET</button>
+      </div>
+      {hidden > 0 && (
+        <button class="asset-hidden-link" aria-label={`Manage ${hidden} hidden assets`} onClick={openTokenList}>
+          {hidden} hidden ›
+        </button>
+      )}
+
+      <WalletLog />
 
       {rows.map((r) => <TokenRow key={rowKey(r)} r={r} showChain={viewChain.value === null} />)}
 
-      {rows.length === 0 && chainErrors.value.length === 0 && (
+      {rows.length === 0 && tests.length === 0 && !hidden && chainErrors.value.length === 0 && (
         <div class="note center" style={{ padding: 12 }}>
           {viewChain.value === null
             ? `checking ${SCAN_CHAIN_IDS.length} chains…`
@@ -208,7 +210,7 @@ export function Home() {
         </div>
       )}
 
-      {viewChain.value !== null && isTestnet(viewChain.value) && !prefs.value.testnets && (
+      {viewChain.value !== null && isTestnet(viewChain.value) && !prefs.value.testnets && !tests.length && (
         <div class="note center" style={{ padding: 12 }}>
           on {CHAINS[viewChain.value].name} · testnet balances stay hidden until you
           turn on Scan testnets in SETTINGS → NETWORKS
@@ -224,9 +226,6 @@ export function Home() {
           <span>{nfts.value.reduce((n, x) => n + x.count, 0)} collectibles</span>
           <span class="go">›</span>
         </button>
-      )}
-      {nftError.value && (
-        <div class="chainerr">collectibles: {nftError.value}</div>
       )}
 
       <BlockCounter />
@@ -249,7 +248,7 @@ function rowKey(r: AssetRow): string {
 function TokenRow({ r, showChain }: { r: AssetRow; showChain: boolean }) {
   const { b, chainId: chain } = r;
   return (
-    <div class="tokrow">
+    <div class="tokrow asset-row">
       {/* the row opens the asset; the send shortcut stays its own target,
           because a button inside a button is neither valid nor clickable in
           the way anyone expects */}
@@ -315,6 +314,11 @@ function TokenRow({ r, showChain }: { r: AssetRow; showChain: boolean }) {
             ...(b.unread ? { balance: 'not scanned' } : { balanceRaw: b.raw, balance: b.amount }),
           }
           : { kind: 'native', chainId: chain })}
+      />
+      <IconBtn
+        className="asset-more" glyph="…" tip="remove from list"
+        label={`remove ${b.symbol} on ${CHAINS[chain]?.name ?? chain} from the asset list`}
+        onClick={() => openRemoveAsset({ chainId: chain, address: b.address ?? null, name: b.symbol })}
       />
     </div>
   );

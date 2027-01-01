@@ -8,7 +8,8 @@
  */
 import { nfts, openNft, CHAINS, refresh, nftError, openTokenList } from '../state.js';
 import { CHAIN_IDS } from '@radwallet/core';
-import { AssetIcon, ChainIcon } from '../bits.js';
+import { ChainIcon, IconBtn } from '../bits.js';
+import './asset-details.css';
 
 export function Nfts() {
   const all = nfts.value;
@@ -19,15 +20,17 @@ export function Nfts() {
   const chains = CHAIN_IDS.filter((id) => all.some((n) => n.chainId === id));
 
   return (
-    <div class="content">
-      <h1 class="simhead">[ COLLECTIBLES ]</h1>
+    <div class="content collections">
+      <div class="collections-head">
+        <h1 class="simhead">NFTs{all.length > 0 && ` · ${total}`}</h1>
+        {all.length > 0 && <IconBtn glyph="↻" tip="Rescan NFTs" onClick={() => void refresh()} />}
+      </div>
 
       {all.length === 0 && nftError.value && (
         <div class="panel">
-          <div class="hd">COULD NOT LOOK</div>
+          <div class="hd">SCAN FAILED</div>
           <div class="note">
-            {nftError.value} — this is not the same as owning nothing. Try again,
-            or add an endpoint that answers in SETTINGS → NETWORKS.
+            {nftError.value} — holdings unknown. Check endpoints in SETTINGS → NETWORKS.
           </div>
           <button class="btn ghost block" onClick={() => void refresh()}>TRY AGAIN</button>
         </div>
@@ -35,13 +38,12 @@ export function Nfts() {
 
       {all.length === 0 && !nftError.value && (
         <div class="panel">
-          <div class="hd">NOTHING HERE (YET)</div>
+          <div class="hd">NO MATCHES</div>
           <div class="note">
-            We check bundled collections and any you add. For broader NFT discovery,
-            enable an indexer in SETTINGS → PRIVACY.
+            We scan bundled and added collections. For more, enable an indexer in SETTINGS → PRIVACY.
           </div>
           <button class="btn ghost block" onClick={openTokenList}>
-            ADD A COLLECTION BY ADDRESS
+            + ADD BY ADDRESS
           </button>
         </div>
       )}
@@ -51,19 +53,18 @@ export function Nfts() {
           <div class="chainhead">
             <ChainIcon chainId={id} />
             <span class="cname">{CHAINS[id].name}</span>
-            <span class="ccount">
+            {chains.length > 1 && <span class="ccount">
               {all.filter((n) => n.chainId === id).reduce((t, x) => t + x.count, 0)} held
-            </span>
+            </span>}
           </div>
           {all.filter((n) => n.chainId === id).map((n) => (
             <button class="nftrow" key={n.address} onClick={() => (openNft.value = n)}>
-              <AssetIcon chainId={id}><span class="glyph">▣</span></AssetIcon>
               <span class="nftwho">
                 <span class="nftname">{n.name}</span>
                 <span class="nftids">
                   {n.tokenIds.length
                     ? `#${n.tokenIds.slice(0, 3).join(' #')}${n.count > n.tokenIds.length ? ` +${n.count - n.tokenIds.length}` : ''}`
-                    : 'ids not found — open to check one'}
+                    : 'IDs unavailable'}
                 </span>
               </span>
               <span class="amt">{n.count} ›</span>
@@ -74,13 +75,9 @@ export function Nfts() {
 
       {all.length > 0 && (
         <div class="center manage">
-          <button class="act" onClick={() => void refresh()}>↻ RESCAN</button>
-          <button class="act" onClick={openTokenList}>⚙ ADD BY ADDRESS</button>
+          <button class="act" onClick={openTokenList}>+ ADD BY ADDRESS</button>
         </div>
       )}
-      <div class="note center" style={{ marginTop: 10 }}>
-        {total} across {chains.length} chain{chains.length === 1 ? '' : 's'}
-      </div>
     </div>
   );
 }

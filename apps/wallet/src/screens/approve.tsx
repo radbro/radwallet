@@ -8,7 +8,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { formatUnits } from 'viem';
 import {
-  account, accounts, groups, endpoint, say, DEMO, chainId, simulateMoves, endpointsForChain,
+  account, accounts, endpoint, say, DEMO, chainId, simulateMoves, endpointsForChain,
 } from '../state.js';
 import type { SimResult, AssetMove, TypedRisk } from '@radwallet/core';
 import type { ApprovalRequest, ApprovalOverride } from '../approval-types.js';
@@ -36,8 +36,9 @@ import {
   CHAINS,
 } from '@radwallet/core';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
-import { ChainIcon, FooterRing, MaxFee } from '../bits.js';
+import { ChainIcon, MaxFee } from '../bits.js';
 import { TransactionDetails } from './transaction-details.js';
+import './approval-context.css';
 import { visible } from '../visible.js';
 import { call, ext } from '../ext.js';
 
@@ -298,8 +299,7 @@ export function Approve() {
   if (!req) {
     return (
       <div class="content">
-        <div class="simhead">[ REQUEST INTENSIFIES ]</div>
-        <div class="note center">waiting for the request…</div>
+        <div class="simhead">Waiting for request…</div>
       </div>
     );
   }
@@ -360,38 +360,46 @@ export function Approve() {
     return undefined;
   }
 
-  /*
-    OUTCOME FIRST.
-
-    The panels used to run provenance → signer → allowance → gas → WHAT MOVES,
-    which put the balance diff — the one thing that decides yes or no — last,
-    below the fold of a 600px popup. Every wallet worth copying leads with the
-    estimated changes and puts "request from" underneath. So: what is wrong
-    with this, then what it does to your money, then what would be rewritten,
-    then who asked and who signs, then the raw payload.
-  */
+  // Keep the request identity compact. The risk and simulated changes need
+  // to stay visible in a short popup, before the spending controls.
   return (
     <div class="content">
       <div class="simhead">
         {isConnect ? '[ SITE WANTS TO SEE YOU ]'
           : isSwitch ? '[ SITE WANTS TO SWITCH NETWORKS ]'
-          : isTx ? '[ TRANSACTION INTENSIFIES ]'
+          : isTx ? 'REVIEW TRANSACTION'
           : isTyped ? '[ SITE WANTS A TYPED SIGNATURE ]'
           : '[ SITE WANTS A SIGNATURE ]'}
       </div>
 
-      {isTx && (
-        <div class="panel approvalchain">
-          <div class="hd">NETWORK</div>
-          <div class="simrow">
-            <span class="dir"><ChainIcon chainId={approvalChainId} /></span>
-            <span class="what">
-              {CHAINS[approvalChainId]?.name ?? `Unknown chain`}
+      <section class="panel approval-context" aria-label="Request details">
+        <div>
+          <span class="hd">SITE</span>
+          <bdi class="white" dir="ltr">{req.origin}</bdi>
+        </div>
+        {signer && (
+          <div>
+            <span class="hd">{isConnect ? 'CONNECTING AS' : 'SIGNING AS'}</span>
+            <span class="white"><bdi>{signer.groupLabel}</bdi> · <bdi>{signer.label}</bdi></span>
+            <bdi class="white approval-address" dir="ltr">{signer.address}</bdi>
+          </div>
+        )}
+        {unknownSigner && (
+          <div>
+            <span class="hd">REQUESTED ADDRESS</span>
+            <bdi class="white approval-address" dir="ltr">{signerAddress}</bdi>
+          </div>
+        )}
+        {!isSwitch && (
+          <div class="approvalchain">
+            <span class="hd">{isTx ? 'NETWORK' : 'WALLET NETWORK'}</span>
+            <span class="what white">
+              <ChainIcon chainId={approvalChainId} /> {CHAINS[approvalChainId]?.name ?? 'Unknown chain'}
               <span class="dim"> · chain {approvalChainId}</span>
             </span>
           </div>
-        </div>
-      )}
+        )}
+      </section>
 
       {/* ---- what is wrong with it, if anything ---- */}
       {missingSigner && (
@@ -399,7 +407,7 @@ export function Approve() {
           SITE DID NOT NAME A SIGNER.
           <br />
           <span style={{ fontSize: 10, fontWeight: 'normal' }}>
-            RADWALLET will not guess which wallet signs.
+            Signing disabled.
           </span>
         </div>
       )}
@@ -408,7 +416,7 @@ export function Approve() {
           SITE WANTS {short(signerAddress ?? undefined)} — NOT ONE OF YOUR WALLETS.
           <br />
           <span style={{ fontSize: 10, fontWeight: 'normal' }}>
-            RADWALLET signs only for your own wallets connected to this site.
+            Only your connected wallets can sign.
           </span>
         </div>
       )}
@@ -423,7 +431,7 @@ export function Approve() {
       )}
       {isTx && approveCall && (
         <div class="obey badver">
-          THIS CONTRACT WANTS<br />{approveCall.amount === MAX_UINT256 ? 'UNLIMITED ALLOWANCE' : 'A VERY LARGE SPENDING LIMIT'}
+          SITE REQUESTS {approveCall.amount === MAX_UINT256 ? 'UNLIMITED ALLOWANCE' : 'A VERY LARGE SPENDING LIMIT'}
         </div>
       )}
       {isTx && moreThanHeld && (
@@ -439,7 +447,7 @@ export function Approve() {
         <div class="obey badver" style={{ fontSize: 13 }}>
           NO NODE ANSWERED THE SIMULATION.
           <br />
-          <span style={{ fontSize: 10, fontWeight: 'normal' }}>{prev.error} SIGN stays off until one does.</span>
+          <span style={{ fontSize: 10, fontWeight: 'normal' }}>{prev.error} Signing disabled.</span>
           <button class="btn ghost block" style={{ marginTop: 8 }} onClick={() => setPreviewTry((n) => n + 1)}>
             TRY AGAIN
           </button>
@@ -449,7 +457,7 @@ export function Approve() {
         <div class="obey badver" style={{ fontSize: 13 }}>
           SIMULATION FAILED: {prev.error}
           <br />
-          <span style={{ fontSize: 10, fontWeight: 'normal' }}>it would revert. SIGN stays off: REFUSE.</span>
+          <span style={{ fontSize: 10, fontWeight: 'normal' }}>Would revert. Signing disabled.</span>
         </div>
       )}
       {isTx && prev?.ok && moves && !moves.ok && (
@@ -503,20 +511,20 @@ export function Approve() {
         against head state through eth_simulateV1, netted for this wallet.
       */}
       {isTx && (!prev || (!moves && !movesOff)) && (
-        <div class="note center">[ SIMULATION INTENSIFIES ] — nothing signed yet</div>
+        <div class="note center">Simulating… Nothing signed.</div>
       )}
       {isTx && moves && moves.ok && (
-        <div class="panel">
+        <div class="panel approval-moves">
           <div class="hd">WHAT MOVES</div>
           {moves.moves.length === 0 && (
             <div class="simrow"><span class="what dim">
               {notices.length > 0
-                ? 'no ETH or token transfer happens now. the permission above is what you are signing.'
+                ? 'No transfer now. You grant the permission above.'
                 : decodedApprove
-                  ? isRevoke ? `no ETH or token transfer happens now.${revokeUnsure ? '' : ' this request takes the spending limit away.'}` : 'no ETH or token transfer happens now. this request sets the token spending limit below.'
+                  ? isRevoke ? `no ETH or token transfer happens now.${revokeUnsure ? '' : ' this request takes the spending limit away.'}` : 'No transfer now. This sets the spending limit below.'
                   : hasCalldata
                   ? 'the simulation saw no transfer or approval for this wallet. a contract can change other things that leave no record here.'
-                  : 'the simulation found no ETH or token transfers for this wallet'}
+                  : 'No asset transfers.'}
             </span></div>
           )}
           {moves.moves.map((m) => (
@@ -534,14 +542,13 @@ export function Approve() {
             </div>
           ))}
           <div class="note dim" style={{ fontSize: 10, marginTop: 6 }}>
-            from the chain as it stands right now. it can land differently.
+            Actual transfers may differ.
           </div>
         </div>
       )}
       {isTx && movesOff && !hasCalldata && (
         <div class="note dim" style={{ fontSize: 11 }}>
-          could not preview asset changes on this network. the revert and gas
-          check below still ran.
+          Asset changes unknown. Only gas and revert checks ran.
         </div>
       )}
 
@@ -553,11 +560,11 @@ export function Approve() {
           <div style={{ fontSize: 12 }}>
             spender <LabeledAddress address={decodedApprove.spender} /> · token{' '}
             <span class="white">{short(decodedApprove.token)}</span>
-            <br />asked for: <span class="white">{isNftApprove ? `NFT #${decodedApprove.amount}` : decodedApprove.amount === MAX_UINT256 ? 'UNLIMITED' : allowanceDecimals == null
+            <br />requested <span class="white">{isNftApprove ? `NFT #${decodedApprove.amount}` : decodedApprove.amount === MAX_UINT256 ? 'UNLIMITED' : allowanceDecimals == null
               ? `${decodedApprove.amount.toString()} base units`
               : `${formatUnits(decodedApprove.amount, allowanceDecimals)} tokens`}</span>
             {approveCall && !signUnlimited && <>
-              <br />spending limit:{' '}
+              <br />limit{' '}
               <input class="field" style={{ width: 120, display: 'inline-block', margin: '4px 0', padding: '2px 6px', fontSize: 13 }}
                 aria-label="Token spending limit" inputMode="decimal"
                 value={rewriteAmt} disabled={working}
@@ -587,28 +594,22 @@ export function Approve() {
           <div class="note">{isNftApprove
             ? 'This lets the address move that NFT until you revoke it or the NFT moves.'
             : decodedApprove.amount === MAX_UINT256
-            ? 'Unlimited approval lets the approved address spend your current and future token balance until you revoke its allowance.'
+            ? 'Unlimited access lets this spender use your entire current and future token balance until revoked.'
             : decodedApprove.amount === 0n
               ? revokeUnsure
                 ? 'Your nodes did not say for certain what this contract is. For a token, this takes the spending limit away. For an NFT collection, it lets the address move NFT #0.'
                 : 'This revokes the existing spending allowance for this address.'
-              : 'This replaces the existing allowance for this address. The approved amount can be spent from your current or future token balance.'}</div>
+              : 'This replaces the current limit. The spender can use this amount from current or future balances.'}</div>
         </div>
       )}
 
-      {/* ---- who asked, and who would sign ---- */}
       {isTx && typeof tx.to === 'string' && tx.to && (
         <div class="panel">
-          <div class="hd">TRANSACTION DESTINATION</div>
+          <div class="hd">DESTINATION</div>
           <LabeledAddress address={tx.to} />
           <QuickAddAddress key={tx.to.toLowerCase()} address={tx.to} disabled={working} />
         </div>
       )}
-      <div class="panel">
-        <div class="hd">WHO IS ASKING</div>
-        <div class="white" style={{ fontSize: 13, wordBreak: 'break-all' }}>{req.origin}</div>
-      </div>
-
       {isSwitch && (
         <div class="panel">
           <div class="hd">NETWORK CHANGE</div>
@@ -617,35 +618,17 @@ export function Approve() {
             <span class="dir">→ {CHAINS[switchChainId]?.name ?? `chain ${switchChainId}`}</span>
           </div>
           <div class="note dim" style={{ fontSize: 10, marginTop: 6 }}>
-            this switches the wallet's network, for every connected site too. it signs nothing.
+            Changes networks for all connected sites. No signature.
           </div>
         </div>
       )}
-
-      {needsSigner && signer && (
-        <div class="panel">
-          <div class="hd">SIGNING AS</div>
-          <div class="simrow">
-            <span class="what">
-              {signer.label}
-              {/* "wallet 1" of WHICH seed — the label repeats across groups */}
-              {(groups.value.length > 1 || signer.kind === 'imported') && (
-                <span class="dim"> · {signer.groupLabel}</span>
-              )}
-            </span>
-            <span class="dir">{short(signer.address)}</span>
-          </div>
-        </div>
-      )}
-
 
       {isConnect && (
         <div class="panel">
-          <div class="hd">WHAT THEY GET</div>
+          <div class="hd">SITE ACCESS</div>
           <div style={{ fontSize: 12 }}>
-            your address <span class="white">{acct?.address}</span> and the ability to ask for
-            signatures (each one prompts again). The site can look up this address's public
-            balances and activity. Your keys and other wallet addresses are not shared.
+            This site sees the address above and its public balances and activity.
+            Each signature requires approval. Keys and other addresses stay private.
           </div>
         </div>
       )}
@@ -681,7 +664,7 @@ export function Approve() {
 
       {/* the cost and the revert check — detail, under the decision */}
       {isTx && prev && prev.ok && (
-        <div class="panel">
+        <div class="panel tx-preview">
           <div class="hd">TRANSACTION PREVIEW</div>
           {prev.out.map((o) => (
             <div class="simrow out"><span class="dir">− OUT</span><span class="what">{o.amount} {o.asset}</span></div>
@@ -692,7 +675,7 @@ export function Approve() {
           <div class="simrow"><span class="dir">EST. GAS</span><span class="what">{prev.gasEth} {CHAINS[approvalChainId]?.nativeSymbol ?? 'ETH'}</span></div>
           <MaxFee preview={prev} chainId={approvalChainId} />
           <div class="note">{DEMO ? 'Demo preview. No RPC request was made.'
-            : 'Checked on your own RPC pool. Results may change before confirmation.'}</div>
+            : 'Checked via your RPC. Fees may change.'}</div>
         </div>
       )}
 
@@ -726,10 +709,6 @@ export function Approve() {
             : (approveCall && !signUnlimited ? 'SIGN REWRITTEN' : 'SIGN IT')}
         </button>
       </div>
-      <div class="note center" style={{ marginTop: 8 }}>
-        REFUSE is always as big as the other button. that is policy.
-      </div>
-      <FooterRing />
     </div>
   );
 }

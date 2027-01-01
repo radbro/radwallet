@@ -1,0 +1,15 @@
+.receive-sheet .receive-wallet {min-width:0; flex:1; overflow-wrap:anywhere; max-height:28dvh; overflow:auto}
+.receive-sheet .simhead {letter-spacing:0; text-wrap:balance}
+.receive-sheet .qr {max-width:100%; height:auto; aspect-ratio:1}
+.receive-sheet .drawerhead .x {flex:none}
+.receive-sheet .drawerbody {overflow-wrap:anywhere}
+.receive-sheet .receive-network {margin:6px 0 8px; font-size:13px; color:#b8b8b8}
+.receive-sheet .receive-network strong {color:var(--yl)}
+.receive-sheet .addr {user-select:all; line-height:1.35}
+.receive-sheet .receive-standard .note {margin:8px 0 14px}
+.receive-sheet .panel .addr {font-size:12px}
+.receive-sheet .block {min-height:var(--tap-size,44px); width:100%; padding:6px}
+.receive-sheet .act {color:var(--yl)}
+
+body[data-ui-scale='large'] .receive-sheet .receive-dot {display:none}
+body[data-ui-scale='large'] .receive-sheet .receive-name {display:block; font-size:13px}

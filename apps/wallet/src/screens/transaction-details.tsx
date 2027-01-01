@@ -1,6 +1,7 @@
 import { useMemo } from 'preact/hooks';
 import { formatEther } from 'viem';
 import { CHAINS, inspectCalldata, type DappTxRequest } from '@radwallet/core';
+import { IconBtn } from '../bits.js';
 import { say } from '../state.js';
 import { quoted } from '../visible.js';
 
@@ -29,8 +30,8 @@ export function TransactionDetails({ tx, chainId }: { tx: DappTxRequest; chainId
   return (
     <details class="panel txdetails">
       <summary>TRANSACTION DETAILS</summary>
-      <div>FROM <span class="white">{from ?? 'missing'}</span></div>
-      <div>TO <span class="white">{to ?? 'contract deployment'}</span></div>
+      <div>FROM <span class={from ? 'white tx-identifier' : 'white'}>{from ?? 'missing'}</span></div>
+      <div>TO <span class={to ? 'white tx-identifier' : 'white'}>{to ?? 'contract deployment'}</span></div>
       <div>CHAIN ID <span class="white">{chainId}</span></div>
       <div>VALUE <span class="white">{nativeValue(tx.value, chainId)}</span></div>
       {call && <div>SELECTOR <span class="white">{call.selector ?? 'none'}</span></div>}
@@ -39,15 +40,15 @@ export function TransactionDetails({ tx, chainId }: { tx: DappTxRequest; chainId
         <div>createClone(string,string,bytes32)</div>
         <div>NAME <bdi class="white">{quoted(call.name)}</bdi></div>
         <div>SYMBOL <bdi class="white">{quoted(call.symbol)}</bdi></div>
-        <div>SALT <span class="white">{call.salt}</span></div>
+        <div>SALT <span class="white tx-identifier">{call.salt}</span></div>
         <div>TRAILING BYTES ({(call.trailing.length - 2) / 2}) <span class="white">{call.trailing}</span></div>
       </>}
       {call?.kind === 'undecoded' && <div>Could not verify the encoded arguments.</div>}
-      <div>CALLDATA {call ? `(${call.bytes} ${call.bytes === 1 ? 'byte' : 'bytes'})` : '(invalid hex)'}</div>
-      {typeof data === 'string' && <>
-        <pre class="white" tabIndex={0}>{data}</pre>
-        <button type="button" class="btn ghost block" onClick={copy}>COPY CALLDATA</button>
-      </>}
+      <div class="calldata-header">
+        <span>CALLDATA {call ? `(${call.bytes} ${call.bytes === 1 ? 'byte' : 'bytes'})` : '(invalid hex)'}</span>
+        {typeof data === 'string' && <IconBtn glyph="⧉" tip="Copy calldata" label="Copy transaction calldata" onClick={copy} />}
+      </div>
+      {typeof data === 'string' && <pre class="white" tabIndex={0}>{data}</pre>}
     </details>
   );
 }

@@ -193,6 +193,9 @@ body[data-ui-scale='large'] .choicemeta{flex-basis:100%}
 .manage .act:hover{color:var(--yl)}
 
 /* ---- bottom tab bar ---- */
+/* Keyboard navigation must leave the focused control above the sticky tabs. */
+html:has(.tabbar){scroll-padding-bottom:calc(56px * var(--ui-zoom,1))}
+html:has(body[data-ui-scale='large'] .tabbar){scroll-padding-bottom:calc(80px * var(--ui-zoom,1))}
 .tabbar{position:sticky; bottom:0; z-index:7; display:grid; grid-template-columns:repeat(5,minmax(0,1fr));
   background:#000; border-top:1px solid #333; margin-top:auto; min-width:0; max-width:100%; overflow:hidden; flex-shrink:0}
 .tabbar .tab{position:relative; display:flex; flex-direction:column; align-items:center; gap:2px;
@@ -200,6 +203,7 @@ body[data-ui-scale='large'] .choicemeta{flex-basis:100%}
   font-family:'Courier New',monospace; min-width:0; overflow:hidden}
 .tabbar .tab .ic{font-size:17px; line-height:1}
 .tabbar .tab .lb{font-size:10px; letter-spacing:.5px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+@media(max-width:360px){.tabbar .tab .lb{letter-spacing:0}}
 .tabbar .tab:hover{color:var(--yl2)}
 .tabbar .tab.on{color:var(--yl)}
 .tabbar .tab.on .ic{text-shadow:0 0 8px var(--yl)}
@@ -632,6 +636,15 @@ label.row input:disabled + span{color:#9c9c9c}
 .labeled-address{display:flex; flex-direction:column; gap:3px; min-width:0; text-align:left}
 .address-label{color:var(--yl); font-weight:bold; overflow-wrap:anywhere; unicode-bidi:plaintext}
 .address-label small{color:#a8a8a8; font-size:11px; font-weight:normal}
+/* Wrap identifiers without adding spaces or breaks to copied text.
+   Keep these rules off surrounding names, notices and other prose. */
+.approval-address,.address-value,.receive-sheet .addr,.asset-contract,.portfolio-address,
+.portfolio-asset-identity code,.portfolio-unpriced code,.broadcast-row .txlink,.tx-identifier{
+  word-break:break-all; text-wrap:balance; user-select:all; direction:ltr; unicode-bidi:isolate;
+}
+.txdetails .tx-identifier{display:block}
+.sendasset:has(.tx-identifier){flex-wrap:wrap; overflow-wrap:anywhere}
+.sendasset .tx-identifier{flex-basis:100%; color:#bbb; font-size:12px}
 .address-value{color:#b8b8b8; font:12px 'Courier New',monospace; overflow-wrap:anywhere; direction:ltr; unicode-bidi:isolate}
 .contact-form{border:1px solid #555; padding:10px; margin:8px 0; font-size:13px}
 .contact-form label{display:block; margin-top:8px}
@@ -660,7 +673,8 @@ label.row input:disabled + span{color:#9c9c9c}
   color:#aaa; font:14px 'Courier New',monospace; min-height:var(--tap-size,44px); padding:0 8px; cursor:pointer;
   min-width:0; white-space:normal; overflow-wrap:anywhere}
 .portfolio-nav button[aria-current=page]{border-bottom-color:var(--yl); color:var(--yl); font-weight:bold}
-.portfolio-page{padding:0 12px; flex:1; min-height:0; overflow-y:auto; gap:0; background:#000}
+.portfolio-page{container:portfolio / size; padding:0 12px; flex:1; min-height:0; overflow-y:auto; gap:0; background:#000}
+.portfolio-tools{display:contents}
 .portfolio-heading{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:6px 0;
   min-width:0; flex-shrink:0; border-bottom:1px solid #333}
 .portfolio-heading h1{font:700 25px 'Times New Roman',serif; color:#fff; min-width:0;
@@ -743,9 +757,10 @@ label.row input:disabled + span{color:#9c9c9c}
 .portfolio-unpriced{padding-bottom:8px; flex-shrink:0}
 .portfolio-unpriced > div{display:flex; flex-direction:column; padding:8px 0; border-bottom:1px solid #333; gap:3px; font-size:11px}
 .portfolio-unpriced span{color:#aaa}
-.portfolio-filters .drawerbox{min-width:0}
+.portfolio-filters .drawerbox{min-width:0; container:portfolio-sheet / size; overflow-y:auto}
 .portfolio-filters .drawerhead .simhead{font-size:20px}
 .portfolio-filter-actions{display:flex; justify-content:space-between; gap:8px}
+.portfolio-filter-actions button:disabled{color:#999; cursor:default}
 .portfolio-filter-actions button{min-height:var(--tap-size,44px); color:var(--yl); font:12px 'Courier New',monospace;
   border:0; background:none; cursor:pointer; padding:2px 0}
 .portfolio-check{display:flex; align-items:center; gap:10px; min-height:var(--tap-size,44px); padding:6px 0;
@@ -760,7 +775,7 @@ label.row input:disabled + span{color:#9c9c9c}
 .portfolio-filter-summary{font-size:10px; color:#aaa}
 .portfolio-filters .btnrow .btn{min-width:0; min-height:var(--tap-size,44px); padding:8px 3px; font:12px 'Courier New',monospace}
 body[data-ui-scale=large] .portfolio-nav{gap:0; padding:0 6px}
-body[data-ui-scale=large] .portfolio-nav button{flex:1; padding:0 4px; font-size:12px}
+body[data-ui-scale=large] .portfolio-nav button{flex:auto; padding:0 4px; font-size:12px}
 body[data-ui-scale=large] .portfolio-heading h1{font-size:22px}
 body[data-ui-scale=large] .portfolio-grouping button{font-size:10px}
 body[data-ui-scale=large] .portfolio-scope{align-items:flex-start; flex-wrap:wrap}
@@ -769,6 +784,39 @@ body[data-ui-scale=large] .portfolio-row-name{flex-basis:calc(100% - 30px)}
 body[data-ui-scale=large] .portfolio-share{margin-left:18px}
 body[data-ui-scale=large] .portfolio-detail-row{flex-wrap:wrap}
 body[data-ui-scale=large] .portfolio-row-detail{padding-left:5px}
+/* Measure the space left after zoom and the title bar. Keep one live total,
+   next to a compact chart above the controls when the full donut falls below the fold. */
+@container portfolio (max-width:250px) or (max-height:360px){
+  .portfolio-heading{display:contents}
+  .portfolio-heading h1{order:-2; flex:none; padding-top:5px}
+  .portfolio-chart{order:-1; display:flex; align-items:center; gap:6px; width:100%; max-width:none; aspect-ratio:auto}
+  .portfolio-chart svg{width:27%; max-width:62px; height:auto; flex:none}
+  .portfolio-chart-center{position:static; min-width:0; align-items:flex-start; text-align:left}
+  .portfolio-chart-center > span{font-size:9px}
+  .portfolio-total{white-space:normal; overflow-wrap:anywhere}
+  .portfolio-tools{display:flex; flex:none; justify-content:space-between; align-items:center; flex-wrap:wrap;
+    padding:4px 0; border-block:1px solid #333}
+  .portfolio-currency button{padding:0 4px}
+  .portfolio-scope{flex-wrap:wrap}
+}
+@container portfolio-sheet (max-width:215px) or (max-height:370px){
+  .portfolio-filters .drawerhead,.portfolio-filters .drawerfoot,.portfolio-filters .drawerfilters{padding:4px 6px}
+  .portfolio-filters .drawerhead .simhead{font-size:16px}
+  .portfolio-filter-tabs button{flex:auto; font-size:9px; padding-inline:0}
+  .portfolio-filters .drawerbody{padding:0 6px 4px}
+  .portfolio-filters .portfolio-filter-group{margin:0}
+  .portfolio-filters .portfolio-check{padding:3px 0}
+  .portfolio-filters .portfolio-filter-actions button{font-size:11px}
+  .portfolio-filters .drawerfilters input.search{margin-bottom:2px; padding:4px}
+  .portfolio-filters .portfolio-filter-summary span{display:none}
+  .portfolio-filters .drawerfoot .btnrow{flex-direction:row; margin-top:4px}
+  .portfolio-filters .drawerfoot .btnrow .btn{padding:4px 1px; font-size:11px}
+}
+/* When the fixed controls alone would consume the available height, scroll
+   the whole sheet, including the actions, instead of collapsing its list. */
+@container portfolio-sheet (max-height:285px){
+  .portfolio-filters .drawerbody{flex:1 0 auto; overflow:visible}
+}
 .addmenu{display:flex; flex-direction:column; gap:6px}
 .addform{margin:0}
 .btnrow{display:flex; gap:8px; margin-top:8px}

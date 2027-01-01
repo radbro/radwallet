@@ -267,7 +267,7 @@ async function portfolioState() {
         total,
         selected: usd === 'true' ? 'USD' : eth === 'true' ? 'ETH' : null,
         groupings: [...document.querySelectorAll('.portfolio-grouping button')].map((b) => b.textContent.trim()),
-        filters: [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'FILTERS'),
+        filters: !!document.querySelector('button[aria-label="FILTERS"]'),
         layout: {
           viewport: document.documentElement.clientWidth,
           html: document.documentElement.scrollWidth,
@@ -319,7 +319,7 @@ async function setPortfolioCurrency(currency) {
 }
 
 async function openAndClosePortfolioFilters(screenshotName) {
-  await clickText('FILTERS', 'button');
+  await click('button[aria-label="FILTERS"]');
   const dialog = await waitFor(
     () => wd('POST', `${S()}/execute/sync`, {
       script: `const d = document.querySelector('[role="dialog"][aria-label="Portfolio filters"]');
@@ -912,7 +912,7 @@ async function checkSigning(popup, check) {
     await waitFor(() => $('.portfolio-heading h1[title="Public"]'), 'named portfolio selection');
     await gotoExtensionPage(`moz-extension://${EXT_UUID}/index.html?panel=1`);
     await waitFor(() => $('.portfolio-heading h1[title="Public"]'), 'sidebar with Public selected');
-    await clickText('FILTERS', 'button');
+    await click('button[aria-label="FILTERS"]');
     await waitFor(() => $('input[aria-label^="Include wallet Treasury"]:checked'), 'saved watch in sidebar');
     const memberCount = await wd('POST', `${S()}/execute/sync`, {
       script: "return document.querySelectorAll('.portfolio-filter-members input').length;", args: [],

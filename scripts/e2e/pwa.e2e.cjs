@@ -281,7 +281,7 @@ function assertNoHorizontalScroll(layout, label) {
     title: document.querySelector('.drawerhead .simhead')?.textContent,
     price: document.querySelector('.pricebox .pval')?.textContent,
     actions: [...document.querySelectorAll('.drawerfoot .btn')].map((x) => x.textContent),
-    chartExplained: (document.querySelector('.chartnote')?.textContent ?? '').includes('past blocks'),
+    chartExplained: (document.querySelector('.chartnote')?.textContent ?? '').includes('shows them your IP'),
   }))));
   // the asset sheet links out too: the chain name to YOUR address there, the
   // contract to the contract. Native ETH has no contract and must not pretend.
@@ -435,7 +435,7 @@ function assertNoHorizontalScroll(layout, label) {
   assert.equal(await assetPicker.getAttribute('value'), sendAsset);
   await page.fill('input[placeholder="0x… or name.eth"]', '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
   await page.fill('input[placeholder="amount in ETH"]', '0.1');
-  await page.click('text=SIMULATE FIRST (ALWAYS)');
+  await page.getByRole('button', { name: 'SIMULATE', exact: true }).click();
   await page.waitForSelector('.panel .hd:has-text("TRANSACTION PREVIEW")', { timeout: 15000 });
   await shot('04-send-sim');
   console.log('SIM GAS ROW:', (await page.textContent('.panel')).includes('GAS'));
@@ -447,7 +447,7 @@ function assertNoHorizontalScroll(layout, label) {
   await assets.locator('.choicelabel:text-is("$RAD")').click();
   await page.fill('input[placeholder="0x… or name.eth"]', '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
   await page.fill('input[placeholder="amount in $RAD"]', '42.5');
-  await page.click('text=SIMULATE FIRST (ALWAYS)');
+  await page.getByRole('button', { name: 'SIMULATE', exact: true }).click();
   await page.waitForSelector('.panel .hd:has-text("TRANSACTION PREVIEW")');
   console.log('ERC20 SEND PREVIEW:', (await page.textContent('.panel')).includes('$RAD'));
 
@@ -458,7 +458,7 @@ function assertNoHorizontalScroll(layout, label) {
   await assets.locator('.choicelabel:text-is("Bored Ape Yacht Club #1")').click();
   await page.fill('input[placeholder="0x… or name.eth"]', '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
   console.log('NFT SEND HAS NO AMOUNT FIELD:', await page.locator('input[placeholder^="amount in"]').count() === 0);
-  await page.click('text=SIMULATE FIRST (ALWAYS)');
+  await page.getByRole('button', { name: 'SIMULATE', exact: true }).click();
   await page.waitForSelector('.panel .hd:has-text("TRANSACTION PREVIEW")');
   console.log('NFT SEND PREVIEW:', (await page.textContent('.panel')).includes('BAYC #1'));
 
@@ -948,7 +948,7 @@ function assertNoHorizontalScroll(layout, label) {
   await page.fill('input[placeholder="0x… or name.eth"]', (meta||'').trim());
   await page.fill('input[placeholder="amount in ETH"]', '0.05');
   await page.locator('.panel', { hasText: 'STEALTH SEND (ERC-5564)' }).waitFor();
-  if (!(await page.locator('.drawerfoot button', { hasText: 'SIMULATE FIRST (ALWAYS)' }).isEnabled())) {
+  if (!(await page.getByRole('button', { name: 'SIMULATE', exact: true }).isEnabled())) {
     throw new Error('valid Ethereum stealth recipient must offer simulation before signing');
   }
   console.log('STEALTH SEND OFFERS SIMULATION FIRST:', true);

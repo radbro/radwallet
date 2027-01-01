@@ -27,14 +27,17 @@ extension deletes it. Save your seed phrases and imported keys first.
 |---|---|
 | Seed phrases, imported private keys, and names and labels for signing wallets | In one vault encrypted with AES-256-GCM. The key comes from your password through PBKDF2 with 600,000 iterations. The wallet does not store your password. |
 | Unlocked session | In the extension's background process. An encrypted copy in memory-only session storage lets the session survive a restart of that process. Its key is non-extractable and stays in the extension's own IndexedDB. Locking the wallet deletes both. A browser restart clears the encrypted copy. |
-| Settings | Networks, RPC nodes, display choices, auto-lock time, privacy choices, and custom tokens and collections. This data is not encrypted by the wallet. |
+| Settings | Networks, RPC nodes, display choices, auto-lock time, privacy choices, custom tokens and collections, and hidden assets. This data is not encrypted by the wallet. |
 | Optional indexer API keys | With the settings. They are outside the encrypted vault. |
 | Portfolios | Names, member addresses, watched addresses and their labels, filters, and the selected portfolio. The wallet converts a public key to an address locally. It does not save the public key. |
+| Wallet portraits | A custom thumbnail and the wallet address it belongs to. The wallet does not save the source URL or token ID. |
 | Address book | The names and addresses you save. |
 | Connected sites | Each site you connected and the wallet addresses it can see. |
 | Selected wallet | The address of the wallet you last selected. |
 | Activity | Transactions you sent, recent balances, and transactions that wait for confirmation. The record of a transaction that a site asked for includes the address of that site. The wallet also keeps the exact contents of transactions it signed, so that you can speed them up or cancel them. |
 | Stealth payments | Unfinished stealth sends, the block ranges you scanned, and the stealth payments the scan found. This data links those stealth addresses to your wallet for anyone who can read your browser profile. |
+
+The Home log keeps short status messages in memory. Locking clears them.
 
 The wallet keeps the previous version of the encrypted vault as a backup. It
 has the same encryption.
@@ -108,6 +111,7 @@ before you turn it on. Each service also sees your IP address.
 |---|---|---|
 | Asset indexer | Your wallet addresses, and your own API key for Alchemy or Moralis | Blockscout: `eth`, `base`, `arbitrum`, `eth-sepolia`, `base-sepolia`, and `robinhoodchain` at `blockscout.com`, `explorer.testnet.chain.robinhood.com`, `explorer.inkonchain.com`, and `explorer-sepolia.inkonchain.com`. Alchemy: `g.alchemy.com`. Moralis: `deep-index.moralis.io`. |
 | NFT artwork | The token whose artwork the wallet loads. The wallet asks for the token's data and its picture without cookies and without a referrer. It shows no picture if the host refuses that. The host can redirect the request. The wallet refuses private addresses, but it cannot check where a public name or a redirect leads. | `ipfs.io`, and any public `https` host that the token or its metadata names |
+| Wallet portrait preview | The image host sees the URL you request. For an NFT, the RPC node sees the contract and token ID. The wallet requests metadata and artwork without cookies or a referrer. It rejects redirects. Bundled portraits need no network requests. | `ipfs.io` or the public HTTPS hosts named by you or the NFT |
 | Price history | The token contract, network, and time range | `api.coingecko.com` |
 | Embedded chart | The token contract and network. The host runs its own code in a sandboxed frame and can set its own cookies. | `www.geckoterminal.com` |
 | KyberSwap quotes | The token pair, amount, wallet address, slippage limit, and the route you chose. Every request also carries the same fixed label, `RADWALLET`. | `aggregator-api.kyberswap.com` |
@@ -131,7 +135,8 @@ Requests can then go direct if the rule is missing or old.
 
 The rule replaces any other proxy setting in the browser until you turn it off.
 All other requests then go direct. The embedded chart does not load while the
-rule is on. NFT artwork loads only from `ipfs.io`.
+rule is on. NFT artwork loads only from `ipfs.io`. Custom portrait previews
+are disabled while the rule is on.
 
 ## Web pages
 

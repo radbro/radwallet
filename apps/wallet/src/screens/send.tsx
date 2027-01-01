@@ -17,7 +17,9 @@ import {
 } from '../state.js';
 import { session } from '../session.js';
 import { runStealthSend } from '../stealthflow.js';
-import { recordTx, settleBroadcast, UNSURE_TEXT } from '../history.js';
+import { Broadcasts, useBroadcasts } from './broadcast.js';
+import './approval-context.css';
+import { settleBroadcast, UNSURE_TEXT } from '../history.js';
 import { AddressBookList, LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
   buildTransferTx,
@@ -35,7 +37,7 @@ import {
   type TransferAsset,
   type TxPreview,
 } from '@radwallet/core';
-import { ChainIcon, EthIcon, MaxFee, TxLink, useModalDialog } from '../bits.js';
+import { ChainIcon, EthIcon, MaxFee, useModalDialog } from '../bits.js';
 import {
   planToWire,
   type StealthSendPlanWire,
@@ -158,6 +160,11 @@ export function SendSheet() {
   const [named, setNamed] = useState<{ name: string; address: string } | null>(null);
   const [prev, setPrev] = useState<TxPreview | null>(null);
   const [sim, setSim] = useState(false);
+  const submitting = useRef(false);
+  const broadcasts = useBroadcasts();
+  const [warning, setWarning] = useState('');
+  const [simulationFailed, setSimulationFailed] = useState(false);
+  const failure = useRef<HTMLDivElement>(null);
   const [sending, setSending] = useState(false);
   // a stealth send spends ~15 minutes waiting for finality after its broadcast
   const [waitingFinal, setWaitingFinal] = useState(false);
@@ -176,6 +183,13 @@ export function SendSheet() {
   const previewSequence = useRef(0);
   useEffect(() => () => { previewSequence.current += 1; }, []);
   const currentPreview = prepared?.key === inputKey ? prev : null;
+
+  useEffect(() => {
+    if (currentPreview && !currentPreview.ok) failure.current?.scrollIntoView({ block: 'nearest' });
+  }, [currentPreview]);
+  useEffect(() => {
+    if (prepared && prepared.key !== inputKey) resetPreview();
+  }, [inputKey, prepared?.key]);
 
   if (!acct) return null;
   const activeAccount = acct;
@@ -208,19 +222,17 @@ export function SendSheet() {
     setSim(false);
     setPrepared(null);
     setPrev(null);
+    setSimulationFailed(false);
     setSent(null);
     setStealthPlan(null);
   }
-
-  useEffect(() => {
-    if (prepared && prepared.key !== inputKey) resetPreview();
-  }, [inputKey, prepared?.key]);
 
   async function simulate() {
     if (!valid || sending) return;
     const sequence = ++previewSequence.current;
     const current = () => sequence === previewSequence.current && currentInput.current === inputKey;
     setSim(true);
+    setSimulationFailed(false);
     setPrev(null);
     setPrepared(null);
     try {
@@ -259,14 +271,15 @@ export function SendSheet() {
         }
         : p);
     } catch (e) {
-      if (current()) sayError(e);
+      if (current()) { setSimulationFailed(true); sayError(e); }
     } finally {
       if (sequence === previewSequence.current) setSim(false);
     }
   }
 
   async function fireStealth() {
-    if (sending || !valid || !currentPreview?.ok || !stealthPlan || !prepared) return;
+    if (submitting.current || sending || !valid || !currentPreview?.ok || !stealthPlan || !prepared) return;
+    submitting.current = true;
     setSending(true);
     let started = false;
     try {
@@ -294,7 +307,11 @@ export function SendSheet() {
         if (stage === 'announced') {
           say('announcement sent. ETH moves once Ethereum finalizes it, in about 15 minutes. keep this open, or finish it later in ACTIVITY.');
         }
+      }, (step, txHash, unsure) => {
+        void broadcasts.accepted(step, { hash: txHash, chainId: 1, kind: 'stealth',
+          to: step === 'ANNOUNCEMENT' ? 'announcer' : stealthPlan.stealthAddress }, unsure);
       });
+      if (confirmed) await broadcasts.mark(hash, 'confirmed');
       setSent({ hash, chainId: 1 });
       say(confirmed
         ? 'sent to a fresh stealth address. the transaction remains public.'
@@ -302,10 +319,14 @@ export function SendSheet() {
     } catch (e) {
       // one toast: a second say() would replace this one in the same tick
       const msg = e instanceof Error ? e.message.split('\n')[0] : String(e);
-      if (started && msg !== 'locked') say(`stealth send is not finished: ${msg}. finish it in ACTIVITY.`);
+      if (started && msg !== 'locked') {
+        setWarning(`Stealth send incomplete. ${msg}. Check Activity before sending again.`);
+        setPrepared(null);
+      }
       else sayError(e);
     } finally {
       setWaitingFinal(false);
+      submitting.current = false;
       setSending(false);
     }
   }
@@ -315,6 +336,7 @@ export function SendSheet() {
     const sequence = ++previewSequence.current;
     const current = () => sequence === previewSequence.current && currentInput.current === inputKey;
     setSim(true);
+    setSimulationFailed(false);
     setPrev(null);
     setStealthPlan(null);
     setPrepared(null);
@@ -348,14 +370,15 @@ export function SendSheet() {
         gasWei,
       });
     } catch (e) {
-      if (current()) sayError(e);
+      if (current()) { setSimulationFailed(true); sayError(e); }
     } finally {
       if (sequence === previewSequence.current) setSim(false);
     }
   }
 
   async function fireIt() {
-    if (sending || !valid || !currentPreview?.ok || !prepared?.tx) return;
+    if (submitting.current || sending || !valid || !currentPreview?.ok || !prepared?.tx) return;
+    submitting.current = true;
     setSending(true);
     try {
       if (DEMO) {
@@ -367,12 +390,13 @@ export function SendSheet() {
       const { hash, unsure } = await settleBroadcast(session.sendTx(activeAccount.index, prepared.endpoint, currentChain, { ...prepared.tx, from: activeAccount.address, gasSeen: currentPreview.gasLimit, feeSeen: currentPreview.maxFeeWei }, { record: { kind: 'send', to } }));
       // before the write below, which can fail: this is what takes the button away
       setSent({ hash, chainId: currentChain, unsure });
-      await recordTx({ hash, chainId: currentChain, kind: 'send', to });
+      await broadcasts.accepted('SEND', { hash, chainId: currentChain, kind: 'send', to }, unsure);
       say(unsure ? UNSURE_TEXT : `${transferLabel(asset).asset} broadcast. check the chain.`);
       scheduleBalanceRefresh(currentChain, hash);
     } catch (e) {
       sayError(e);
     } finally {
+      submitting.current = false;
       setSending(false);
     }
   }
@@ -390,22 +414,14 @@ export function SendSheet() {
           <button class="x" title="close (esc)" onClick={close}>[X]</button>
         </div>
 
-        {sent
+        {sent || broadcasts.rows.length || warning
           ? (
             <>
               <div class="drawerbody">
-                <div class="panel">
-                  <div class="hd">{DEMO ? 'DEMO PREVIEW' : sent.unsure ? 'NO CLEAR ANSWER FROM THE NODE' : 'TRANSACTION SUBMITTED'}</div>
-                  <div class="simrow">
-                    <span class="dir">TX</span>
-                    {DEMO
-                      ? <span class="what">{sent.hash}</span>
-                      : <TxLink chainId={sent.chainId} hash={sent.hash} className="what">{sent.hash}</TxLink>}
-                  </div>
-                </div>
-                <div class="note center">
-                  {DEMO ? 'demo mode — nothing was broadcast.' : sent.unsure ? UNSURE_TEXT : 'check the chain.'}
-                </div>
+                {DEMO ? <div class="panel"><div class="hd">DEMO PREVIEW</div>Nothing broadcast.</div>
+                  : <Broadcasts log={broadcasts} title="TRANSACTION SUBMITTED" />}
+                {waitingFinal && <div class="note">Waiting for Ethereum finality (~15 min). Follow progress in Activity.</div>}
+                {warning && <div class="note red" role="alert">{warning}</div>}
               </div>
               <div class="drawerfoot">
                 <button class="btn block" onClick={close}>DONE</button>
@@ -435,11 +451,10 @@ export function SendSheet() {
                     : <span class="glyph">{choice.kind === 'erc721' ? '▣' : '○'}</span>}
                   <span class="meta">
                     <span class="name">{choice.kind === 'erc721' ? `${choice.name} #${choice.tokenId}` : choice.name}</span>
-                    <span class="detail">
-                      {choice.kind === 'native' ? 'native asset' : `${choice.address} · ${choice.kind.toUpperCase()}`}
-                    </span>
+                    {choice.kind !== 'native' && <span class="detail">{choice.kind.toUpperCase()}</span>}
                   </span>
                   <span class="bal">{choice.kind === 'erc721' ? '1 NFT' : `${choice.balance} ${choice.symbol}`}</span>
+                  {choice.kind !== 'native' && <span class="tx-identifier">{choice.address}</span>}
                 </div>
 
                 <button type="button" class="act contact-action" aria-expanded={contactsOpen} disabled={sending}
@@ -481,7 +496,7 @@ export function SendSheet() {
                 )}
 
                 {currentPreview?.ok && (
-                  <div class="panel">
+                  <div class="panel tx-preview">
                     <div class="hd">TRANSACTION PREVIEW</div>
                     {!isStealth && <div class="simrow"><span class="dir">TO</span><LabeledAddress address={to} /></div>}
                     {!isStealth && named?.address === to && (
@@ -499,7 +514,7 @@ export function SendSheet() {
                     {currentPreview.out.map((x) => (
                       <div class="simrow out" key={`out-${x.asset}`}><span class="dir">− OUT</span><span class="what">{x.amount} {x.asset}</span></div>
                     ))}
-                    {currentPreview.in_.map((x) => (
+                    {isStealth && currentPreview.in_.map((x) => (
                       <div class="simrow in" key={`in-${x.asset}`}><span class="dir">+ IN</span><span class="what">{x.asset}</span></div>
                     ))}
                     <div class="simrow"><span class="dir">{isStealth ? 'MAX GAS' : 'EST. GAS'}</span><span class="what">{currentPreview.gasEth} {chainInfo(currentChain).nativeSymbol}</span></div>
@@ -508,21 +523,17 @@ export function SendSheet() {
                   </div>
                 )}
                 {currentPreview && !currentPreview.ok && (
-                  <div class="obey badver" style={{ fontSize: 13 }}>SIMULATION FAILED: {currentPreview.error}</div>
+                  <div class="obey badver" role="alert" ref={failure} style={{ fontSize: 13 }}>SIMULATION FAILED: {currentPreview.error}</div>
                 )}
               </div>
 
               {/* the one primary action, pinned: on a 600px popup a long token
                   list must never walk SIGN & SEND off the bottom */}
               <div class="drawerfoot">
-                {isStealth && !currentPreview && (
-                  <button class="btn block" disabled={!valid || sim || sending} onClick={() => void simulateStealth()}>
-                    {sim ? '[ SIMULATION INTENSIFIES ]' : 'SIMULATE FIRST (ALWAYS)'}
-                  </button>
-                )}
-                {!currentPreview && !isStealth && (
-                  <button class="btn block" disabled={!valid || sim || sending} onClick={() => void simulate()}>
-                    {sim ? '[ SIMULATION INTENSIFIES ]' : 'SIMULATE FIRST (ALWAYS)'}
+                {!currentPreview?.ok && (
+                  <button class="btn block" disabled={!valid || sim || sending}
+                    onClick={() => void (isStealth ? simulateStealth() : simulate())}>
+                    {sim ? 'Simulating…' : currentPreview || simulationFailed ? 'RETRY SIMULATION' : 'SIMULATE'}
                   </button>
                 )}
                 {currentPreview?.ok && (

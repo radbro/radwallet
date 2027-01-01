@@ -34,6 +34,7 @@ export async function runStealthSend(
   index: number,
   endpoints: string[],
   onStage: (stage: 'announced' | 'transferred') => void,
+  onHash?: (step: 'ANNOUNCEMENT' | 'TRANSFER', hash: `0x${string}`, unsure?: boolean) => void,
 ): Promise<StealthSendOutcome> {
   const { plan } = start;
   if (!plan.from || plan.from.toLowerCase() !== start.from.toLowerCase()) {
@@ -60,6 +61,7 @@ export async function runStealthSend(
   await save({});
   if (!entry.announceHash) {
     const announceHash = await session.announceStealthPlan(index, endpoints[0], plan);
+    onHash?.('ANNOUNCEMENT', announceHash);
     await save({ status: 'announce_sent', announceHash });
     await recordTx({ hash: announceHash, chainId: 1, kind: 'stealth', to: 'announcer' });
   }
@@ -72,10 +74,12 @@ export async function runStealthSend(
     // no clear answer: the transfer may be on its way, so from here it is looked
     // up first, and at most sent again byte for byte
     const sentHash = maybeSentHash(e);
+    if (sentHash) onHash?.('TRANSFER', sentHash, true);
     await save({ transferError: line(e), ...(sentHash ? { status: 'transfer_sent', transferHash: sentHash } : {}) });
     if (sentHash) await recordTx({ hash: sentHash, chainId: 1, kind: 'stealth', to: plan.stealthAddress });
     throw e;
   }
+  onHash?.('TRANSFER', hash);
   await save({ status: 'transfer_sent', transferHash: hash, transferError: undefined });
   await recordTx({ hash, chainId: 1, kind: 'stealth', to: plan.stealthAddress });
   onStage('transferred');

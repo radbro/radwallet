@@ -61,12 +61,10 @@ export function Welcome() {
     <div class="content">
       <img class="boot-logo" src={LOGO} alt="radbro head" />
       <h2 class="serif">RADWALLET</h2>
-      <div class="center dim" style={{ fontSize: 12 }}>an EVM wallet for rad bros</div>
+      <div class="center dim" style={{ fontSize: 12 }}>Open-source EVM wallet</div>
       <div class="creed">
-        <b>No accounts.</b> Your keys never leave this machine.<br />
-        <b>No tracking.</b> There is no server to phone home to.<br />
-        <b>Zero RADWALLET swap fee.</b> Network and protocol fees still apply.<br />
-        <b>Open source.</b> Gatekeeping a wallet in the age of AI is ridiculous.
+        <b>No signup. No tracking.</b><br />
+        Your keys stay on this device.
       </div>
       <hr class="hr-rainbow" />
       <div style={{ padding: '0 20px' }}>
@@ -85,7 +83,8 @@ export function Welcome() {
         </button>
       </div>
       <div class="counterline">
-        seed generated locally · BIP-39 · never transmitted
+        0% RADWALLET swap fee. Network and protocol fees apply.<br />
+        BIP-39 seed generated locally. Never transmitted.
         {DEMO && <><br />DEMO MODE: chain data is canned, key generation is real</>}
       </div>
       <FooterRing />
@@ -141,7 +140,7 @@ export function Create() {
   return (
     <div class="content">
       <h2 class="serif">New Wallet</h2>
-      <div class="note center">password encrypts the vault on this device (AES-256-GCM, 600k PBKDF2 rounds)</div>
+      <div class="note center">Your password encrypts this vault on your device.</div>
       {/*
         A real <form>, because a password manager cannot see anything else.
         Firefox captures on form submission (and Chrome on the same signal), so
@@ -222,6 +221,11 @@ export function Import() {
   const [words, setWords] = useState('');
   const [mode, setMode] = useState<'seed' | 'key'>('seed');
   const isSeed = mode === 'seed';
+  function selectMode(next: typeof mode) {
+    if (next === mode) return;
+    setWords('');
+    setMode(next);
+  }
   // typing a seed phrase or a private key INTO the phone puts the same secret
   // on the same screen — a recorder does not care which direction it moved
   useScreenGuard(true);
@@ -230,16 +234,20 @@ export function Import() {
     <div class="content">
       <h2 class="serif">Import</h2>
       <div class="acctring" style={{ marginBottom: 4 }}>
-        <button class={`redlink${isSeed ? ' on' : ''}`} onClick={() => setMode('seed')}>seed phrase</button>
+        <button class={`redlink${isSeed ? ' on' : ''}`} aria-pressed={isSeed} onClick={() => selectMode('seed')}>seed phrase</button>
         {' | '}
-        <button class={`redlink${isSeed ? '' : ' on'}`} onClick={() => setMode('key')}>private key</button>
+        <button class={`redlink${isSeed ? '' : ' on'}`} aria-pressed={!isSeed} onClick={() => selectMode('key')}>private key</button>
       </div>
       <div class="note center">
         {isSeed
-          ? '12/24-word BIP-39 seed phrase. It never leaves this device.'
-          : 'a private key. one wallet, no stealth address. keep your own copy — no seed phrase can restore it.'}
+          ? '12 or 24 BIP-39 words. Never transmitted.'
+          : 'One wallet. No stealth address. Back up the key. No seed phrase can restore it.'}
       </div>
-      <textarea class="field" placeholder={isSeed ? 'seed phrase…' : '0x…'}
+      <label for="import-secret" style={{ marginTop: 10 }}>{isSeed ? 'Seed phrase' : 'Private key'}</label>
+      {/* A new field clears Undo. Use autoCorrect so Preact sets the attribute.
+          Firefox treats "off" as true on the lowercase DOM property. */}
+      <textarea key={mode} id="import-secret" class="field" placeholder={isSeed ? 'seed phrase…' : '0x…'}
+        spellcheck={false} autocomplete="off" autoCorrect="off" autocapitalize="off"
         value={words} onInput={(e) => setWords((e.target as HTMLTextAreaElement).value)} />
       <form class="pwform" onSubmit={async (e) => {
         e.preventDefault();
@@ -273,7 +281,7 @@ export function Unlock() {
     <div class="content">
       <img class="boot-logo" src={LOGO} alt="" />
       <h2 class="serif">Locked</h2>
-      <div class="note center">vault is sealed on this device. enter password.</div>
+      <div class="note center">Your vault is locked on this device.</div>
       {/* submitting a form is also what makes Enter work without a keydown
           handler of our own — the browser has always done that part */}
       <form class="pwform" onSubmit={async (e) => {

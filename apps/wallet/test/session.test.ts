@@ -67,7 +67,7 @@ test('a stale list never forgets somebody else\'s key', async () => {
   await assert.rejects(b.forgetAccount(1, list[1].address), /changed in another window/);
   assert.ok((await onDisk()).includes(list[2].address));
   await b.editAccount(2, { nick: 'found' }, list[2].address);
-  assert.equal((await b.status()).accounts[1].nick ?? (await b.status()).accounts[1].label, 'found');
+  assert.equal((await b.status()).accounts[1].label, 'found');
 });
 
 test('the session ends at its deadline even if the timer never ran', async (t) => {

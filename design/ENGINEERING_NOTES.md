@@ -161,6 +161,16 @@ transaction changes the row again. Ask every host: one that has the transaction
 outweighs all the others. A stealth send without a saved transfer hash is not
 judged by its transfer nonce, because its own transfer could have used it.
 
+A node can return a transaction even when its receipt lookup fails.
+Keep each positive reply. A node that reports a used nonce before finality
+can delay settlement even if one lookup fails. Count a miss only when both
+lookups return null and the latest nonce count is valid. Require two hosts
+to report a miss and a used nonce, or one in a single-host pool.
+
+Recheck the saved stealth plan under the same lock used to save it. Keep
+the plan if it changed, if a receipt settled the row, or if the Activity
+write failed.
+
 Change the Activity list only through `history.ts`. It holds one lock for all
 wallet pages and the background worker. It never throws, because the transaction has
 already left.

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { nonceOutcome } from '../src/outcome.js';
 
 const tx = { from: '0x1000000000000000000000000000000000000001', nonce: 5, hash: `0x${'ab'.repeat(32)}` } as const;
-interface Node { latest?: number; final?: number | 'refused'; tx?: unknown; receipt?: unknown; time?: number }
+interface Node { fail?: 'latest' | 'tx' | 'receipt'; latest?: number; final?: number | 'refused'; tx?: unknown; receipt?: unknown; time?: number }
 const GONE: Node = { latest: 6, final: 6, tx: null, receipt: null };
 
 /** one host per entry; an Error entry is a host that is down */
@@ -12,6 +12,9 @@ function nodes(t: { mock: { method: typeof import('node:test').mock.method } }, 
     const node = list[Number(new URL(String(url instanceof Request ? url.url : url)).host.split('.')[0].slice(1))];
     if (node instanceof Error) throw node;
     const { id, method, params } = JSON.parse(init.body);
+    if ((node.fail === 'latest' && method === 'eth_getTransactionCount' && params[1] === 'latest')
+      || (node.fail === 'tx' && method === 'eth_getTransactionByHash')
+      || (node.fail === 'receipt' && method === 'eth_getTransactionReceipt')) throw new Error('unavailable');
     const count = params[1] === 'finalized' ? node.final : node.latest;
     const body = method === 'eth_getBlockByNumber' ? { result: { number: '0x1', timestamp: `0x${(node.time ?? 1).toString(16)}`, transactions: [] } }
       : method === 'eth_getTransactionCount'
@@ -65,4 +68,28 @@ test('one host that does not call the nonce final is reason enough to wait', asy
 test('without finalized state it answers with the chain times', async (t) => {
   const node = { ...GONE, final: 'refused' as const };
   assert.deepEqual(await nonceOutcome(nodes(t, [{ ...node, time: 90 }, { ...node, time: 80 }]), 1, tx), { state: 'unproven', earliest: 80_000, latest: 90_000 });
+});
+
+test('a known hash blocks replacement even when the same host loses another read', async (t) => {
+  const found = { hash: tx.hash };
+  for (const partial of [
+    { ...GONE, fail: 'tx', receipt: found },
+    { ...GONE, fail: 'receipt', tx: found },
+    { ...GONE, fail: 'latest', tx: found },
+    { ...GONE, receipt: false, tx: found },
+  ] as const) assert.equal(await ask(t, [GONE, GONE, partial]), 'open');
+});
+
+test('a partial response cannot count as a second host that missed the hash', async (t) => {
+  for (const fail of ['tx', 'receipt', 'latest'] as const) {
+    await assert.rejects(ask(t, [GONE, { ...GONE, fail }]), /do not settle/);
+  }
+});
+
+test('a host that sees a nonfinal nonce can delay settlement even when one lookup fails', async (t) => {
+  for (const fail of ['tx', 'receipt'] as const) {
+    const partial = { ...GONE, final: 5, fail };
+    assert.equal(await ask(t, [GONE, GONE, partial]), 'waiting');
+    await assert.rejects(ask(t, [GONE, partial]), /do not settle/);
+  }
 });

@@ -205,7 +205,7 @@ function PendingStealth({ entry, onDone }: { entry: StoredStealthSend; onDone: (
     try {
       if (!await removeReplacedStealth(entry, endpointsForChain(1))) {
         setDead(false);
-        say('this send may still arrive. nothing was removed. check it again before you pay another way.');
+        say('nothing was removed. check the latest status in ACTIVITY before paying again.');
         return;
       }
       onDone();
@@ -259,7 +259,7 @@ function PendingStealth({ entry, onDone }: { entry: StoredStealthSend; onDone: (
       <div class="armed">
         <div class="what">
           this stealth send did not go through. another transaction used its nonce, so it can no longer
-          arrive. it did not move the {amount} ETH. to pay, start a new send.
+          arrive. check whether the replacement paid the {amount} ETH before you send again.
         </div>
         <div class="simrow"><span class="dir">ETH TO</span><span class="what" style={{ wordBreak: 'break-all' }}>{plan.stealthAddress}</span></div>
         <button class="btn ghost block" disabled={busy} onClick={() => void remove()}>REMOVE FROM LIST</button>
@@ -533,7 +533,7 @@ const CHECK_NOTES = {
   confirmed: '',
   waiting: 'Another transaction used this nonce. Not final yet. Check again in 30 minutes.',
   old: 'Another transaction used this nonce. This row is too old to settle here. Open the explorer.',
-  replaced: 'Another transaction used this nonce. This one did not go through and can no longer confirm.',
+  replaced: 'Another transaction used this nonce. This one did not go through and can no longer confirm. Check the replacement before paying again.',
   unsaved: 'Could not save this status locally.',
 };
 

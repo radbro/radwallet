@@ -168,11 +168,40 @@ test('removing a dead stealth send settles its row first, because its plan was t
   assert.equal(await checkReplaced((await listHistory())[0], pool), 'replaced', 'without a record it keeps what is stored');
 });
 
-test('removing a send never rewrites a row that is confirmed', async () => {
+test('a settled row prevents removal of a stealth send', async () => {
   const send = stealth({ transferHash: hash });
   await savePendingStealthSend(send);
   await recordTx({ hash, chainId: 1, kind: 'stealth' });
-  await updateStatus(hash, 'confirmed');
-  await removeReplacedStealth(send, pool);
-  assert.equal(await status(), 'confirmed');
+  for (const settled of ['confirmed', 'failed'] as const) {
+    await updateStatus(hash, settled);
+    assert.equal(await removeReplacedStealth(send, pool), false);
+    assert.equal(await status(), settled);
+    assert.deepEqual(await listPendingStealthSends(), [send]);
+  }
+});
+
+test('an old screen cannot remove a stealth send that changed during the check', async () => {
+  const send = stealth({ transferHash: hash });
+  await savePendingStealthSend(send);
+  await recordTx({ hash, chainId: 1, kind: 'stealth' });
+  const removal = removeReplacedStealth(send, pool);
+  const newer = { ...send, transferHash: `0x${'cd'.repeat(32)}` as const };
+  await savePendingStealthSend(newer);
+  assert.equal(await removal, false);
+  assert.deepEqual(await listPendingStealthSends(), [newer]);
+  assert.equal(await status(), 'pending');
+});
+
+test('a failed Activity write keeps the stealth plan', async (t) => {
+  const send = stealth({ transferHash: hash });
+  await savePendingStealthSend(send);
+  await recordTx({ hash, chainId: 1, kind: 'stealth' });
+  t.mock.method(localStorage, 'setItem', (key: string, value: string) => {
+    if (key === 'history') throw new Error('disk full');
+    disk.set(key, value);
+  });
+  t.mock.method(console, 'warn', () => {});
+  assert.equal(await removeReplacedStealth(send, pool), false);
+  assert.deepEqual(await listPendingStealthSends(), [send]);
+  assert.equal(await status(), 'pending');
 });

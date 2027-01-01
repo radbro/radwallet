@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import {
   keccak256, parseTransaction, recoverTransactionAddress, toHex,
-  type TransactionSerializableEIP1559,
+  type TransactionSerializableEIP1559, type TransactionSerialized,
 } from 'viem';
 import { deriveAccount } from '../src/keyring.js';
 import {
@@ -41,7 +41,7 @@ interface Mock {
   /** every JSON-RPC method asked, in order, batches flattened */
   methods: string[];
   /** every raw transaction handed to eth_sendRawTransaction */
-  raw: `0x${string}`[];
+  raw: TransactionSerialized[];
 }
 
 const hostile: MockOpts = { tip: 47_000n * GWEI };
@@ -104,7 +104,7 @@ async function withFeeRpc(
           },
         });
       case 'eth_sendRawTransaction': {
-        const raw = call.params?.[0] as `0x${string}`;
+        const raw = call.params?.[0] as TransactionSerialized;
         mock.raw.push(raw);
         return ok(keccak256(raw));
       }
@@ -328,7 +328,7 @@ test('sweep: its own preview checks it at the fees it will be signed with', asyn
     const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     const plan = await planStealthSweep([url], payment, OWNER);
     const p = await previewDappTx(url, payment.stealthAddress, plan.tx);
-    assert.equal(p.ok, true, p.error);
+    assert.equal(p.ok, true, p.error ?? 'sweep preview should succeed');
     assert.equal(BigInt(p.maxFeeWei!), BigInt(plan.maxFeeWei));
     // a stored plan whose cap is now under the base fee can still be signed and wait
     const low = await previewDappTx(url, OWNER, { ...plan.tx, value: '0x1', maxFeePerGas: toHex(GWEI / 2n) });

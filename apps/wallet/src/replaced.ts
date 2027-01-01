@@ -88,7 +88,15 @@ export async function stealthReplaced(
 export async function removeReplacedStealth(entry: StoredStealthSend, endpoints: string[]): Promise<boolean> {
   const hash = await stealthReplaced(entry, endpoints);
   if (!hash) return false;
-  await editRow(hash, (row) => { if (row.status === 'pending') row.status = 'replaced'; });
-  await removePendingStealthSend(entry.id);
-  return true;
+  return removePendingStealthSend(entry.id, async (current) => {
+    if (JSON.stringify(current) !== JSON.stringify(entry)) return false;
+    // An uncertain announcement can have no row. If a row exists, retain the
+    // plan when a receipt already settled it or the status could not be saved.
+    let safe = true;
+    await editRow(hash, (row) => {
+      if (row.status === 'pending') row.status = 'replaced';
+      else if (row.status !== 'replaced') safe = false;
+    }, () => { safe = false; });
+    return safe;
+  });
 }

@@ -97,12 +97,12 @@ export function updateStatus(hash: string, status: HistoryEntry['status'], onFai
 }
 
 /** Change one saved row in place, from what is stored now and not from what a screen read earlier. */
-export function editRow(hash: string, edit: (row: HistoryEntry) => void): Promise<void> {
+export function editRow(hash: string, edit: (row: HistoryEntry) => void, onFailure?: () => void): Promise<void> {
   return change((list) => {
     const hit = list.find((e) => e.hash === hash);
     if (!hit) return false;
     const before = JSON.stringify(hit);
     edit(hit);
     return JSON.stringify(hit) !== before;
-  });
+  }, onFailure);
 }

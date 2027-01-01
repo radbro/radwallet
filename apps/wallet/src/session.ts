@@ -70,6 +70,7 @@ import {
   kv, openStoredVault, readVault, sealedVaultOnDisk, withVaultLock, writeVault, VAULT_EXISTS,
 } from './storage.js';
 import { rememberSent } from './sent.js';
+import { withWindowLock } from './shared.js';
 
 export interface SessionStatus {
   locked: boolean;
@@ -649,15 +650,25 @@ export async function listPendingStealthSends(): Promise<StoredStealthSend[]> {
   }
 }
 
-export async function savePendingStealthSend(entry: StoredStealthSend): Promise<void> {
-  const list = (await listPendingStealthSends()).filter((x) => x.id !== entry.id);
-  list.unshift(entry);
-  await kv.set(PENDING_STEALTH_KEY, JSON.stringify(list.slice(0, 100)));
+export function savePendingStealthSend(entry: StoredStealthSend): Promise<void> {
+  return withWindowLock('radwallet:stealthPending', async () => {
+    const list = (await listPendingStealthSends()).filter((x) => x.id !== entry.id);
+    list.unshift(entry);
+    await kv.set(PENDING_STEALTH_KEY, JSON.stringify(list.slice(0, 100)));
+  });
 }
 
-export async function removePendingStealthSend(id: string): Promise<void> {
-  const list = (await listPendingStealthSends()).filter((x) => x.id !== id);
-  await kv.set(PENDING_STEALTH_KEY, JSON.stringify(list));
+/** Check the stored plan under the same lock as a send that saves its progress. */
+export function removePendingStealthSend(
+  id: string, canRemove?: (current: StoredStealthSend) => Promise<boolean>,
+): Promise<boolean> {
+  return withWindowLock('radwallet:stealthPending', async () => {
+    const list = await listPendingStealthSends();
+    const current = list.find((x) => x.id === id);
+    if (!current || (canRemove && !await canRemove(current))) return false;
+    await kv.set(PENDING_STEALTH_KEY, JSON.stringify(list.filter((x) => x.id !== id)));
+    return true;
+  });
 }
 
 // --------------------------------------------------------------- remote ----

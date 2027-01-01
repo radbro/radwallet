@@ -31,20 +31,30 @@ export type NonceOutcome =
   /** used in a finalized block, and no host has the transaction */
   | { state: 'replaced' };
 
-type Look = 'free' | 'found' | 'waiting' | 'final' | { at: number };
+type Look = 'free' | 'found' | 'nonfinal' | 'waiting' | 'final' | { at: number };
 
 async function look(
   endpoint: string, chainId: number, tx: { from: `0x${string}`; nonce: number; hash: `0x${string}` },
 ): Promise<Look> {
   const c = chainClient(endpoint, chainId);
   // The count comes first. A lookup that is asked later must know whatever used it.
-  const used = await c.getTransactionCount({ address: tx.from, blockTag: 'latest' }) > tx.nonce;
-  const final = used ? await c.getTransactionCount({ address: tx.from, blockTag: 'finalized' }).catch(() => null) : null;
-  const found = await Promise.all((['eth_getTransactionByHash', 'eth_getTransactionReceipt'] as const)
-    .map((method) => c.request({ method, params: [tx.hash] } as never) as Promise<unknown>));
-  if (found.some((x) => x !== null && typeof x !== 'object')) throw new Error('that node gave no usable answer');
-  if (found.some((x) => x !== null)) return 'found';
-  if (!used) return 'free';
+  const count = async (tag: 'latest' | 'finalized') => {
+    const value = await c.request({ method: 'eth_getTransactionCount', params: [tx.from, tag] }).catch(() => null);
+    return typeof value === 'string' && /^0x[0-9a-f]+$/i.test(value) ? BigInt(value) : null;
+  };
+  const latest = await count('latest');
+  const final = latest !== null && latest > tx.nonce ? await count('finalized') : null;
+  // A failed read cannot erase evidence from the same host. Only two explicit
+  // nulls and a valid count can establish that this host missed the transaction.
+  const replies = await Promise.all((['eth_getTransactionByHash', 'eth_getTransactionReceipt'] as const)
+    .map((method) => c.request({ method, params: [tx.hash] } as never).catch(() => undefined)));
+  if (replies.some((x) => x !== null && typeof x === 'object')) return 'found';
+  if (latest === null || replies.some((x) => x !== null)) {
+    // A partial answer can veto finality but cannot count as a miss.
+    if (final !== null && final <= tx.nonce) return 'nonfinal';
+    throw new Error('that node gave no usable answer');
+  }
+  if (latest <= tx.nonce) return 'free';
   if (final === null) return { at: Number((await c.getBlock({ blockTag: 'latest' })).timestamp) * 1000 };
   return final > tx.nonce ? 'final' : 'waiting';
 }
@@ -61,12 +71,12 @@ export async function nonceOutcome(
     .flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
   const needed = Math.min(2, Math.max(1, hosts.size));
   if (looks.includes('found')) return { state: 'open' };
-  const gone = looks.filter((x) => x !== 'free');
+  const gone = looks.filter((x) => x !== 'free' && x !== 'nonfinal');
   if (gone.length < needed) {
-    if (looks.length - gone.length >= needed) return { state: 'open' };
+    if (looks.filter((x) => x === 'free').length >= needed) return { state: 'open' };
     throw new NoAgreement('your nodes do not settle what happened to this transaction');
   }
-  if (gone.includes('waiting')) return { state: 'waiting' };
+  if (looks.includes('nonfinal') || gone.includes('waiting')) return { state: 'waiting' };
   if (gone.includes('final')) return { state: 'replaced' };
   const times = gone.map((x) => (x as { at: number }).at);
   return { state: 'unproven', earliest: Math.min(...times), latest: Math.max(...times) };

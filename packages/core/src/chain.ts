@@ -503,8 +503,8 @@ async function broadcastRawDappTx(
         const found = await wc.request({
           method: 'eth_getTransactionByHash',
           params: [hash],
-        } as never).catch(() => null) as { hash?: string } | null;
-        if (found?.hash?.toLowerCase() === hash.toLowerCase()) return hash;
+        } as never).catch(() => null) as { hash?: unknown } | null;
+        if (typeof found?.hash === 'string' && found.hash.toLowerCase() === hash.toLowerCase()) return hash;
         throw new BroadcastUnsure(hash, 'The node says this nonce is already used, maybe by this transaction.');
       }
       const slow = /took too long|timed out|timeout/i.test(msg);

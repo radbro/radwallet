@@ -146,6 +146,9 @@ gateway sends them, asks a second node and returns its answer. If a lookup does
 not find the hash, the outcome stays uncertain. This also holds where the caller
 fixed the nonce. A stealth transfer that landed must not read as still to send.
 
+Check that the node returned a string before you compare hashes. Calling
+`toLowerCase()` on a number throws and can hide the local transaction hash.
+
 `nonceOutcome` decides later if another transaction took the nonce. A wrong
 "replaced" invites a second payment, so a missing receipt is no proof. Measured
 on 2027-01-01: two of three default Ethereum nodes had dropped receipts that

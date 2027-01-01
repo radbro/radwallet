@@ -733,7 +733,7 @@
   },
   {
     "path": "design/ENGINEERING_NOTES.md",
-    "sha256": "2b643c4c54a362a660dfa52d332584e2d18a18a1c7f28c1b3f50cd054ba119a1"
+    "sha256": "2ddc525b109d3ffbe5650109826144bb38b65d2354b803d60555bf660723b2e6"
   },
   {
     "path": "design/HEADER_FIX-2026-09-06.md",
@@ -976,24 +976,24 @@
     "sha256": "83138a23a9854289b42d21c3d9a0b55436d5b62ed6b5bc9cdf068aa8686a9cea"
   },
   {
-    "path": "docs/assets/ccip-CgWnGUzs.js",
-    "sha256": "886fbd8bedc508a6c01a8c1c3ba9678c8f6bd46ee0bffdf61ae824e3afb07fc9"
+    "path": "docs/assets/ccip-PO5QZChz.js",
+    "sha256": "12ac52f57e5f1fec689022593a08ff3d560ecc656e4a460b6c2bc268ed3ca1b9"
   },
   {
     "path": "docs/assets/index-6wYDM6Iz.css",
     "sha256": "438276494690da75d5ef9ec03ca0af4fe05ff39155f5354d1f74a3d54745fb65"
   },
   {
-    "path": "docs/assets/index-CLOKQF1s.js",
-    "sha256": "ce78e44de9b6052db56de21ba33a8454896633c044d866ab636166c22feb4701"
+    "path": "docs/assets/index-D_KX2asA.js",
+    "sha256": "525192d8ac8ae6d06d5c5c097501a584f85c21a6afe188addb5bedee8d761f79"
   },
   {
-    "path": "docs/assets/web-BTPobWO3.js",
-    "sha256": "f338bd558e9afbac489720231cec18267d93c0623177bd95795f9e5992995391"
+    "path": "docs/assets/web-4QS_vy9n.js",
+    "sha256": "1e3fd0e1c206626460923cf719a37cdba4c4cdf487e978f8297b378f16e8fc45"
   },
   {
-    "path": "docs/assets/web-Dgn9JYgj.js",
-    "sha256": "ea738343a7d85c92f822e47ce0ab8debb0dfe59ca6cf59e952c97945931bdce0"
+    "path": "docs/assets/web-Cv31K3Gv.js",
+    "sha256": "7a65b5a38868f49e9e52a4307b570a341271f5b9d5423001e982fca7befc74ed"
   },
   {
     "path": "docs/demo/icons/icon-192.png",
@@ -1005,7 +1005,7 @@
   },
   {
     "path": "docs/demo/index.html",
-    "sha256": "2ad6741aff9f5ef11981cbb4cc249673a4172eae5e9113cd1fecdcb34103eefd"
+    "sha256": "41c29ed1b0a8c1555cada08a18faf580ef5e6391811b44bbf97c072cd3b8897a"
   },
   {
     "path": "docs/demo/manifest.webmanifest",
@@ -1025,7 +1025,7 @@
   },
   {
     "path": "docs/index.html",
-    "sha256": "6ecbfde9a747bf871304b3e515b50c4d637f40df6760f5d2b20487e53c8d30d4"
+    "sha256": "2c34ca76a5f1c2499046efc50126b2c2b5c56b81c2bea3f31060205a2cbf1841"
   },
   {
     "path": "docs/manifest.webmanifest",
@@ -1033,7 +1033,7 @@
   },
   {
     "path": "docs/sw.js",
-    "sha256": "c5b92628897b3ff77050df9fe67a3f97a174d643c72020fc13c0c1da6c0881c8"
+    "sha256": "eaee13d16e08a2e7daefa662f64a837493b9724fd301bdb987e2bdfdea6c2419"
   },
   {
     "path": "package-lock.json",
@@ -1069,7 +1069,7 @@
   },
   {
     "path": "packages/core/src/chain.ts",
-    "sha256": "dd162aac3cafdacd8229a58bfcf751cc32c637d5ec6ae1b3327732b91378b218"
+    "sha256": "6e625aae56820fa499f78d7b0b9c952407d871705c01dd832f247022bd17b30f"
   },
   {
     "path": "packages/core/src/chains.ts",
@@ -1265,7 +1265,7 @@
   },
   {
     "path": "packages/core/test/sent.test.ts",
-    "sha256": "e469336a12e3bfbcd7533b780c714f4dba4752fa262322ac4a576599a6e7453c"
+    "sha256": "1a58e6ec15b46790fa0bc032a62f603faefd4058ee77af388a44c186dfc7f886"
   },
   {
     "path": "packages/core/test/simulate-approvals.test.ts",
@@ -1429,7 +1429,7 @@
   },
   {
     "path": "scripts/e2e/firefox.e2e.cjs",
-    "sha256": "d528c2a174266286d01274e7a26515575d41d5304b028eeb372801c697fb8339"
+    "sha256": "169a3a98008944467949a741613354cb88297c4b1fc47d4f25c90c9587eb9cc6"
   },
   {
     "path": "scripts/e2e/fixtures/custom-assets/.gitignore",

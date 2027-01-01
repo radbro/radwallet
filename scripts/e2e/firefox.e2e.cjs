@@ -382,6 +382,7 @@ async function gotoExtensionPage(url) {
 // temporary profile, including any accidental use of a default endpoint.
 const signingOnly = process.env.RADWALLET_SIGNING_ONLY === '1';
 const broadcasts = [];
+const nonceLookups = [];
 function signingRpc({ id, method, params }) {
   const results = {
     eth_chainId: toHex(763373), eth_call: '0x', eth_getCode: '0x',
@@ -393,8 +394,15 @@ function signingRpc({ id, method, params }) {
   if (method === 'eth_sendRawTransaction') {
     const hash = keccak256(params[0]);
     broadcasts.push(hash);
-    // Exercise the bad-reply path on the second explicit approval.
+    // A gateway can forward the bytes, then report a used nonce before a lookup can see them.
+    if (broadcasts.length === 4) {
+      return { jsonrpc: '2.0', id, error: { code: -32003, message: 'nonce too low' } };
+    }
+    // Exercise the bad-reply path on the second explicit approval and first wallet send.
     results[method] = broadcasts.length === 1 ? hash : null;
+  } else if (method === 'eth_getTransactionByHash' && broadcasts.length === 4) {
+    nonceLookups.push(params[0]);
+    return { jsonrpc: '2.0', id, result: null };
   }
   return { jsonrpc: '2.0', id, result: results[method] ?? null };
 }
@@ -469,7 +477,7 @@ async function checkSigning(popup, check) {
   }
   await gotoExtensionPage(popup);
   // A send from the wallet itself, whose page writes nothing: the background keeps the row.
-  const own = await wd('POST', `${S()}/execute/async`, {
+  const walletSend = () => wd('POST', `${S()}/execute/async`, {
     script: `const [endpoint, from, done] = arguments;
       chrome.runtime.sendMessage({ t: 'sess.sendTx', index: 0, endpoint, chainId: 763373,
         tx: { from, to: '0x00005ea00ac477b1030ce78506496e8c2de24bf5', value: '0x1' },
@@ -477,9 +485,17 @@ async function checkSigning(popup, check) {
         chrome.storage.local.get('history', r => done({ reply, rows: JSON.parse(r.history || '[]') })));`,
     args: [endpoint, from],
   });
+  const own = await walletSend();
   check('a wallet send in doubt answers with its hash', broadcasts.length === 3 && own.reply?.sentHash === broadcasts[2],
     JSON.stringify(own.reply));
   check('the background records it without the page', own.rows[0]?.hash === broadcasts[2] && own.rows[0].kind === 'send');
+  const used = await walletSend();
+  // Receipt tracking can read the hash again. Only the submission count is fixed.
+  check('a used nonce triggers one submission and a lookup of the exact signed hash',
+    broadcasts.length === 4 && nonceLookups.includes(broadcasts[3]));
+  check('a used nonce with no matching transaction returns the uncertain hash',
+    used.reply?.sentHash === broadcasts[3] && used.reply?.error?.includes('nonce is already used'),
+    JSON.stringify(used.reply));
   const [history, signed] = await wd('POST', `${S()}/execute/async`, {
     script: `const done = arguments[0]; chrome.storage.local.get(['history', 'sentTxs'], r =>
       done([JSON.parse(r.history || '[]'), JSON.parse(r.sentTxs || '[]')]));`,
@@ -488,7 +504,8 @@ async function checkSigning(popup, check) {
   // a transaction the node took without a clear answer may still be mined
   for (const [name, list] of [['Activity', history], ['the signed record', signed]]) {
     check(`every transaction is in ${name} once, by its own hash`,
-      list.length === 3 && list.every((x, i) => x.hash === broadcasts[2 - i]), JSON.stringify(list.map((x) => x.hash)));
+      list.length === 4 && new Set(list.map(x => x.hash)).size === 4
+        && list.every((x, i) => x.hash === broadcasts[3 - i]), JSON.stringify(list.map((x) => x.hash)));
   }
 }
 

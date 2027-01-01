@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import {
   keccak256, parseTransaction, recoverTransactionAddress, toHex,
-  type TransactionSerializableEIP1559,
+  type TransactionSerializableEIP1559, type TransactionSerialized,
 } from 'viem';
 import { deriveAccount } from '../src/keyring.js';
 import {
@@ -54,7 +54,7 @@ interface Mock {
   /** every JSON-RPC method asked, in order, batches flattened */
   methods: string[];
   /** every raw transaction handed to eth_sendRawTransaction */
-  raw: `0x${string}`[];
+  raw: TransactionSerialized[];
 }
 
 function blockFor(baseFee: bigint) {
@@ -104,7 +104,7 @@ async function withRpc(
       case 'eth_getTransactionCount': return ok(toHex(nonce));
       case 'eth_getTransactionByHash': return ok(findsSent && mock.raw[0] ? { hash: keccak256(mock.raw[0]) } : byHash ?? null);
       case 'eth_sendRawTransaction': {
-        const raw = call.params?.[0] as `0x${string}`;
+        const raw = call.params?.[0] as TransactionSerialized;
         mock.raw.push(raw);
         if (sendError) return { jsonrpc: '2.0', id: call.id, error: { code: sendCode, message: sendError } };
         const refuse = { refuse: [-32000, 'transaction underpriced'], gateway: [-32603, 'upstream connection reset'], internal: [-32603, 'Internal error'], balancer: [-32000, 'load balancer: invalid response from upstream'] }[String(sendFail)];
@@ -249,6 +249,7 @@ test('sent: a used nonce is in doubt, because these bytes may be what used it', 
       e = await sendDappTxDetailed(endpoint, account, { to: DEAD, value: '0x2a', ...tx }, 1).then((r) => r.hash, (x) => x);
       sends = mock.raw.length;
       if (typeof e === 'string') assert.equal(e, keccak256(mock.raw[0]));
+      if (e instanceof BroadcastUnsure) assert.equal(e.sentHash, keccak256(mock.raw[0]));
     });
     assert.equal(sends, 1);
     return e;
@@ -265,6 +266,10 @@ test('sent: a used nonce is in doubt, because these bytes may be what used it', 
         assert.equal(e.sent?.nonce, 0x63);
       }
     }
+  }
+  for (const hash of [LIE, 123]) {
+    const e = await send({ sendError: 'nonce too low', byHash: { hash } });
+    assert.ok(e instanceof BroadcastUnsure, String(e));
   }
   // a node that has the bytes settles it
   assert.equal(typeof await send({ sendError: 'nonce too low', findsSent: true }), 'string');

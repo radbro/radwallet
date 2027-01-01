@@ -10,7 +10,7 @@
 // is ever stored: never an error page, a redirect or an opaque response.
 // The cache name is stamped at build time from the version and the emitted
 // file names, so every new build installs a new worker and drops the old cache.
-const CACHE = 'radwallet-0.11.0-36601b29b8db';
+const CACHE = 'radwallet-0.11.0-ae96135bb4f1';
 const PREFIX = 'radwallet-';
 const SHELL = ['./', './index.html', './manifest.webmanifest'];
 const ASSETS = new URL('./assets/', location.href).pathname;

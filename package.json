@@ -45,5 +45,10 @@
   },
   "devDependencies": {
     "playwright-core": "^1.62.1"
+  },
+  "overrides": {
+    "vite-prerender-plugin@0.5.13": {
+      "node-html-parser": "9.1.0"
+    }
   }
 }

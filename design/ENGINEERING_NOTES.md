@@ -304,3 +304,15 @@ The source inventory checks tracked and unignored paths and SHA-256 hashes.
 It catches added files and changed content without an inventory update.
 The inventory file cannot hash itself. Review it directly. Review content
 and generated screenshots before updating any inventory entry.
+
+## Temporary build dependency override
+
+The wallet does not enable prerendering. We pin `node-html-parser` to
+`9.1.0` for `vite-prerender-plugin@0.5.13` only. This version is outside
+the plugin's `^6.1.12` range. Both `npm audit` and `npm audit --omit=dev`
+reported zero findings with this pin.
+
+Use Node 22 with npm 10.9.4 or 11.21.3 for `npm ls --all`. npm 11.10.0
+reports the overridden parser as invalid. When you update the plugin or
+enable prerendering, remove or recheck the override. Run `npm audit` and
+`npm run build` again.

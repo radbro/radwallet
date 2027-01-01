@@ -733,7 +733,7 @@
   },
   {
     "path": "design/ENGINEERING_NOTES.md",
-    "sha256": "9a1ba36e795278f8466abbed2f785877ee5258956b3d39db85a4b9cb5ac8aaa8"
+    "sha256": "cd0d435b09ae572f5bfff5099270db770adf467282074ce1d12688ecdea37a19"
   },
   {
     "path": "design/HEADER_FIX-2026-09-06.md",
@@ -1037,11 +1037,11 @@
   },
   {
     "path": "package-lock.json",
-    "sha256": "e0999b102933e0f5bad06499af28af58c17f4a6ab1f7029d261b1dbf75193959"
+    "sha256": "f173701b51d394740368313acf5a956013d3044793b1cb56a93a4cc172915a1e"
   },
   {
     "path": "package.json",
-    "sha256": "59f740a9891b695882d61040d04772dad9e41c3b05d4e734a1a432ae0a9cd620"
+    "sha256": "2a9b5383315459d17c955da906900691230f53a07524bf218a9029b764aea1fb"
   },
   {
     "path": "packages/core/package.json",

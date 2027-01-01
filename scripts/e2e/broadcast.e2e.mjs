@@ -97,6 +97,7 @@ try {
   });
   let online = false;
   let receipt = null;
+  let finalNonce = '0x5';
   const requests = [];
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -114,6 +115,8 @@ try {
     else if (method === 'eth_gasPrice') result = '0x1';
     else if (method === 'eth_getBalance') result = '0x1bc16d674ec80000';
     else if (method === 'eth_blockNumber') result = '0x123';
+    else if (method === 'eth_getTransactionCount') result = params[1] === 'finalized' ? finalNonce : '0x6';
+    else if (method === 'eth_getTransactionByHash') result = null;
     else if (method === 'eth_getBlockByNumber') result = { number: '0x123', timestamp: '0x1234567', transactions: [], baseFeePerGas: '0x1' };
     const response = online ? { result } : { error: { code: -32603, message: 'fixture unavailable' } };
     return route.fulfill({ json: { id, jsonrpc: '2.0', ...response } });
@@ -312,8 +315,61 @@ try {
     hash, status: 'failed' }), eventHash);
   await eventRow.getByText('Transaction reverted.').waitFor();
   assert.equal(await eventRow.getByRole('button', { name: /^Recheck status/ }).count(), 0);
-  assert.deepEqual(errors, []);
   console.log('PASS Activity consumes a worker revert while open');
+
+  // Another transaction used the nonce: the row waits for finality, then settles and stays settled.
+  const lost = txHash('b');
+  const reopen = async () => {
+    await page.evaluate(() => { fixture.state.screen.value = 'swap'; });
+    await page.locator('.swaphead').waitFor();
+    await page.evaluate(() => {
+      fixture.state.stealthMetas.value = { fixture: 'st:eth:0x' + '2'.repeat(132) };
+      fixture.state.screen.value = 'activity';
+    });
+  };
+  await page.evaluate(async hash => {
+    const { recordTx } = await import('/src/history.ts');
+    const { rememberSent } = await import('/src/sent.ts');
+    const { savePendingStealthSend, listPendingStealthSends, removePendingStealthSend } = await import('/src/session.ts');
+    const from = fixture.state.account.value.address;
+    for (const old of await listPendingStealthSends()) await removePendingStealthSend(old.id);
+    await rememberSent({ hash, chainId: 1, from, nonce: 5, value: '0x1', gas: '0x5208', maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1' });
+    await recordTx({ hash, chainId: 1, kind: 'send' });
+    await savePendingStealthSend({ id: 'lost', status: 'transfer_sent', from, createdAt: Date.now(), amountEth: '0.5',
+      announceHash: '0x' + '7'.repeat(64), transferHash: '0x' + 'c'.repeat(64),
+      plan: { from, stealthAddress: '0x' + '9'.repeat(40), valueWei: '500000000000000000', totalMaxWei: '500000000000000001',
+        announce: { nonce: 4 }, transfer: { nonce: 5 } } });
+  }, lost);
+  await reopen();
+  const lostRow = page.locator('.panel').filter({ hasText: lost }).last();
+  await lostRow.getByText(/Not final yet/).waitFor();
+  await lostRow.getByText('PENDING').waitFor();
+  finalNonce = '0x6';
+  await lostRow.getByRole('button', { name: /^Recheck status/ }).click();
+  await lostRow.getByText('REPLACED').waitFor();
+  await lostRow.getByText(/can no longer confirm/).waitFor();
+  assert.equal(await lostRow.getByText('speed up').count(), 0);
+  await lostRow.scrollIntoViewIfNeeded();
+  await shots('replaced');
+  await reopen();
+  const inbox = page.locator('.stealthinbox');
+  await inbox.getByText(/did not go through/).waitFor();
+  assert.equal(await inbox.getByRole('button', { name: /^(check|finish|SIGN & SEND)$/ }).count(), 0);
+  await inbox.getByText(/did not go through/).scrollIntoViewIfNeeded();
+  await shots('stealth-replaced');
+  await button('REMOVE FROM LIST').click();
+  await inbox.getByText(/did not go through/).waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(async () => (await (await import('/src/session.ts')).listPendingStealthSends()).length), 0);
+  online = false;
+  await reopen();
+  await lostRow.getByText('REPLACED').waitFor();
+  await lostRow.getByRole('button', { name: /^Recheck status/ }).click();
+  await lostRow.getByText(/UNAVAILABLE/).waitFor();
+  online = true;
+  await lostRow.getByRole('button', { name: /^Recheck status/ }).click();
+  await lostRow.getByText('REPLACED').waitFor();
+  console.log('PASS Activity settles a transaction whose nonce another one used, and keeps it settled');
+  assert.deepEqual(errors, []);
 } finally {
   await browser.close();
   await server.close();

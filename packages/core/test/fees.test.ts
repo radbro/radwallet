@@ -251,8 +251,10 @@ test('fees: a stealth sweep against a hostile priority fee keeps the owner whole
   const balance = ETH;
   await withFeeRpc({ ...hostile, gasPrice: GWEI, balance }, async (endpoint, mock) => {
     const plan = await planStealthSweep([endpoint], payment, OWNER);
-    await sweepStealth(endpoint, keys, plan);
+    const { sent } = await sweepStealth(endpoint, keys, plan);
     const tx = signedTx(mock);
+    assert.deepEqual([sent.from.toLowerCase(), sent.nonce], [payment.stealthAddress.toLowerCase(), tx.nonce ?? 0],
+      'the record names the nonce, so ACTIVITY can settle the row');
     assert.equal(tx.to?.toLowerCase(), OWNER.toLowerCase());
     assert.equal(tx.gas, 21_000n);
     assert.ok(tx.maxPriorityFeePerGas! <= MAX_PRIORITY_FEE_WEI, 'tip is bounded');

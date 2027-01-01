@@ -146,6 +146,18 @@ gateway sends them, asks a second node and returns its answer. If a lookup does
 not find the hash, the outcome stays uncertain. This also holds where the caller
 fixed the nonce. A stealth transfer that landed must not read as still to send.
 
+`nonceOutcome` decides later if another transaction took the nonce. A wrong
+"replaced" invites a second payment, so a missing receipt is no proof. Measured
+on 2027-01-01: two of three default Ethereum nodes had dropped receipts that
+were 29 days old. Every node that answered still found the transactions, on all
+chains. Ask for both. Robinhood's node and some Arbitrum nodes refuse state at
+the `finalized` block. Two checks 30 minutes apart, by block time, replace it there. The longest
+finality lag measured was 25 minutes. A reply that is not null or an object is no
+answer. The `replaced` status is not terminal: a receipt or a node that finds the
+transaction changes the row again. Ask every host: one that has the transaction
+outweighs all the others. A stealth send without a saved transfer hash is not
+judged by its transfer nonce, because its own transfer could have used it.
+
 Change the Activity list only through `history.ts`. It holds one lock for all
 wallet pages and the background worker. It never throws, because the transaction has
 already left.

@@ -1326,8 +1326,9 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             break;
           }
           case 'sess.sweepStealth': {
-            const { hash, unsure } = await keepUnsure(
-              sweepStealth(msg.endpoint, stealthKeys(msg.index), msg.plan).then((h) => ({ hash: h })));
+            const { hash, sent, unsure } = await keepUnsure(
+              sweepStealth(msg.endpoint, stealthKeys(msg.index), msg.plan));
+            if (sent) await rememberSent(sent).catch(() => undefined);
             await recordTx({ hash, chainId: 1, kind: 'stealth', to: msg.plan.tx.to }).catch(() => undefined);
             await broadcastWalletTransaction(1, hash, msg.endpoint);
             if (unsure) throw unsure;

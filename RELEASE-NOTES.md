@@ -89,6 +89,12 @@
     itself may have used the nonce.
   - ACTIVITY: two wallet windows that save a transaction at the same moment now
     keep both. A failed save no longer makes a sent transaction look failed.
+  - ACTIVITY: a transaction that lost its nonce to another one now shows
+    REPLACED and no longer stays pending. Two of your nodes must agree, none may
+    know the transaction, and the other transaction must be final. Where a node cannot say what is final, as on
+    Robinhood, two checks 30 minutes apart decide. A row older than 30 days is
+    explained and keeps its status. A stealth send that lost its nonce says that
+    it cannot arrive, and you can remove it.
   - Approvals: a contract name in TRANSACTION DETAILS now shows the invisible
     characters in it.
   - Stealth: moving a received payment first shows the amount, the largest fee,

@@ -9,6 +9,7 @@ export * from './swap.js';
 export * from './swapv4.js';
 export * from './swapany.js';
 export * from './aggregator.js';
+export * from './outcome.js';
 export * from './replace.js';
 export * from './router.js';
 export * from './amounts.js';

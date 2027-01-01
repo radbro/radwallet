@@ -60,7 +60,14 @@ export async function runStealthSend(
   }
   await save({});
   if (!entry.announceHash) {
-    const announceHash = await session.announceStealthPlan(index, endpoints[0], plan);
+    let announceHash: `0x${string}`;
+    try {
+      announceHash = await session.announceStealthPlan(index, endpoints[0], plan);
+    } catch (e) {
+      const announceDoubt = maybeSentHash(e);
+      if (announceDoubt) await save({ announceDoubt });
+      throw e;
+    }
     onHash?.('ANNOUNCEMENT', announceHash);
     await save({ status: 'announce_sent', announceHash });
     await recordTx({ hash: announceHash, chainId: 1, kind: 'stealth', to: 'announcer' });

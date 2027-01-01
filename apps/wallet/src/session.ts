@@ -61,6 +61,7 @@ import {
   confirmStealthAnnouncement as coreConfirmStealthAnnouncement,
   transferStealthPlan as coreTransferStealthPlan,
   validateStealthSendPlan,
+  type SentTx,
   type StealthSendPlan,
 } from '@radwallet/core';
 import { toHex } from 'viem';
@@ -158,6 +159,8 @@ export interface StoredStealthSend {
   status: StoredStealthSendStatus;
   plan: StealthSendPlanWire;
   announceHash?: `0x${string}`;
+  /** an announcement that a node gave no clear answer about. It is sent again, byte for byte. */
+  announceDoubt?: `0x${string}`;
   transferHash?: `0x${string}`;
   transferError?: string;
 }
@@ -490,8 +493,13 @@ export class LocalSession implements WalletSession {
   }
 
   async sendTx(index: number, endpoint: string, chainId: number, tx: DappTxRequest): Promise<`0x${string}`> {
+    return this.keep(sendDappTxDetailed(endpoint, this.signer(index), tx, chainId));
+  }
+
+  /** record what was signed, also when the broadcast is in doubt */
+  private async keep(send: Promise<{ hash: `0x${string}`; sent: SentTx }>): Promise<`0x${string}`> {
     try {
-      const { hash, sent } = await sendDappTxDetailed(endpoint, this.signer(index), tx, chainId);
+      const { hash, sent } = await send;
       await rememberSent(sent).catch(() => undefined);
       return hash;
     } catch (e) {
@@ -517,11 +525,11 @@ export class LocalSession implements WalletSession {
   }
 
   async sweepStealth(index: number, endpoint: string, plan: StealthSweepPlan): Promise<`0x${string}`> {
-    return sweepStealth(endpoint, this.stealthKeys(index), plan);
+    return this.keep(sweepStealth(endpoint, this.stealthKeys(index), plan));
   }
 
   async announceStealthPlan(index: number, endpoint: string, plan: StealthSendPlanWire): Promise<`0x${string}`> {
-    return coreAnnounceStealthPlan(endpoint, this.signer(index), planFromWire(plan));
+    return this.keep(coreAnnounceStealthPlan(endpoint, this.signer(index), planFromWire(plan)));
   }
 
   confirmStealthAnnouncement(
@@ -533,7 +541,7 @@ export class LocalSession implements WalletSession {
   async transferStealthPlan(
     index: number, endpoints: string[], plan: StealthSendPlanWire, announceHash: `0x${string}`,
   ): Promise<`0x${string}`> {
-    return coreTransferStealthPlan(endpoints, this.signer(index), planFromWire(plan), announceHash);
+    return this.keep(coreTransferStealthPlan(endpoints, this.signer(index), planFromWire(plan), announceHash));
   }
 }
 

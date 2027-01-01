@@ -13,6 +13,7 @@ import {
 import { onWalletTransactionConfirmed } from '../ext.js';
 import { HashActions, readReceipt } from './broadcast.js';
 import { findSent } from '../sent.js';
+import { checkReplaced, removeReplacedStealth, stealthReplaced } from '../replaced.js';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
   chainClient, withFailover, chainInfo, CHAINS, fetchTx, isReplaceable, buildSpeedUp, buildCancel,
@@ -28,7 +29,7 @@ function ago(ts: number): string {
 }
 
 const STATUS_COLOR: Record<HistoryEntry['status'], string> = {
-  pending: '#ffe000', confirmed: '#39ff14', failed: '#ff2a2a', demo: '#b26bff',
+  pending: '#ffe000', confirmed: '#39ff14', failed: '#ff2a2a', replaced: '#b8b8b8', demo: '#b26bff',
 };
 
 /**
@@ -41,7 +42,7 @@ const STATUS_COLOR: Record<HistoryEntry['status'], string> = {
  * form.
  */
 const STATUS_GLYPH: Record<HistoryEntry['status'], string> = {
-  pending: '◷', confirmed: '✓', failed: '✗', demo: '◌',
+  pending: '◷', confirmed: '✓', failed: '✗', replaced: '⊘', demo: '◌',
 };
 
 /**
@@ -191,6 +192,29 @@ function PendingStealth({ entry, onDone }: { entry: StoredStealthSend; onDone: (
   const [preview, setPreview] = useState<TxPreview | null>(null);
   const { plan } = entry;
   const next = entry.announceHash ? plan.transfer : plan.announce;
+  // another transaction used its nonce: no amount of finishing can deliver it
+  const [dead, setDead] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void stealthReplaced(entry, endpointsForChain(1)).then((hash) => { if (alive) setDead(!!hash); }, () => undefined);
+    return () => { alive = false; };
+  }, [entry]);
+
+  async function remove() {
+    setBusy(true);
+    try {
+      if (!await removeReplacedStealth(entry, endpointsForChain(1))) {
+        setDead(false);
+        say('this send may still arrive. nothing was removed. check it again before you pay another way.');
+        return;
+      }
+      onDone();
+    } catch (e) {
+      sayError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function check() {
     setBusy(true);
@@ -230,6 +254,18 @@ function PendingStealth({ entry, onDone }: { entry: StoredStealthSend; onDone: (
   }
 
   const amount = formatEther(BigInt(plan.valueWei));
+  if (dead) {
+    return (
+      <div class="armed">
+        <div class="what">
+          this stealth send did not go through. another transaction used its nonce, so it can no longer
+          arrive. it did not move the {amount} ETH. to pay, start a new send.
+        </div>
+        <div class="simrow"><span class="dir">ETH TO</span><span class="what" style={{ wordBreak: 'break-all' }}>{plan.stealthAddress}</span></div>
+        <button class="btn ghost block" disabled={busy} onClick={() => void remove()}>REMOVE FROM LIST</button>
+      </div>
+    );
+  }
   return (
     <div class="pendingstealth">
       <div class="simrow">
@@ -361,7 +397,7 @@ function Sweep({ payment, onDone }: { payment: FoundPayment; onDone: () => void 
  * arriving, and money arriving belongs where the rest of it is recorded. The
  * meta-address you give out is still on RECEIVE.
  */
-function StealthInbox() {
+function StealthInbox({ onSettled }: { onSettled: () => void }) {
   const acct = account.value;
   const meta = stealthMeta.value;
   const [busy, setBusy] = useState<'scan' | 'hash' | null>(null);
@@ -444,7 +480,7 @@ function StealthInbox() {
       </div>
       {pending.length > 0 && (
         <div style={{ marginBottom: 8 }}>
-          {pending.map((p) => <PendingStealth key={p.id} entry={p} onDone={() => void loadPending()} />)}
+          {pending.map((p) => <PendingStealth key={p.id} entry={p} onDone={() => { void loadPending(); onSettled(); }} />)}
         </div>
       )}
       <button class="btn ghost block" disabled={busy === 'hash'} onClick={() => {
@@ -495,6 +531,9 @@ const CHECK_NOTES = {
   pending: 'No receipt yet.',
   failed: 'Transaction reverted.',
   confirmed: '',
+  waiting: 'Another transaction used this nonce. Not final yet. Check again in 30 minutes.',
+  old: 'Another transaction used this nonce. This row is too old to settle here. Open the explorer.',
+  replaced: 'Another transaction used this nonce. This one did not go through and can no longer confirm.',
   unsaved: 'Could not save this status locally.',
 };
 
@@ -517,7 +556,8 @@ export function Activity() {
     setChecks(prev => ({ ...prev, [`${chainId}:${hash}`]: status }));
   }
 
-  async function recheck({ hash, chainId }: HistoryEntry) {
+  async function recheck(row: HistoryEntry) {
+    const { hash, chainId } = row;
     const key = `${chainId}:${hash}`;
     if (!CHAINS[chainId] || running.current.has(key) || settled.current.has(key)) return;
     running.current.add(key);
@@ -526,7 +566,14 @@ export function Activity() {
     try {
       const status = await readReceipt(chainId, hash);
       if (settled.current.has(key)) return;
-      if (status === 'unavailable' || status === 'pending') note(status);
+      if (status === 'pending') {
+        const outcome = await checkReplaced(row, endpointsForChain(chainId));
+        if (settled.current.has(key)) return;
+        if (outcome === 'confirmed' || outcome === 'failed') { settle(chainId, hash, outcome); return; }
+        setEntries(rows => rows.map(r => r.chainId === chainId && r.hash === hash
+          ? { ...r, status: outcome === 'replaced' ? 'replaced' : 'pending' } : r));
+        note(outcome);
+      } else if (status === 'unavailable') note(status);
       else {
         settle(chainId, hash, status);
         await updateStatus(hash, status, () => note('unsaved'));
@@ -556,7 +603,7 @@ export function Activity() {
     <div class="content">
       <h1 class="simhead">ACTIVITY</h1>
 
-      <StealthInbox />
+      <StealthInbox onSettled={reload} />
 
       <div class="testhead">LAST 100 SENT · THIS DEVICE</div>
       <div class="note">Incoming transfers excluded.</div>
@@ -588,11 +635,12 @@ export function Activity() {
               <LabeledAddress address={e.to} />
               <QuickAddAddress key={e.to.toLowerCase()} address={e.to} />
             </div>}
-            {checks[key] && <div class="note" role="status">{CHECK_NOTES[checks[key]]}</div>}
+            {(checks[key] || e.status === 'replaced') &&
+              <div class="note" role="status">{CHECK_NOTES[checks[key] ?? 'replaced']}</div>}
             {e.status !== 'demo' && <HashActions hash={e.hash} chainId={e.chainId}
               explorer={CHAINS[e.chainId]?.explorerTx}
               checking={running.current.has(key)}
-              recheck={e.status === 'pending' && !DEMO && CHAINS[e.chainId] ? () => void recheck(e) : undefined} />}
+              recheck={(e.status === 'pending' || e.status === 'replaced') && !DEMO && CHAINS[e.chainId] ? () => void recheck(e) : undefined} />}
             {e.status === 'pending' && !DEMO && CHAINS[e.chainId] && e.kind !== 'stealth' && <Rescue entry={e} onDone={reload} />}
           </div>
         );

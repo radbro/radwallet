@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { currentIndex, listAccounts, normalizeSecret, openVault, removeImported, sealVault, type VaultSecret } from '@radwallet/core';
+import { currentIndex, generateStealthAddress, listAccounts, planStealthSweep, normalizeSecret, openVault, removeImported, sealVault, type VaultSecret } from '@radwallet/core';
 
 // two tabs of the web app: one storage, two sessions
 const disk = new Map<string, string>();
@@ -152,5 +152,28 @@ test('a damaged vault never replaces the good backup', async () => {
     await writeVault(current);
     assert.equal(disk.get('vaultPrev'), good);
     assert.deepEqual(blob(), current);
+  }
+});
+
+test('the web app records what it signed for a stealth sweep, also when the answer is in doubt', async (t) => {
+  const { a } = await twoTabs();
+  const [meta] = Object.values((await a.status()).stealthMetas);
+  const payment = generateStealthAddress(meta);
+  let reply: unknown;
+  t.mock.method(globalThis, 'fetch', async (_u: unknown, init: { body: string }) => {
+    const { id, method } = JSON.parse(init.body);
+    const result = ({
+      eth_getBalance: '0xde0b6b3a7640000', eth_maxPriorityFeePerGas: '0x1', eth_chainId: '0x1', eth_getTransactionCount: '0x3',
+      eth_getBlockByNumber: { number: '0x1', timestamp: '0x1', baseFeePerGas: '0x3b9aca00', transactions: [] },
+      eth_sendRawTransaction: reply,
+    } as Record<string, unknown>)[method] ?? null;
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id, result }), { headers: { 'content-type': 'application/json' } });
+  });
+  const plan = await planStealthSweep(['https://node.test'], payment, (await a.status()).accounts[0].address);
+  for (reply of [`0x${'11'.repeat(32)}`, 'not a hash']) {
+    disk.delete('sentTxs');
+    await a.sweepStealth(0, 'https://node.test', plan).catch((e) => assert.ok(e.sentHash));
+    const [sent] = JSON.parse(disk.get('sentTxs') ?? '[]');
+    assert.deepEqual([sent?.from.toLowerCase(), sent?.nonce], [payment.stealthAddress.toLowerCase(), 3]);
   }
 });

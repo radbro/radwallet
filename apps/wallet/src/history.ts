@@ -14,7 +14,10 @@ export interface HistoryEntry {
   to?: string;
   origin?: string;
   ts: number;
-  status: 'pending' | 'confirmed' | 'failed' | 'demo';
+  /** replaced: another transaction used its nonce, so it can never confirm (see replaced.ts) */
+  status: 'pending' | 'confirmed' | 'failed' | 'replaced' | 'demo';
+  /** the chain time, in ms, at the first look that found the nonce used and this transaction missing */
+  usedSince?: number;
 }
 
 const KEY = 'history';
@@ -91,4 +94,15 @@ export function updateStatus(hash: string, status: HistoryEntry['status'], onFai
     hit.status = status;
     return true;
   }, onFailure);
+}
+
+/** Change one saved row in place, from what is stored now and not from what a screen read earlier. */
+export function editRow(hash: string, edit: (row: HistoryEntry) => void): Promise<void> {
+  return change((list) => {
+    const hit = list.find((e) => e.hash === hash);
+    if (!hit) return false;
+    const before = JSON.stringify(hit);
+    edit(hit);
+    return JSON.stringify(hit) !== before;
+  });
 }

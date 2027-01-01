@@ -83,3 +83,17 @@ test('send: a transfer in doubt is kept by its hash, so the next run looks it up
   assert.deepEqual([kept.transferHash, kept.status], [sentHash, 'transfer_sent']);
   assert.equal(JSON.parse(disk.get('history')!)[0].hash, sentHash);
 });
+
+test('send: an announcement in doubt keeps its hash, and is not taken for one that was sent', async (t) => {
+  const { runStealthSend } = await import('../src/stealthflow.js');
+  const from = '0x2222222222222222222222222222222222222222';
+  const sentHash = `0x${'ef'.repeat(32)}`;
+  t.mock.method(session, 'announceStealthPlan', async () => {
+    throw Object.assign(new Error('The node gave no clear answer.'), { sentHash });
+  });
+  const entry = { id: 'announce-doubt', from, status: 'prepared', createdAt: 1, plan: { from, stealthAddress: paid.stealthAddress },
+  } as unknown as Parameters<typeof runStealthSend>[0];
+  await assert.rejects(runStealthSend(entry, 0, ['https://node.test'], () => {}), /no clear answer/);
+  const [kept] = JSON.parse(disk.get('stealthPending')!);
+  assert.deepEqual([kept.announceDoubt, kept.announceHash], [sentHash, undefined]);
+});

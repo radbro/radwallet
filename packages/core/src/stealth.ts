@@ -21,7 +21,9 @@ import type { SignerAccount } from './keyring.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import { chainClient } from './tokens.js';
 import { agreedAnswer } from './agree.js';
-import { sendDappTx, FALLBACK_PRIORITY_FEE_WEI, MAX_PRIORITY_FEE_WEI, type DappTxRequest } from './chain.js';
+import {
+  sendDappTxDetailed, FALLBACK_PRIORITY_FEE_WEI, MAX_PRIORITY_FEE_WEI, type DappTxRequest, type SentTx,
+} from './chain.js';
 
 /** canonical ERC-5564 announcer singleton (verified on-chain, vanity 0x5564…5564) */
 export const ANNOUNCER = '0x55649E01B5Df198D18D95b5cc5051630cfD45564' as const;
@@ -655,12 +657,12 @@ export async function sweepStealth(
   endpoint: string,
   keys: StealthKeys,
   plan: StealthSweepPlan,
-): Promise<`0x${string}`> {
+): Promise<{ hash: `0x${string}`; sent: SentTx }> {
   const priv = checkAnnouncement(keys, plan.stealthAddress, plan.ephemeralPubKey);
   if (!priv) throw new Error('that payment is not ours to sweep');
   checkSweepFee(plan);
   // every fee field is in the plan, so no node is asked for a price again
-  return sendDappTx(endpoint, privateKeyToAccount(priv), plan.tx, 1);
+  return sendDappTxDetailed(endpoint, privateKeyToAccount(priv), plan.tx, 1);
 }
 
 export function newStealthSendPlan(meta: string, valueWei: bigint): StealthSendPlan {
@@ -786,9 +788,9 @@ export async function announceStealthPlan(
   endpoint: string,
   sender: SignerAccount,
   plan: StealthSendPlan,
-): Promise<`0x${string}`> {
+): Promise<{ hash: `0x${string}`; sent: SentTx }> {
   validateStealthSendPlan(plan, sender.address);
-  return sendDappTx(endpoint, sender, plan.announce, 1);
+  return sendDappTxDetailed(endpoint, sender, plan.announce, 1);
 }
 
 export async function transferStealthPlan(
@@ -796,10 +798,10 @@ export async function transferStealthPlan(
   sender: SignerAccount,
   plan: StealthSendPlan,
   announceHash: `0x${string}`,
-): Promise<`0x${string}`> {
+): Promise<{ hash: `0x${string}`; sent: SentTx }> {
   validateStealthSendPlan(plan, sender.address);
   // This primitive is safe on its own: callers cannot accidentally release
   // the transfer merely by forgetting the UI-level confirmation step.
   await confirmStealthAnnouncement(endpoints, announceHash, plan);
-  return sendDappTx(endpoints[0], sender, plan.transfer, 1);
+  return sendDappTxDetailed(endpoints[0], sender, plan.transfer, 1);
 }

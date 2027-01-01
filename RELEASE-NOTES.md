@@ -85,6 +85,8 @@
     wallet now shows its hash, records it in ACTIVITY and does not offer the
     same send again. A second tap could pay twice. This cannot help if a node
     takes a transaction and says that it refused it.
+    A "nonce too low" answer now counts as unclear too, because the transaction
+    itself may have used the nonce.
   - ACTIVITY: two wallet windows that save a transaction at the same moment now
     keep both. A failed save no longer makes a sent transaction look failed.
   - Approvals: a contract name in TRANSACTION DETAILS now shows the invisible

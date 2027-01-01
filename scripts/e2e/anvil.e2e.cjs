@@ -54,6 +54,16 @@ async function rpc(method, params = []) {
 
 const eth = (wei) => Number(BigInt(wei)) / 1e18;
 
+/**
+ * The ether that HOME shows, or NaN. It has its own line, under the dollars or
+ * in their place. The text of the whole block runs the two together:
+ * "$15,897,827" and "10000 ETH" read as 1589782710000.
+ */
+async function shownEth(page) {
+  const lines = await page.locator('.balance .native, .balance .big').allTextContents().catch(() => []);
+  return parseFloat((lines.find((t) => t.includes('ETH')) || '').replace(/[^0-9.]/g, ''));
+}
+
 /** anvil's latest fork can have a base fee above the tx cap our wallet signs */
 async function makeNextBlockMineable() {
   await rpc('anvil_setNextBlockBaseFeePerGas', ['0x1']);
@@ -178,15 +188,14 @@ const listed = (panel) => panel.locator('.rpcrow .ep').allTextContents();
     // The headline is the dollar figure; the ether it is a valuation OF sits
     // under it, and that is the number the chain can be checked against.
     const onChain = eth(await rpc('eth_getBalance', [ADDR0, 'latest']));
-    let big = '', shown = NaN;
+    let shown = NaN;
     for (let i = 0; i < 60; i++) {
-      big = (await popup.textContent('.balance .native')).trim();
-      shown = parseFloat(big.replace(/[^0-9.]/g, ''));
+      shown = await shownEth(popup);
       if (Math.abs(shown - onChain) < 0.001) break;
       await sleep(1000);
     }
     check('home shows the balance the fork reports', Math.abs(shown - onChain) < 0.001,
-      `${big} vs ${onChain} ETH on chain`);
+      `${shown} vs ${onChain} ETH on chain`);
 
     // ---- 4b. the last known balances survive a reopen ---------------------
     // The toolbar popup dies on every lost focus and every page boots its own
@@ -200,8 +209,7 @@ const listed = (panel) => panel.locator('.rpcrow .ep').allTextContents();
     await popup.goto(`chrome-extension://${extId}/index.html`);
     let cachedEth = NaN, cachedRows = 0;
     for (let i = 0; i < 50; i++) {
-      const bal = (await popup.textContent('.balance').catch(() => '')) || '';
-      cachedEth = parseFloat(((bal.match(/([0-9.,]+) ETH/) || [])[1] || '').replace(/,/g, ''));
+      cachedEth = await shownEth(popup);
       cachedRows = await popup.locator('.tokrow').count();
       if (Math.abs(cachedEth - onChain) < 0.001 && cachedRows > 0) break;
       await sleep(100);

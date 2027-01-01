@@ -141,6 +141,11 @@ known node. Words such as "fee" or "balance" also occur in gateway errors. An
 unknown sentence leaves the outcome uncertain. HTTP 408 and 499 do too.
 The text comes from the node. Cut it short and use no nested repeats.
 
+"Nonce too low" and "known transaction" can be about the wallet's own bytes: a
+gateway sends them, asks a second node and returns its answer. If a lookup does
+not find the hash, the outcome stays uncertain. This also holds where the caller
+fixed the nonce. A stealth transfer that landed must not read as still to send.
+
 Change the Activity list only through `history.ts`. It holds one lock for all
 wallet pages and the background worker. It never throws, because the transaction has
 already left.

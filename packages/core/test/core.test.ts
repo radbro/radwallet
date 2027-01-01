@@ -1833,11 +1833,11 @@ test('broadcast: nonce-too-low succeeds only when the node knows these exact sig
   });
 });
 
-test('broadcast: a reused nonce refuses when another transaction consumed it', async () => {
+test('broadcast: a reused nonce that the node cannot explain is in doubt, never sent', async () => {
   await withNonceTooLowRpc(false, async (endpoint, methods) => {
     await assert.rejects(
       () => sendDappTx(endpoint, deriveAccount(TEST_MNEMONIC, 0), PINNED_TX, 1),
-      /nonce too low/i,
+      { name: 'BroadcastUnsure', message: /nonce is already used/ },
     );
     assert.deepEqual(methods.slice(-3), ['eth_chainId', 'eth_sendRawTransaction', 'eth_getTransactionByHash']);
   });

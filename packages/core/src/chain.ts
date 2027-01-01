@@ -440,7 +440,7 @@ const REFUSED_WORDS = new RegExp(`^(?:(?:err|error|internal_error|fee_too_low|in
   // funds
   'insufficient funds(?: for (?:transfer|gas(?: \\* (?:gas )?price)?(?: \\+ value)?))?', 'insufficientfunds', 'insufficient balance(?: for transfer)?', 'not enough funds', 'upfront (?:gas )?cost exceeds account balance', 'transaction overdraws from account', 'transaction cost overflow',
   // nonce
-  'nonce too (?:low|high|far in future)', 'nonce has max value', 'invalid nonce', 'nonce gap(?: too large)?', 'transaction nonce is too distant from current sender nonce', 'an invalid transaction with a lower nonce exists', 'gapped-nonce (?:tx|transaction) from delegated accounts?', 'delegation nonce gap',
+  'nonce too (?:high|far in future)', 'nonce has max value', 'nonce gap(?: too large)?', 'transaction nonce is too distant from current sender nonce', 'an invalid transaction with a lower nonce exists', 'gapped-nonce (?:tx|transaction) from delegated accounts?', 'delegation nonce gap',
   // gas and size
   'intrinsic ?gas(?: too (?:low|high)| exceeds gas limit)?', 'insufficient gas for floor data gas cost', 'exceeds (?:block|max transaction) gas limit', 'gas limit (?:reached|overflow|(?:is )?too (?:low|high))', 'transaction gas limit (?:too high|exceeds block gas limit|cap exceeded)', 'gas ?uint(?:64 )?overflow',
   'max initcode size exceeded', 'initcode too large', 'oversized data', 'rlptoolong', 'transaction too large', 'transaction size exceeds the maximum allowed size', 'negative value',
@@ -465,6 +465,9 @@ function clearlyRefused(e: unknown): boolean {
   }
   return false;
 }
+
+/** answers that these same bytes cause when they have already arrived: a used nonce, or a known transaction */
+const MAYBE_THESE_BYTES = /nonce[ _]?(?:is |\d+ )?(?:too[ _]?low|lower|already)|invalid nonce|\bold ?nonce|\bknown transaction|already ?known|already (?:exists|in )/i;
 
 async function broadcastRawDappTx(
   endpoint: string,
@@ -492,14 +495,17 @@ async function broadcastRawDappTx(
       if (e instanceof BroadcastUnsure) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       if (/already known|already imported|same hash/i.test(msg)) return hash;
-      if (/nonce too low/i.test(msg)) {
+      // These very bytes can be what the node complains about: a gateway sends
+      // them, asks a second node and passes on its answer. A lookup that finds
+      // them settles it. One that does not may only be late, so this is never a
+      // refusal, whatever code it carries and whoever chose the nonce.
+      if (MAYBE_THESE_BYTES.test(msg) && !/execution reverted/i.test(msg)) {
         const found = await wc.request({
           method: 'eth_getTransactionByHash',
           params: [hash],
         } as never).catch(() => null) as { hash?: string } | null;
         if (found?.hash?.toLowerCase() === hash.toLowerCase()) return hash;
-        if (!unsure && clearlyRefused(e)) throw e;
-        break;
+        throw new BroadcastUnsure(hash, 'The node says this nonce is already used, maybe by this transaction.');
       }
       const slow = /took too long|timed out|timeout/i.test(msg);
       // once one attempt is in doubt, a later refusal does not settle it

@@ -41,6 +41,9 @@ interface MockOpts {
   sendAnswer?: string | null;
   /** a JSON-RPC refusal in the node's own words */
   sendError?: string;
+  sendCode?: number;
+  /** eth_getTransactionByHash knows the bytes that were sent */
+  findsSent?: boolean;
   /** after taking the bytes: close the connection, answer this HTTP status, or refuse in JSON-RPC */
   sendFail?: 'drop' | 502 | 429 | 408 | 'refuse' | 'gateway' | 'internal' | 'balancer' | 'null';
   /** a payload the node would claim for ANY hash asked of eth_getTransactionByHash */
@@ -87,7 +90,7 @@ async function withRpc(
 ): Promise<void> {
   const {
     chainId = '0x1', baseFee = GWEI, tip = 2n * GWEI, estimate = 200_000n,
-    nonce = 0x63, sendAnswer, sendFail, sendError, byHash,
+    nonce = 0x63, sendAnswer, sendFail, sendError, sendCode = -32000, findsSent, byHash,
   } = opts;
   const mock: Mock = { methods: [], raw: [] };
   const answer = (call: { id: number; method: string; params?: unknown[] }) => {
@@ -99,11 +102,11 @@ async function withRpc(
       case 'eth_maxPriorityFeePerGas': return ok(toHex(tip));
       case 'eth_estimateGas': return ok(toHex(estimate));
       case 'eth_getTransactionCount': return ok(toHex(nonce));
-      case 'eth_getTransactionByHash': return ok(byHash ?? null);
+      case 'eth_getTransactionByHash': return ok(findsSent && mock.raw[0] ? { hash: keccak256(mock.raw[0]) } : byHash ?? null);
       case 'eth_sendRawTransaction': {
         const raw = call.params?.[0] as `0x${string}`;
         mock.raw.push(raw);
-        if (sendError) return { jsonrpc: '2.0', id: call.id, error: { code: -32000, message: sendError } };
+        if (sendError) return { jsonrpc: '2.0', id: call.id, error: { code: sendCode, message: sendError } };
         const refuse = { refuse: [-32000, 'transaction underpriced'], gateway: [-32603, 'upstream connection reset'], internal: [-32603, 'Internal error'], balancer: [-32000, 'load balancer: invalid response from upstream'] }[String(sendFail)];
         if (refuse) return { jsonrpc: '2.0', id: call.id, error: { code: refuse[0], message: refuse[1] } };
         return ok(sendAnswer === undefined ? keccak256(raw) : sendAnswer);
@@ -222,7 +225,7 @@ test('sent: only the whole sentence of a known node is a refusal', async () => {
   for (const said of [
     'replacement transaction underpriced', 'transaction underpriced: tip needed 1, tip permitted 0', 'txpool is full',
     'insufficient funds for gas * price + value: address 0x00 have 0 want 42', 'INTERNAL_ERROR: insufficient funds', 'InsufficientFunds, Account balance: 0',
-    'nonce too low: next nonce 5, tx nonce 4', 'nonce too high', 'intrinsic gas too low: gas 1, minimum needed 21000', 'exceeds block gas limit',
+    'nonce too high', 'intrinsic gas too low: gas 1, minimum needed 21000', 'exceeds block gas limit',
     'max fee per gas less than block base fee: address 0x00, maxFeePerGas: 1, baseFee: 2', 'tx fee (1.20 ether) exceeds the configured cap (1.00 ether)',
     'invalid chain id for signer: have 1 want 2', 'invalid sender', 'transaction type not supported', 'execution reverted: no', 'Upfront cost exceeds account balance',
     // erigon puts the import result first, nethermind a comma before the details
@@ -236,6 +239,38 @@ test('sent: only the whole sentence of a known node is a refusal', async () => {
     'invalid transaction response from upstream', 'transaction rejected by 1 of 3 upstreams', 'failed to read nonce too low', 'no response',
     'insufficient funds for relay pool, already forwarded to 1 of 3', 'INTERNAL_ERROR: upstream closed',
   ]) assert.equal(await kind(said), true, said);
+});
+
+test('sent: a used nonce is in doubt, because these bytes may be what used it', async () => {
+  const send = async (opts: MockOpts, tx = {}) => {
+    let e: unknown;
+    let sends = 0;
+    await withRpc(opts, async (endpoint, mock) => {
+      e = await sendDappTxDetailed(endpoint, account, { to: DEAD, value: '0x2a', ...tx }, 1).then((r) => r.hash, (x) => x);
+      sends = mock.raw.length;
+      if (typeof e === 'string') assert.equal(e, keccak256(mock.raw[0]));
+    });
+    assert.equal(sends, 1);
+    return e;
+  };
+  // the caller fixes the nonce of a speed-up, a cancel and a stealth plan. That changes nothing:
+  // a stealth transfer that landed must not read as one that is still to be sent
+  for (const tx of [{}, { nonce: 0x63 }]) {
+    for (const sendError of ['nonce too low', 'nonce too low: next nonce 5, tx nonce 4', 'Nonce too low', 'invalid nonce; got 4, expected 5',
+      'OldNonce, Current nonce: 5', 'Known transaction', 'invalid transaction: nonce already used', 'transaction already exists',
+      'invalid transaction: nonce 4 too low, expected 5']) {
+      for (const sendCode of [-32000, -32003]) {
+        const e = await send({ sendError, sendCode }, tx);
+        assert.ok(e instanceof BroadcastUnsure, `${sendCode} ${sendError}`);
+        assert.equal(e.sent?.nonce, 0x63);
+      }
+    }
+  }
+  // a node that has the bytes settles it
+  assert.equal(typeof await send({ sendError: 'nonce too low', findsSent: true }), 'string');
+  for (const sendError of ['unknown transaction type: rejected', 'execution reverted: order already exists']) {
+    assert.equal(await send({ sendError, sendCode: -32003 }) instanceof BroadcastUnsure, false, sendError);
+  }
 });
 
 test('sent: a very long node error cannot hold up the wallet', async () => {

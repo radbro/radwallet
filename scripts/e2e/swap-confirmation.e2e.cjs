@@ -304,6 +304,26 @@ async function runPendingThenRestartSuccess() {
   assert.equal(secondRuntime.notifications.some((notice) => notice.options?.title === 'RADWALLET · TX CONFIRMED'), true, 'success must still notify after token metadata is preserved');
 }
 
+async function runReplacementReceipt() {
+  // The next watch acts as a barrier. Wait for its removal before checking
+  // the original, so a slow receipt read cannot produce a false pass.
+  const localStore = {
+    confirmationWatches: JSON.stringify([watch(hash), watch(revertedHash)]),
+    history: JSON.stringify([hash, revertedHash].map(hash => ({ hash, chainId, kind: 'swap', status: 'pending' }))),
+  };
+  const runtime = makeRuntime({ localStore, receipts: new Map([
+    [hash, receipt(successHash, '0x1', [transferLog(recipient, { transactionHash: successHash })])],
+    [revertedHash, receipt(revertedHash, '0x0', [])],
+  ]) });
+  await runtime.triggerConfirmationAlarm();
+  const watches = () => parseStoredJson(localStore, 'confirmationWatches', []);
+  await waitFor(() => !watches().some(row => row.hash === revertedHash), 'processing both receipts', 5_000);
+  assert.deepEqual(watches().map(row => row.hash), [hash]);
+  assert.deepEqual(parseStoredJson(localStore, 'history', []).map(row => row.status), ['pending', 'failed']);
+  assert.equal(storedTokenCount(localStore), 0);
+  assert.deepEqual(runtime.messages.filter(m => m?.type === 'wallet-transaction-confirmed').map(m => m.hash), [revertedHash]);
+}
+
 async function runSettledNoTrackCase(transactionHash, storedWatch, storedReceipt, label) {
   const localStore = { confirmationWatches: JSON.stringify([storedWatch]) };
   const runtime = makeRuntime({
@@ -318,6 +338,9 @@ async function runSettledNoTrackCase(transactionHash, storedWatch, storedReceipt
 
 (async () => {
   assert.ok(fs.existsSync(backgroundPath), 'build the extension background before running swap-confirmation.e2e.cjs');
+
+  await runReplacementReceipt();
+  console.log('PASS replacement: another hash cannot settle the original, remove its watch or track tokens');
 
   await runPendingThenRestartSuccess();
   console.log('PASS pending/restart/success: queued metadata survives restart and only successful recipient Transfer adds token');

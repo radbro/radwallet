@@ -1,0 +1,15 @@
+.panel.tx-attempts,.panel.tx-attempt{font-size:12px; overflow-wrap:anywhere; margin-bottom:6px}
+.tx-attempts summary{cursor:pointer; min-height:var(--tap-size,44px); line-height:1.5}
+.tx-attempts summary::marker{color:var(--yl)}
+.tx-attempts .tx-attempt{border-top:1px dashed #666; padding-top:8px; margin-top:6px}
+.tx-attempt .tx-identifier{margin:4px 0}
+.tx-attempt .tx-age{white-space:nowrap; display:inline-block}
+.tx-attempts .tx-age{float:right}
+.attempt-line{display:flex; flex-wrap:wrap; align-items:center}
+.attempt-line .hash-actions{flex:auto; min-width:0; margin-left:auto}
+.attempt-details{color:var(--yl)}
+.attempt-details[open]{width:100%}
+.attempt-details summary{line-height:var(--tap-size,44px)}
+.attempt-line .hash-actions .tip{position:relative}
+.attempt-line .hash-actions .tip::after{left:auto; right:0; top:auto; bottom:100%; transform:none;
+  width:max-content; max-width:none; white-space:nowrap}

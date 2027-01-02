@@ -42,7 +42,7 @@ import {
  */
 export const PERSISTED_KEYS = [
   'vault', 'vaultPrev', 'prefs', 'pools', 'pool', 'chainId',
-  'customTokens', 'customCollections', 'hiddenAssets', 'walletPortraits', 'customNetworks', 'selectedAddress', 'history', 'sentTxs', 'stealthPending', 'stealthScan', 'backupPending', 'bio',
+  'customTokens', 'customCollections', 'hiddenAssets', 'walletPortraits', 'customNetworks', 'selectedAddress', 'history', 'sentTxs', 'stealthPending', 'stealthScan', 'backupPending', 'backupChecks', 'bio',
   'balanceCache', 'confirmationWatches', 'portfolioSettings', 'addressBook', 'walletList',
 ] as const;
 
@@ -229,6 +229,15 @@ export function withAssetListLock<T>(run: () => Promise<T>): Promise<T> {
 }
 
 // ---------------------------------------------------------------- vault -----
+/**
+ * Read only during a file export or restore. Legacy accountCount was never
+ * migrated. A leftover vault after migration also prevents a clean restore.
+ * Do not feed unverified account counts into the unlock flow.
+ */
+export function legacyWalletValue(key: string): string | null {
+  return backend() === 'indexeddb' ? localStorage.getItem(key) : null;
+}
+
 /**
  * Persist the vault, keeping the copy it replaces.
  *

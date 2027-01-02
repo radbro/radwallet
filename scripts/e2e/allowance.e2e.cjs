@@ -453,6 +453,36 @@ async function approvalWindowFindings(browser) {
     }
     console.log('PASS generic inspection: wrong destination, truncated clone, short and unknown calls');
 
+    const usdc = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+    const transfer = encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [spender, 12_345_678n] });
+    const batch = encodeFunctionData({ abi: parseAbi(['function multicall(bytes[])']), functionName: 'multicall',
+      args: [[encodeFunctionData({
+        abi: parseAbi(['function exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))']),
+        functionName: 'exactInputSingle', args: [[usdc, token, 500, owner, 22_000_000n, 123n, 0n]],
+      }), '0xdeadbeef']] });
+    for (const [transaction, lines] of [
+      [{ from: owner, to: usdc, data: transfer }, ['Transfer tokens', 'Amount 12.345678 USDC', 'Recipient ' + spender]],
+      [{ from: owner, to: spender, data: batch }, ['Multicall · 2 calls', '1 · Swap tokens', 'Input 22 USDC',
+        'Minimum output 123 raw units', '2 · Unknown call', 'Selector 0xdeadbeef']],
+      [{ from: owner, to: usdc, data: transfer + '00' }, ['Could not verify the encoded arguments.']],
+      [{ from: owner, data: transfer }, ['contract deployment', 'initialization code']],
+    ]) {
+      const fixture = await openApproval(browser, 6, { finite: true, transaction });
+      try {
+        const { page } = fixture;
+        await page.setViewportSize({ width: 372, height: 600 });
+        const details = page.locator('.txdetails');
+        await details.locator('summary').click();
+        const text = (await details.innerText()).replace(/\s+/g, ' ');
+        for (const line of lines) assert.ok(text.includes(line), 'missing ' + line + ' in ' + text);
+        if (!transaction.to || transaction.data === transfer + '00') assert.doesNotMatch(text, /Transfer tokens/);
+        assert.equal(await details.locator('pre').textContent(), transaction.data);
+        assert.ok(await details.evaluate(el => el.scrollWidth <= el.clientWidth));
+        assert.equal(await page.evaluate(() => window.__resolved.length), 0);
+      } finally { await fixture.close(); }
+    }
+    console.log('PASS call details: exact transfer units, bounded swaps, unknown calls, extra bytes and deployment');
+
     const ordinary = await openApproval(browser, 6, {
       finite: true, transaction: { from: owner, to: spender, value: '0x1', data: '0x' },
     });
@@ -529,10 +559,13 @@ async function approvalWindowFindings(browser) {
         assert.equal(await input.inputValue(), '100');
         const details = page.locator('.txdetails');
         await details.locator('summary').click();
-        assert.equal(await details.locator('pre').textContent(), approve(100n * 10n ** BigInt(decimals)));
+        const rewritten = 100n * 10n ** BigInt(decimals);
+        assert.equal(await details.locator('pre').textContent(), approve(rewritten));
+        assert.ok((await details.innerText()).includes('Raw amount or NFT ID ' + rewritten));
         const unlimited = page.getByRole('checkbox', { name: /allow unlimited spending/ });
         await unlimited.check();
         assert.equal(await details.locator('pre').textContent(), approve(maxUint256));
+        assert.ok((await details.innerText()).includes('Raw amount or NFT ID ' + maxUint256));
         await unlimited.uncheck();
         await waitEnabled(page, sign);
         assert.ok(rpc.some((call) => call.method === 'eth_call'

@@ -1,5 +1,28 @@
 # Release notes
 
+## Unreleased
+
+- Expand an Activity entry to compare the original transaction, speed-ups
+  and cancellations. The wallet groups attempts with the same network,
+  sender and nonce when it has the signing records. If it cannot identify
+  the replacement, check the recipient and amount before paying again.
+- Open Transaction Details to read supported token transfers, approvals,
+  swaps and batches. These details describe the request. Use the simulation
+  to check the expected result. The original transaction data stays visible.
+- Check three random words against your written backup. Open Wallets and
+  select Back Up Seed Phrases & Keys. You can check each full phrase and
+  each imported key separately, offline.
+  Matching three words does not verify the full backup.
+- In the browser extension or the full web wallet, select Export Vault File
+  on the same screen. Keep the encrypted file and its password
+  separate. Keep your seed phrases and imported keys backed up as well.
+  To restore, use a clean profile and select Restore Vault File on the
+  welcome screen. Unlock with the original password. The file includes
+  your seed groups, imported keys and wallet labels. It excludes settings,
+  site permissions, transaction history and pending transactions.
+  The file can hold up to 256 accounts and must be 1 MiB or smaller.
+  The web wallet requires IndexedDB and Web Locks for this feature.
+
 ## v0.11.0 — public source alpha, not released yet
 
 - Add Ink (57073) and Ink Sepolia (763373).

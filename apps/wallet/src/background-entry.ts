@@ -54,11 +54,12 @@ import {
   chainClient,
   withFailover,
 } from '@radwallet/core';
-import { statusOf, secretFrom, scanStealthWire, findStealthWire, STEALTH_REFUSAL, LOCKED_WHILE_OPENING, checkedAutoLockMinutes } from './session.js';
+import { statusOf, verifyStoredBackup, secretFrom, scanStealthWire, findStealthWire, STEALTH_REFUSAL, LOCKED_WHILE_OPENING, checkedAutoLockMinutes } from './session.js';
 import { ext, call, store, showBrowserNotification } from './ext.js';
 import { writeVault, readVault, openStoredVault, sealedVaultOnDisk, VAULT_EXISTS } from './storage.js';
+import { runVaultFile } from './session-vault-file.js';
 import { rememberSent } from './sent.js';
-import { recordTx } from './history.js';
+import { observeReplacement, receiptStatus, recordTx, updateStatus } from './history.js';
 import { withWindowLock } from './shared.js';
 import {
   confirmationWatchKey,
@@ -631,18 +632,20 @@ async function confirmationEndpoints(chainId: number): Promise<string[]> {
 async function settleConfirmation(
   watch: ConfirmationWatch,
   receipt: {
+    transactionHash: string;
     status: 'success' | 'reverted';
     logs: readonly { address: string; data: `0x${string}`; topics: readonly `0x${string}`[] }[];
   },
 ): Promise<void> {
   const key = confirmationWatchKey(watch);
-  if (settlingConfirmations.has(key)) return;
+  const status = receiptStatus(watch.hash, receipt);
+  if (status === 'unavailable' || settlingConfirmations.has(key)) return;
   settlingConfirmations.add(key);
   try {
     await confirmationQueueWrite;
     const queued = (await readConfirmationWatches()).find((entry) => confirmationWatchKey(entry) === key);
     if (!queued) return;
-    const status = receipt.status === 'success' ? 'confirmed' : 'failed';
+    await updateStatus(watch.hash, status);
     if (status === 'confirmed') {
       await rememberTrackedTokens(
         queued.chainId,
@@ -683,7 +686,10 @@ async function watchConfirmationImmediately(watch: ConfirmationWatch, endpointHi
     const endpoints = await confirmationEndpoints(watch.chainId);
     const endpoint = endpointHint || endpoints[0];
     const receipt = await chainClient(endpoint, watch.chainId, 15_000)
-      .waitForTransactionReceipt({ hash: watch.hash, timeout: 120_000, confirmations: 1 });
+      .waitForTransactionReceipt({
+        hash: watch.hash, timeout: 120_000, confirmations: 1,
+        onReplaced: event => { void observeReplacement(watch.chainId, watch.hash, event).catch(() => {}); },
+      });
     await settleConfirmation(watch, receipt);
   } catch {
     // The durable alarm retries every endpoint even if this worker disappears.
@@ -1148,6 +1154,10 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
         // A worker that just woke up authenticates and decrypts the opaque
         // browser-session envelope before it answers any session call.
         await ready;
+        if (msg.t === 'sess.exportVaultFile' || msg.t === 'sess.restoreVaultFile') {
+          sendResponse(await inVaultQueue(() => runVaultFile(msg, async () => !sessionStatus().locked)));
+          return;
+        }
         switch (msg.t) {
           case 'sess.status':
             sendResponse(sessionStatus());
@@ -1286,6 +1296,9 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
             sendResponse({ secret: m });
             break;
           }
+          case 'sess.verifyBackup':
+            sendResponse({ matches: await verifyStoredBackup(msg.salt, msg.target, msg.password, msg.attempt) });
+            break;
           case 'sess.signMessage': {
             const m = (msg.message as string).startsWith('0x')
               ? { raw: msg.message as `0x${string}` }
@@ -1305,6 +1318,8 @@ ext.runtime.onMessage.addListener((msg: any, sender: any, sendResponse: (r: any)
               await recordTx({
                 hash, chainId: msg.chainId, kind: msg.record.kind === 'swap' ? 'swap' : 'send',
                 ...(typeof msg.record.to === 'string' ? { to: msg.record.to } : {}),
+                ...(msg.record.replacement === 'speed-up' || msg.record.replacement === 'cancel'
+                  ? { replacement: msg.record.replacement } : {}),
               }).catch(() => undefined);
             }
             await broadcastWalletTransaction(

@@ -177,3 +177,61 @@ test('the web app records what it signed for a stealth sweep, also when the answ
     assert.deepEqual([sent?.from.toLowerCase(), sent?.nonce], [payment.stealthAddress.toLowerCase(), 3]);
   }
 });
+
+test('a backup check needs fresh authorization and matches exactly one source', async () => {
+  const { a } = await twoTabs();
+  const { vault, status } = await a.importKey(KEY);
+  const [hd, key] = status.accounts;
+  assert.equal(status.seedLengths?.[hd.groupId], 12);
+  const check = (target: typeof hd, full: string) => a.verifyBackup(vault.salt, target, PASSWORD, { full });
+  await assert.rejects(a.verifyBackup(vault.salt, hd, 'wrong password', { full: PHRASE }));
+  await assert.rejects(a.verifyBackup('different-vault', hd, PASSWORD, { full: PHRASE }), /changed/);
+  assert.ok(await check(hd, PHRASE.toUpperCase().replaceAll(' ', '\n')));
+  assert.equal(await check(hd, KEY), false);
+  assert.equal(await check(key, PHRASE), false);
+  assert.equal(await check(key, KEY2), false);
+  assert.ok(await check(key, KEY.slice(2)));
+  const sample = { positions: [0, 4, 11], words: ['test', 'test', 'junk'] };
+  assert.ok(await a.verifyBackup(vault.salt, hd, PASSWORD, sample));
+  assert.equal(await a.verifyBackup(vault.salt, key, PASSWORD, sample), false);
+  await a.forgetAccount(key.index, key.address);
+  await assert.rejects(check(key, KEY), /changed/);
+  assert.ok(!JSON.stringify([...disk]).includes(PHRASE));
+  assert.ok(!JSON.stringify([...disk]).includes(KEY));
+});
+
+test('word challenges use three distinct positions across all supported seed lengths', async t => {
+  const { wordPositions, wordsMatch } = await import('../src/backup-check.js');
+  t.mock.method(crypto, 'getRandomValues', (xs: Uint32Array) => xs.fill(0xffffffff));
+  for (const n of [12, 15, 18, 21, 24]) {
+    assert.deepEqual(wordPositions(n), [n - 3, n - 2, n - 1]);
+  }
+  assert.throws(() => wordPositions(0));
+  for (const positions of [[], [1, 1, 1], [1, 2, 12], [-1, 2, 3], [1, 2, 11]]) {
+    assert.equal(wordsMatch(PHRASE, { positions, words: ['test', 'test', 'test'] }), false);
+  }
+});
+
+test('backup marks use vault, first address and key type, never a mutable group index', async () => {
+  const { backupId, updateBackupChecks, readBackupChecks } = await import('../src/backup-check.js');
+  const { a } = await twoTabs();
+  const { vault, status } = await a.importKey(KEY);
+  const [hd, key] = status.accounts;
+  const salt = vault.salt;
+  const sameKey = { kind: 'imported' as const, address: hd.address };
+  const wordId = backupId(hd);
+  const keyId = backupId(key);
+  disk.set('backupChecks', 'malformed');
+  assert.deepEqual(await readBackupChecks(salt), {});
+  await Promise.all([updateBackupChecks(salt, [hd], 'sample'), updateBackupChecks(salt, [key], 'full')]);
+  assert.deepEqual(await readBackupChecks(salt), { [wordId]: 'sample', [keyId]: 'full' });
+  assert.equal((await readBackupChecks(salt))[backupId(sameKey)], undefined);
+  await updateBackupChecks(salt, [hd], 'full');
+  await updateBackupChecks(salt, [hd], 'sample');
+  await updateBackupChecks(salt, [key]);
+  assert.deepEqual(await readBackupChecks(salt), { [wordId]: 'full' });
+  assert.deepEqual(await readBackupChecks('different-vault'), {});
+  await assert.rejects(updateBackupChecks('different-vault', [hd], 'full'), /changed/);
+  const stored = JSON.parse(disk.get('backupChecks')!);
+  assert.deepEqual(stored, { salt, checks: { [wordId]: 'full' } });
+});

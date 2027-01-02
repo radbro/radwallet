@@ -43,7 +43,7 @@ function withSentLock<T>(fn: () => Promise<T>): Promise<T> {
   return withLocalQueue(fn);
 }
 
-async function load(): Promise<SentTx[]> {
+export async function listSent(): Promise<SentTx[]> {
   const raw = await kv.get(KEY);
   try {
     const parsed = raw ? JSON.parse(raw) : [];
@@ -55,7 +55,7 @@ async function load(): Promise<SentTx[]> {
 
 export function rememberSent(sent: SentTx): Promise<void> {
   return withSentLock(async () => {
-    const list = await load();
+    const list = await listSent();
     const hash = sent.hash.toLowerCase();
     const next = [sent, ...list.filter((s) => s.hash.toLowerCase() !== hash)];
     await kv.set(KEY, JSON.stringify(next.slice(0, MAX)));
@@ -64,6 +64,6 @@ export function rememberSent(sent: SentTx): Promise<void> {
 
 export async function findSent(hash: string): Promise<SentTx | null> {
   const want = hash.toLowerCase();
-  const list = await load();
+  const list = await listSent();
   return list.find((s) => s.hash.toLowerCase() === want) ?? null;
 }

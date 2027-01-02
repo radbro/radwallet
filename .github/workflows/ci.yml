@@ -4,12 +4,21 @@ on:
   push:
     branches: ['**']
   pull_request:
+  schedule:
+    - cron: '23 5 * * *'
+
+permissions:
+  contents: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      BROWSER_CHECKS: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -116,3 +125,52 @@ jobs:
             echo "dexchart.ts builds URLs; it must not fetch"; exit 1
           fi
           echo "no stray network calls; all four fetch exceptions are opt-in-gated"
+
+      # Reuse the verified build. Run fixtures in order because some bind fixed ports.
+      # Browser profiles and screenshots stay on this disposable runner.
+      - name: Install Playwright browsers and locate the system Firefox
+        if: env.BROWSER_CHECKS == 'true'
+        timeout-minutes: 10
+        run: |
+          npx --no-install playwright-core install --with-deps chromium firefox
+          firefox --version
+          geckodriver --version
+          echo "FIREFOX_PATH=$(command -v firefox)" >> "$GITHUB_ENV"
+
+      - name: Approve and sign in the Chromium extension and Firefox add-on
+        if: env.BROWSER_CHECKS == 'true'
+        timeout-minutes: 10
+        env:
+          RADWALLET_SIGNING_ONLY: '1'
+        run: |
+          node scripts/e2e/extension.e2e.cjs
+          node scripts/e2e/firefox.e2e.cjs
+
+      - name: Check transaction details, replacements and recovery in both browsers
+        if: env.BROWSER_CHECKS == 'true'
+        timeout-minutes: 15
+        run: |
+          node scripts/e2e/swap-confirmation.e2e.cjs
+          VAULT_FILE_EXTENSION=1 node scripts/e2e/vault-file.e2e.mjs
+          for browser in chromium firefox; do
+            export E2E_BROWSER="$browser"
+            node scripts/e2e/allowance.e2e.cjs
+            node scripts/e2e/broadcast.e2e.mjs
+            node scripts/e2e/backup-check.e2e.mjs
+            node scripts/e2e/vault-file.e2e.mjs
+          done
+
+      - name: Nightly wallet management, assets and portfolio
+        if: github.event_name == 'schedule'
+        timeout-minutes: 20
+        run: |
+          node scripts/e2e/pwa.e2e.cjs
+          node scripts/e2e/wallet-management.e2e.cjs
+          node scripts/e2e/wallet-list.e2e.cjs
+          for browser in chromium firefox; do
+            export E2E_BROWSER="$browser"
+            npm run e2e:gui:home
+            node scripts/e2e/import-settings.e2e.mjs
+            node scripts/e2e/receive-copy.e2e.mjs
+            node scripts/e2e/portfolio-ux.e2e.mjs
+          done

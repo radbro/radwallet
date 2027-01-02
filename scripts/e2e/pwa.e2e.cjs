@@ -116,6 +116,9 @@ function assertNoHorizontalScroll(layout, label) {
   await page.goto('file://' + require('path').resolve(__dirname, '../../apps/wallet/dist-demo/index.html') + '');
   await page.waitForTimeout(600);
   await shot('01-welcome');
+  await page.locator('.riskack input').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'RESTORE VAULT FILE' }).count(), 0,
+    'the demo must not offer vault restoration');
 
   // The risk acknowledgement is required. Both WELCOME buttons stay disabled
   // until the box is ticked, a click on either goes nowhere, and unticking

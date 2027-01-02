@@ -3,6 +3,8 @@
  * what IT signed; it never asks an indexer API about you. Status comes from
  * your own RPC via getTransactionReceipt when you open the screen.
  */
+import type { ReplacementReturnType } from 'viem';
+import { findSent } from './sent.js';
 import { maybeSentHash } from '@radwallet/core';
 import { withWindowLock } from './shared.js';
 import { kv } from './storage.js';
@@ -18,6 +20,18 @@ export interface HistoryEntry {
   status: 'pending' | 'confirmed' | 'failed' | 'replaced' | 'demo';
   /** the chain time, in ms, at the first look that found the nonce used and this transaction missing */
   usedSince?: number;
+  /** Recorded by the rescue UI. A zero-value self-send alone does not prove intent. */
+  replacement?: 'speed-up' | 'cancel';
+  /** First time this wallet saw a receipt for this exact hash, not a block timestamp. */
+  receiptAt?: number;
+  observedReplacement?: { hash: string; status: 'confirmed' | 'failed'; seenAt: number };
+}
+
+// A replacement can resolve the original viem receipt wait. Never apply that
+// receipt to the original hash, even if the replacement succeeded.
+export function receiptStatus(hash: string, receipt: { transactionHash: string; status: string }) {
+  if (typeof receipt?.transactionHash !== 'string' || receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) return 'unavailable';
+  return receipt.status === 'success' ? 'confirmed' : receipt.status === 'reverted' ? 'failed' : 'unavailable';
 }
 
 const KEY = 'history';
@@ -90,8 +104,12 @@ export async function listHistory(): Promise<HistoryEntry[]> {
 export function updateStatus(hash: string, status: HistoryEntry['status'], onFailure?: () => void): Promise<void> {
   return change((list) => {
     const hit = list.find((e) => e.hash === hash);
-    if (!hit || hit.status === status) return false;
+    if (!hit || (hit.status === status && hit.receiptAt)) return false;
     hit.status = status;
+    if (status === 'confirmed' || status === 'failed') {
+      hit.receiptAt = Date.now();
+      delete hit.observedReplacement;
+    } else delete hit.receiptAt;
     return true;
   }, onFailure);
 }
@@ -105,4 +123,27 @@ export function editRow(hash: string, edit: (row: HistoryEntry) => void, onFailu
     edit(hit);
     return JSON.stringify(hit) !== before;
   }, onFailure);
+}
+
+/**
+ * A node can see a replacement the wallet did not sign. Keep only the observed
+ * hash and receipt result. This must never settle the original or become a
+ * signing record. checkReplaced still requires independent nonce evidence.
+ */
+export async function observeReplacement(chainId: number, hash: string, event: ReplacementReturnType): Promise<void> {
+  const original = await findSent(hash).catch(() => null);
+  const { transaction: tx, transactionReceipt: receipt, replacedTransaction: old } = event;
+  if (!original || original.chainId !== chainId || tx.chainId !== chainId ||
+    !Number.isSafeInteger(original.nonce) || original.nonce < 0 ||
+    old.hash?.toLowerCase() !== hash.toLowerCase() || !/^0x[\da-f]{64}$/i.test(tx.hash) ||
+    tx.hash.toLowerCase() === hash.toLowerCase() || !/^0x[\da-f]{40}$/i.test(original.from) ||
+    tx.from?.toLowerCase() !== original.from.toLowerCase() || receipt.from?.toLowerCase() !== original.from.toLowerCase() ||
+    tx.nonce !== original.nonce || !/^0x[\da-f]{64}$/i.test(tx.blockHash ?? '') ||
+    tx.blockHash !== receipt.blockHash || tx.blockNumber == null || tx.blockNumber !== receipt.blockNumber) return;
+  const status = receiptStatus(tx.hash, receipt);
+  if (status === 'unavailable') return;
+  await editRow(hash, row => {
+    if (row.chainId !== chainId || row.kind === 'stealth' || (row.status !== 'pending' && row.status !== 'replaced')) return;
+    row.observedReplacement = { hash: tx.hash, status, seenAt: Date.now() };
+  });
 }

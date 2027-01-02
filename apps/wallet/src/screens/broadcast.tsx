@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { TransactionReceiptNotFoundError } from 'viem';
 import { chainClient, CHAINS } from '@radwallet/core';
 import { endpointForChain, say } from '../state.js';
-import { recordTx, updateStatus, UNSURE_TEXT } from '../history.js';
+import { receiptStatus, recordTx, updateStatus, UNSURE_TEXT } from '../history.js';
 import { IconBtn, TxLink } from '../bits.js';
 import { onWalletTransactionConfirmed } from '../ext.js';
 import './broadcast.css';
@@ -10,10 +10,7 @@ import './broadcast.css';
 type Entry = Parameters<typeof recordTx>[0];
 export type ReceiptState = 'pending' | 'confirmed' | 'failed' | 'unavailable';
 
-export function receiptStatus(hash: string, receipt: { transactionHash: string; status: string }): ReceiptState {
-  if (receipt.transactionHash?.toLowerCase() !== hash.toLowerCase()) return 'unavailable';
-  return receipt.status === 'success' ? 'confirmed' : receipt.status === 'reverted' ? 'failed' : 'unavailable';
-}
+export { receiptStatus };
 
 export async function readReceipt(chainId: number, hash: string): Promise<ReceiptState> {
   try {

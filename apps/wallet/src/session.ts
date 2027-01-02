@@ -67,8 +67,10 @@ import {
 import { toHex } from 'viem';
 import { ext, IS_EXTENSION, call as extCall, onWalletSession } from './ext.js';
 import {
-  kv, openStoredVault, readVault, sealedVaultOnDisk, withVaultLock, writeVault, VAULT_EXISTS,
+  backend, kv, openStoredVault, readVault, sealedVaultOnDisk, withVaultLock, writeVault, VAULT_EXISTS,
 } from './storage.js';
+import { runVaultFile, type VaultFileRequest } from './session-vault-file.js';
+import { wordsMatch, type BackupAttempt, type BackupTarget } from './backup-check.js';
 import { rememberSent } from './sent.js';
 import { withWindowLock } from './shared.js';
 
@@ -77,6 +79,8 @@ export interface SessionStatus {
   accounts: WalletAccount[];
   /** ERC-5564 stealth meta-address per seed group; loose keys have none */
   stealthMetas: Record<string, string>;
+  /** Counts let the UI request any position without requesting the phrase. */
+  seedLengths?: Record<string, number>;
   /** every label in use, for the wallet picker's filter row */
   labels: string[];
 }
@@ -118,7 +122,7 @@ export interface StealthScanWire {
 
 export interface SendTxOptions {
   /** the ACTIVITY row, which the background writes even if the popup that asked has closed */
-  record?: { kind: 'send' | 'swap'; to?: string };
+  record?: { kind: 'send' | 'swap'; to?: string; replacement?: 'speed-up' | 'cancel' };
   trackOnSuccess?: Array<KnownToken & { recipient?: `0x${string}` }>;
 }
 
@@ -201,6 +205,7 @@ export interface WalletSession {
    */
   revealKey(vault: VaultBlob, password: string, index: number, address?: string): Promise<`0x${string}`>;
   revealPhrase(vault: VaultBlob, password: string, groupId: string, address?: string): Promise<string>;
+  verifyBackup(salt: string, target: BackupTarget, password: string, attempt: BackupAttempt): Promise<boolean>;
   signMessage(index: number, message: string): Promise<`0x${string}`>;
   signTypedData(index: number, typedJson: string): Promise<`0x${string}`>;
   sendTx(
@@ -261,8 +266,33 @@ export function checkedAutoLockMinutes(value: unknown): number {
 export function statusOf(secret: VaultSecret | null): SessionStatus {
   if (!secret) return { locked: true, accounts: [], stealthMetas: {}, labels: [] };
   const metas: Record<string, string> = {};
-  for (const seed of secret.seeds) metas[seed.id] = deriveStealthKeys(seed.mnemonic).metaAddress;
-  return { locked: false, accounts: listAccounts(secret), stealthMetas: metas, labels: allLabels(secret) };
+  const seedLengths: Record<string, number> = {};
+  for (const seed of secret.seeds) {
+    metas[seed.id] = deriveStealthKeys(seed.mnemonic).metaAddress;
+    seedLengths[seed.id] = seed.mnemonic.split(' ').length;
+  }
+  return { locked: false, accounts: listAccounts(secret), stealthMetas: metas, seedLengths, labels: allLabels(secret) };
+}
+
+/** Always require a fresh password. The page receives only a match result. */
+export async function verifyStoredBackup(
+  salt: string, target: BackupTarget, password: string, attempt: BackupAttempt,
+): Promise<boolean> {
+  const blob = await sealedVaultOnDisk();
+  if (blob.salt !== salt) throw new Error('Wallet changed. Reopen Backups.');
+  const secret = normalizeSecret(await openVault<VaultSecret>(blob, password));
+  const wallet = listAccounts(secret).find(a => a.kind === target.kind &&
+    a.address.toLowerCase() === target.address.toLowerCase());
+  if (!wallet) throw new Error('Wallet changed. Reopen Backups.');
+  if (wallet.kind === 'imported') {
+    return 'full' in attempt && '0x' + attempt.full.trim().toLowerCase().replace(/^0x/, '') ===
+      privateKeyAt(secret, wallet.index).toLowerCase();
+  }
+  const phrase = mnemonicOfGroup(secret, wallet.groupId);
+  if (!phrase || wallet.hdIndex !== 0 || !validateMnemonic(phrase)) {
+    throw new Error('This phrase cannot be checked. Keep the original backup.');
+  }
+  return wordsMatch(phrase, attempt);
 }
 
 // ---------------------------------------------------------------- local ----
@@ -473,6 +503,8 @@ export class LocalSession implements WalletSession {
     if (!m) throw new Error('that group has no seed phrase');
     return m;
   }
+
+  verifyBackup = verifyStoredBackup;
 
   async setConnection(): Promise<Record<string, string[]>> {
     throw new Error('connecting to a site needs the extension build');
@@ -757,6 +789,10 @@ class RemoteSession implements WalletSession {
     return sessionCall<{ secret: string }>({ t: 'sess.revealPhrase', vault, password, groupId, address })
       .then((r) => r.secret);
   }
+  verifyBackup(salt: string, target: BackupTarget, password: string, attempt: BackupAttempt): Promise<boolean> {
+    return sessionCall<{ matches: boolean }>({ t: 'sess.verifyBackup', salt, target, password, attempt })
+      .then((r) => r.matches === true);
+  }
   signMessage(index: number, message: string): Promise<`0x${string}`> {
     return sessionCall<{ sig: `0x${string}` }>({ t: 'sess.signMessage', index, message }).then((r) => r.sig);
   }
@@ -824,3 +860,24 @@ class RemoteSession implements WalletSession {
 const local = isExtension ? null : new LocalSession();
 export const session: WalletSession = local ?? new RemoteSession();
 export const SESSION_IS_REMOTE = isExtension;
+
+// The extension serializes writes in its background worker. Browser tabs
+// need a shared lock and durable storage. Native downloads need a native UI.
+export function vaultFilesAvailable(): boolean {
+  // The hosted demo shares its origin with the live PWA but displays sample balances.
+  if (import.meta.env?.VITE_DEMO === '1') return false;
+  return isExtension || (backend() === 'indexeddb' && typeof indexedDB !== 'undefined'
+    && typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function');
+}
+
+/** Transfer only ciphertext. Restoring a file never opens a signing session. */
+export async function vaultFile(request: VaultFileRequest): Promise<{ file?: string; restored?: boolean }> {
+  if (!local) return sessionCall(request);
+  return withVaultLock(async () => {
+    await kv.get('vault'); // resolve the underlying storage before trusting its availability
+    if (!vaultFilesAvailable()) {
+      throw new Error('This browser cannot guarantee exclusive access to the wallet.');
+    }
+    return runVaultFile(request, async () => !(await local.status()).locked);
+  });
+}

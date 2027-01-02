@@ -12,7 +12,9 @@ import {
 } from '../history.js';
 import { onWalletTransactionConfirmed } from '../ext.js';
 import { HashActions, readReceipt } from './broadcast.js';
-import { findSent } from '../sent.js';
+import { findSent, listSent } from '../sent.js';
+import { activityGroups, activityRows, type Attempt } from '../activity-groups.js';
+import './activity.css';
 import { checkReplaced, removeReplacedStealth, stealthReplaced } from '../replaced.js';
 import { LabeledAddress, QuickAddAddress } from '../addressbook-ui.js';
 import {
@@ -61,21 +63,16 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
   const [ready, setReady] = useState<{
     kind: 'up' | 'cancel'; tx: DappTxRequest; preview: TxPreview; endpoint: string; from: string;
   } | null>(null);
-  // Only a transaction this wallet recorded can be rebuilt (see sent.ts), so
-  // the buttons are not offered on a row that could only refuse.
-  const [known, setKnown] = useState<boolean | null>(null);
-  useEffect(() => {
-    let alive = true;
-    void findSent(entry.hash).then((s) => { if (alive) setKnown(s !== null); });
-    return () => { alive = false; };
-  }, [entry.hash]);
+  const sending = useRef(false);
 
   /** the chain is only asked one thing about the original: has it been mined? */
   async function stillPending(ep: string): Promise<boolean> {
     const onChain = await fetchTx(ep, entry.chainId, entry.hash as `0x${string}`);
     if (!onChain) throw new Error('could not find this transaction: it may have been replaced or dropped, or the node did not answer. nothing was sent.');
     if (isReplaceable(onChain)) return true;
-    await updateStatus(entry.hash, 'confirmed');
+    // Inclusion alone cannot tell a successful call from a revert.
+    const status = await readReceipt(entry.chainId, entry.hash);
+    if (status === 'confirmed' || status === 'failed') await updateStatus(entry.hash, status);
     say('too late — it is already in a block. nothing was sent.');
     onDone();
     return false;
@@ -91,7 +88,7 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
       // node says about the hash let a hostile node turn one tap on "speed up"
       // into a signature on anything it liked, from this wallet's key.
       const sent = await findSent(entry.hash);
-      if (!sent) {
+      if (!sent || sent.chainId !== entry.chainId) {
         throw new Error('this wallet has no record of signing this transaction, so it will not rebuild it from a node\'s word. nothing was sent.');
       }
       if (sent.from.toLowerCase() !== acct.address.toLowerCase()) {
@@ -124,14 +121,19 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
 
   async function send() {
     const acct = account.value;
-    if (!acct || busy || !ready?.preview.ok) return;
+    if (!acct || busy || sending.current || !ready?.preview.ok) return;
     if (acct.address !== ready.from) { setReady(null); return; }
+    sending.current = true;
     setBusy('send');
     try {
       if (!await stillPending(ready.endpoint)) return;
+      const record = {
+        kind: 'send', to: ready.tx.to,
+        replacement: ready.kind === 'cancel' || entry.replacement === 'cancel' ? 'cancel' : 'speed-up',
+      } as const;
       const { hash, unsure } = await settleBroadcast(
-        session.sendTx(acct.index, ready.endpoint, entry.chainId, ready.tx, { record: { kind: 'send', to: ready.tx.to } }));
-      await recordTx({ hash, chainId: entry.chainId, kind: 'send', to: ready.tx.to });
+        session.sendTx(acct.index, ready.endpoint, entry.chainId, ready.tx, { record }));
+      await recordTx({ hash, chainId: entry.chainId, ...record });
       say(unsure ? UNSURE_TEXT : ready.kind === 'up'
         ? 'replacement sent with a higher gas fee. waiting for confirmation.'
         : 'cancellation sent. if it confirms first, the original transaction cannot confirm.');
@@ -139,12 +141,12 @@ function Rescue({ entry, onDone }: { entry: HistoryEntry; onDone: () => void }) 
     } catch (e) {
       sayError(e);
     } finally {
+      sending.current = false;
       setBusy(null);
       setReady(null);
     }
   }
 
-  if (known !== true) return null;
   if (ready) {
     const { tx, preview } = ready;
     const data = tx.data && tx.data !== '0x' ? tx.data : null;
@@ -533,26 +535,53 @@ const CHECK_NOTES = {
   confirmed: '',
   waiting: 'Another transaction used this nonce. Not final yet. Check again in 30 minutes.',
   old: 'Another transaction used this nonce. This row is too old to settle here. Open the explorer.',
-  replaced: 'Another transaction used this nonce. This one did not go through and can no longer confirm. Check the replacement before paying again.',
+  replaced: 'This transaction can no longer confirm. Check before paying again.',
   unsaved: 'Could not save this status locally.',
+  unverified: 'No matching receipt yet. Check again before paying.',
 };
 
+async function readActivity() {
+  const [history, signed] = await Promise.all([listHistory(), listSent().catch(() => [])]);
+  return activityRows(history, signed);
+}
+
+function Status({ status }: { status: HistoryEntry['status'] }) {
+  return <span style={{ color: STATUS_COLOR[status], fontWeight: 'bold' }}>
+    <span aria-hidden="true">{STATUS_GLYPH[status]}</span> {status.toUpperCase()}
+  </span>;
+}
+
+function attemptName(e: Attempt) {
+  if (e.replacement === 'cancel') return 'Cancellation';
+  if (e.replacement === 'speed-up') return 'Speed-up';
+  return e.kind;
+}
+
+const shortId = (value: string) => value.slice(0, 6) + '…' + value.slice(-4);
+
+// Display only the native value in the local signing record. A contract call's
+// destination and input value are not proof of a token transfer or swap result.
+function nativeValue(e: Attempt) {
+  const symbol = CHAINS[e.chainId]?.nativeSymbol;
+  if (!e.signed || !symbol || (e.signed.data && e.signed.data !== '0x') || !e.signed.to) return null;
+  return formatEther(BigInt(e.signed.value)) + ' ' + symbol;
+}
+
 export function Activity() {
-  const [entries, setEntries] = useState<HistoryEntry[]>([]);
+  const [entries, setEntries] = useState<Attempt[]>([]);
   const [checks, setChecks] = useState<Record<string, keyof typeof CHECK_NOTES>>({});
   const running = useRef(new Set<string>());
-  const settled = useRef(new Map<string, 'confirmed' | 'failed'>());
-  function showList(list: HistoryEntry[]) {
+  const settled = useRef(new Map<string, { status: 'confirmed' | 'failed'; receiptAt: number }>());
+  function showList(list: Attempt[]) {
     // A worker confirmation can arrive during a local history read.
-    setEntries(list.map(entry => ({
-      ...entry, status: settled.current.get(`${entry.chainId}:${entry.hash}`) ?? entry.status,
-    })));
+    setEntries(list.map(entry => ({ ...entry, ...settled.current.get(`${entry.chainId}:${entry.hash}`) })));
   }
-  const reload = () => { void listHistory().then(showList).catch(sayError); };
+  const reload = () => { void readActivity().then(showList).catch(sayError); };
 
   function settle(chainId: number, hash: string, status: 'confirmed' | 'failed') {
-    settled.current.set(`${chainId}:${hash}`, status);
-    setEntries(rows => rows.map(row => row.chainId === chainId && row.hash === hash ? { ...row, status } : row));
+    const result = { status, receiptAt: Date.now() };
+    settled.current.set(`${chainId}:${hash}`, result);
+    setEntries(rows => rows.map(row => row.chainId === chainId && row.hash === hash ? { ...row, ...result } : row));
     setChecks(prev => ({ ...prev, [`${chainId}:${hash}`]: status }));
   }
 
@@ -567,12 +596,17 @@ export function Activity() {
       const status = await readReceipt(chainId, hash);
       if (settled.current.has(key)) return;
       if (status === 'pending') {
+        if (row.status === 'confirmed' || row.status === 'failed') { note('unverified'); return; }
         const outcome = await checkReplaced(row, endpointsForChain(chainId));
+        // Reopening the nonce clears the observed hash. Read the saved row
+        // instead of merging the new status into a stale observation.
+        const saved = (await listHistory().catch(() => [])).find(e => e.hash === hash && e.chainId === chainId);
         if (settled.current.has(key)) return;
-        if (outcome === 'confirmed' || outcome === 'failed') { settle(chainId, hash, outcome); return; }
+        if (!saved) { note('unsaved'); return; }
         setEntries(rows => rows.map(r => r.chainId === chainId && r.hash === hash
-          ? { ...r, status: outcome === 'replaced' ? 'replaced' : 'pending' } : r));
-        note(outcome);
+          ? { ...saved, signed: r.signed } : r));
+        if (saved.status === 'confirmed' || saved.status === 'failed') note(saved.status);
+        else note(saved.status === 'replaced' ? 'replaced' : outcome === 'replaced' ? 'unsaved' : outcome);
       } else if (status === 'unavailable') note(status);
       else {
         settle(chainId, hash, status);
@@ -586,7 +620,7 @@ export function Activity() {
   useEffect(() => {
     let active = true;
     const stop = onWalletTransactionConfirmed(settle);
-    void listHistory().then(async list => {
+    void readActivity().then(async list => {
       if (!active) return;
       showList(list);
       if (DEMO) return;
@@ -598,6 +632,62 @@ export function Activity() {
     }).catch(sayError);
     return () => { active = false; stop(); };
   }, []);
+
+  function attempt(e: Attempt, group?: ReturnType<typeof activityGroups>[number]) {
+    const key = `${e.chainId}:${e.hash}`;
+    const value = nativeValue(e);
+    const to = value ? e.signed?.to : e.to;
+    const replacement = e.status === 'replaced' && e.observedReplacement;
+    const external = replacement && !group?.rows.some(r => r.hash.toLowerCase() === replacement.hash.toLowerCase());
+    const legacy = !e.receiptAt && (e.status === 'confirmed' || e.status === 'failed');
+    const unresolved = e.status === 'pending' || e.status === 'replaced' || legacy;
+    const check = checks[key];
+    const localWinner = group?.winner && e !== group.winner;
+    const details = <>
+      {group && <div class="note">Submitted {new Date(e.ts).toLocaleString()}</div>}
+      {e.receiptAt && group && <div class="note">Receipt seen {new Date(e.receiptAt).toLocaleString()}</div>}
+      <div class="dim tx-identifier">{e.hash}</div>
+      {value && <b class="white">{value}</b>}
+      {to && <div class="send-recipient">
+        <div class="note">TO</div>
+        <LabeledAddress address={to} />
+        <QuickAddAddress key={to.toLowerCase()} address={to} />
+      </div>}
+    </>;
+    return <div class={group ? 'tx-attempt' : 'panel tx-attempt'} key={key}>
+      <div>
+        {legacy ? <span class="dim">PRIOR RECORD · {e.status.toUpperCase()}</span> :
+          check === 'unavailable' ? '⚠ UNAVAILABLE' : <Status status={e.status} />}
+        {' · '}<span class="white">{group && !e.replacement && e === group.rows.at(-1) ? 'Original ' : ''}{attemptName(e)}</span>
+        {!group && <> · {CHAINS[e.chainId]?.name ?? e.chainId}</>}{' '}
+        <span class="dim tx-age" title={new Date(e.ts).toLocaleString()}>
+          {group ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : ago(e.ts)}
+        </span>
+        {e.origin && <span class="dim"> · {e.origin}</span>}
+      </div>
+      {check && check !== 'replaced' && check !== 'confirmed' &&
+        <div class="note" role="status">{CHECK_NOTES[check]}</div>}
+      {e.status === 'replaced' && !localWinner && (external ?
+        <div class="note">Node reported a replacement · {replacement.status} · {new Date(replacement.seenAt).toLocaleString()}
+          <div class="tx-identifier">{replacement.hash}</div>
+          <HashActions hash={replacement.hash} chainId={e.chainId} explorer={CHAINS[e.chainId]?.explorerTx} />
+          Verify the recipient and amount before paying again.
+        </div> :
+        <div class="note" role="status">Replacement unknown. {CHECK_NOTES.replaced}</div>)}
+      <div class={group ? 'attempt-line' : undefined}>
+        {group ? <details class="attempt-details">
+          <summary aria-label={`Details for ${e.hash}`}>{shortId(e.hash)}</summary>
+          {details}
+        </details> : details}
+        {e.status !== 'demo' && <HashActions hash={e.hash} chainId={e.chainId}
+          explorer={CHAINS[e.chainId]?.explorerTx}
+          checking={running.current.has(key)}
+          recheck={unresolved && !DEMO && CHAINS[e.chainId] ? () => void recheck(e) : undefined} />}
+      </div>
+      {e.signed && e.status === 'pending' && !group?.winner && !group?.conflict && !DEMO && CHAINS[e.chainId] &&
+        <Rescue entry={e} onDone={reload} />}
+    </div>;
+  }
 
   return (
     <div class="content">
@@ -613,37 +703,26 @@ export function Activity() {
           <div class="hd">NOTHING YET</div>
         </div>
       )}
-      {entries.map((e) => {
-        const key = `${e.chainId}:${e.hash}`;
-        return (
-          <div class="panel" key={key} style={{ marginBottom: 6 }}>
-            <div style={{ fontSize: 12 }}>
-              <span style={{ color: STATUS_COLOR[e.status], fontWeight: 'bold' }}>
-                {checks[key] === 'unavailable' ? '⚠ UNAVAILABLE' : <>
-                  <span aria-hidden="true">{STATUS_GLYPH[e.status]}</span> {e.status.toUpperCase()}
-                </>}
-              </span>{' '}
-              · <span class="white">{e.kind}</span> · {CHAINS[e.chainId]?.name ?? e.chainId}{' '}
-              <span class="dim" style={{ whiteSpace: 'nowrap', display: 'inline-block' }}>{ago(e.ts)}</span>
-              {e.origin && <span class="dim"> · {e.origin}</span>}
-            </div>
-            <div class="dim tx-identifier" style={{ fontSize: 12, marginTop: 4 }}>
-              {e.hash}
-            </div>
-            {e.to && <div class="send-recipient">
-              <div class="note">TO</div>
-              <LabeledAddress address={e.to} />
-              <QuickAddAddress key={e.to.toLowerCase()} address={e.to} />
-            </div>}
-            {(checks[key] || e.status === 'replaced') &&
-              <div class="note" role="status">{CHECK_NOTES[checks[key] ?? 'replaced']}</div>}
-            {e.status !== 'demo' && <HashActions hash={e.hash} chainId={e.chainId}
-              explorer={CHAINS[e.chainId]?.explorerTx}
-              checking={running.current.has(key)}
-              recheck={(e.status === 'pending' || e.status === 'replaced') && !DEMO && CHAINS[e.chainId] ? () => void recheck(e) : undefined} />}
-            {e.status === 'pending' && !DEMO && CHAINS[e.chainId] && e.kind !== 'stealth' && <Rescue entry={e} onDone={reload} />}
-          </div>
-        );
+      {activityGroups(entries).map(group => {
+        const { key, rows, winner, pending, conflict } = group;
+        if (rows.length === 1) return attempt(rows[0]);
+        const current = winner ?? pending;
+        const value = current && nativeValue(current);
+        const to = current?.signed?.to;
+        const signed = rows[0].signed!;
+        return <details class="panel tx-attempts" key={key}>
+          <summary>
+            {conflict ? '⚠ CHECK RECEIPTS' : current ? <>
+              <Status status={current.status} /> · {attemptName(current)}
+            </> : 'REPLACED · Check replacement'}
+            {!conflict && value && to && <div class="white">{value} → {shortId(to)}</div>}
+            <div class="note">{CHAINS[signed.chainId]?.name ?? signed.chainId} · {rows.length} attempts · nonce {signed.nonce}</div>
+          </summary>
+          <div class="note">FROM <LabeledAddress address={signed.from} /></div>
+          {!conflict && value && to && <div class="note">TO <LabeledAddress address={to} /></div>}
+          {conflict && <div role="alert">No single verified receipt. Check the hashes before sending again.</div>}
+          {rows.slice().reverse().map(row => attempt(row, group))}
+        </details>;
       })}
     </div>
   );

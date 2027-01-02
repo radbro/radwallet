@@ -23,11 +23,14 @@
  * address is swept through its own pinned endpoint (see valueAllWallets), while
  * address-free one-token prices are shared across the resulting snapshots.
  */
+import { BackupCheck } from './backup-check.js';
+import { backupId, readBackupChecks, type BackupMark } from '../backup-check.js';
 import { ChoicePicker } from '../choice-picker.js';
+import { VaultFile } from './vault-file.js';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { WalletAccount } from '@radwallet/core';
 import {
-  pickerOpen, filteredGroups, knownLabels, labelFilter, selected, groups, accounts,
+  pickerOpen, vaultBlob, filteredGroups, knownLabels, labelFilter, selected, groups, accounts,
   selectAccount, addAccount, addSeed, importPrivateKey, renameAccount,
   setAccountLabels, renameGroup, forgetGroup, forgetAccount, sayError, lock,
   valueAllWallets, walletValues, valuingWallets, walletValueProgress,
@@ -471,13 +474,34 @@ function Row({ a, editing, setEditing, armed, setArmed, selectedRef }: {
 function WalletBackups({ armed, setArmed }: {
   armed: string | null; setArmed: (value: string | null) => void;
 }) {
+  const salt = vaultBlob.value?.salt;
+  const [checks, setChecks] = useState<Record<string, BackupMark>>({});
+  const generation = useRef(0);
+  const refresh = useCallback(() => {
+    const request = ++generation.current;
+    if (salt) void readBackupChecks(salt).catch(() => ({})).then(next => {
+      if (request === generation.current) setChecks(next);
+    });
+  }, [salt]);
+  useEffect(() => {
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { generation.current++; window.removeEventListener('focus', refresh); };
+  }, [refresh]);
+  function status(wallet: WalletAccount) {
+    const mark = checks[backupId(wallet)];
+    return <div class={mark === 'full' ? 'note grn' : 'note'} role="status">
+      {mark === 'full' ? 'Backup verified' : mark === 'sample' ? '3 words matched · full phrase unchecked' : 'Unverified'}
+    </div>;
+  }
   return (
     <>
       <div class="note">A seed phrase restores every wallet created from it. Imported keys need separate backups. Your vault password alone cannot restore either.</div>
       {groups.value.filter((g) => g.kind === 'seed').map((g) => (
-        <div class="panel backup-group" key={g.id}>
+        <div class="panel backup-group" key={groupKey(g)}>
           <div class="hd">{g.label}</div>
           <div class="note">{g.members.length} wallet{g.members.length === 1 ? '' : 's'} · one seed phrase</div>
+          {status(g.members[0])}
           <Reveal
             label="BACK UP SEED PHRASE"
             warning={`the seed phrase for ${g.label} restores every wallet in this group, including wallets you add later. anyone with it can spend their funds.`}
@@ -485,12 +509,14 @@ function WalletBackups({ armed, setArmed }: {
             onArm={() => setArmed(armed === `backup-phrase:${groupKey(g)}` ? null : `backup-phrase:${groupKey(g)}`)}
             load={(pw) => revealPhrase(g.id, pw)}
           />
+          <BackupCheck wallet={g.members[0]} armed={armed} setArmed={setArmed} refresh={refresh} />
         </div>
       ))}
       {accounts.value.filter((a) => a.kind === 'imported').map((a) => (
         <div class="panel backup-key" key={a.address}>
           <div class="hd">{a.label}</div>
           <div class="note">{short(a.address)} · imported private key</div>
+          {status(a)}
           <Reveal
             label="BACK UP PRIVATE KEY"
             warning={`the private key for ${a.label} restores only this wallet. your seed phrases cannot restore it. anyone with this key can spend its funds.`}
@@ -498,8 +524,10 @@ function WalletBackups({ armed, setArmed }: {
             onArm={() => setArmed(armed === `backup-key:${a.address}` ? null : `backup-key:${a.address}`)}
             load={(pw) => revealKey(a.index, pw)}
           />
+          <BackupCheck wallet={a} armed={armed} setArmed={setArmed} refresh={refresh} />
         </div>
       ))}
+      <VaultFile disabled={armed !== null} />
     </>
   );
 }
@@ -664,7 +692,7 @@ export function WalletPicker() {
         )}
 
         <div class="drawerbody" ref={body}>
-          {backingUp ? <WalletBackups armed={armed} setArmed={setArmed} /> : <>
+          {backingUp ? <WalletBackups key={vaultBlob.value?.salt} armed={armed} setArmed={setArmed} /> : <>
           {shown.map((g) => {
             const groupArmed = armed === `group:${groupKey(g)}`;
             const groupOpen = openGroup === g.id || groupArmed;

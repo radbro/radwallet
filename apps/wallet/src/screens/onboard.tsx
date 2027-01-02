@@ -2,11 +2,13 @@ import { useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import {
   screen, createWallet, importWallet, importKeyAsWallet, unlock, DEMO, sayError,
-  bioSealed, bioReady, unlockWithBiometrics, bootFailed, confirmBackup, revealPhrase, groups,
+  bioSealed, bioReady, unlockWithBiometrics, bootFailed, confirmBackup, revealPhrase, groups, vaultBlob, type ShownSeed,
 } from '../state.js';
+import { NewSeedCheck } from './backup-check.js';
 import { LOGO } from '../assets.js';
 import { useScreenGuard } from '../bits.js';
 import { FooterRing } from '../bits.js';
+import { VaultFile } from './vault-file.js';
 
 const MIN_VAULT_PASSWORD_CHARS = 16;
 const PASSWORD_HINT = `${MIN_VAULT_PASSWORD_CHARS}+ characters. Use a password manager secret or a long passphrase.`;
@@ -81,6 +83,7 @@ export function Welcome() {
         <button class="btn block ghost" disabled={!ack} onClick={() => (screen.value = 'import')}>
           I ALREADY HAVE ONE
         </button>
+        <VaultFile restore disabled={!ack} />
       </div>
       <div class="counterline">
         0% RADWALLET swap fee. Network and protocol fees apply.<br />
@@ -97,29 +100,51 @@ export function Welcome() {
  * CREATE (first sight) and by BACKUP (a wallet whose backup was never
  * confirmed, because the window closed before the box was ticked).
  */
-function SeedView({ seed }: { seed: string }) {
+function SeedView({ seed }: { seed: ShownSeed }) {
   const [ack, setAck] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checked, setChecked] = useState(false);
+  const current = groups.value.find(g => g.kind === 'seed')?.members[0];
+  // A second window can replace a group while the paper copy is being checked.
+  // Never attribute the displayed words to the new first group.
+  if (seed.salt !== vaultBlob.value?.salt || current?.address !== seed.wallet.address ||
+      current.groupId !== seed.wallet.groupId) return (
+    <div class="content">
+      <p role="alert">Wallet changed. Reopen the wallet to check the current backup.</p>
+      <button class="btn block" onClick={() => location.reload()}>REOPEN</button>
+    </div>
+  );
+  if (checking) return (
+    <div class="content">
+      <NewSeedCheck seed={seed.phrase} wallet={seed.wallet} onCancel={() => setChecking(false)}
+        onSuccess={() => { setChecking(false); setChecked(true); }} />
+    </div>
+  );
   return (
     <div class="content">
-      <div class="simhead">[ SEED PHRASE INTENSIFIES ]</div>
-      <div class="note center">
-        write these 12 words down on paper. anyone with them IS you.
-      </div>
-      <div class="seedbox">
-        {seed.split(' ').map((w, i) => (
-          <span key={i}>
-            <b>{i + 1}</b> {w}{' '}
-          </span>
-        ))}
-      </div>
-      <div class="obey" style={{ fontSize: 14 }}>
-        NO SERVER HAS A COPY. THAT IS THE FEATURE.
-      </div>
-      <label class="row">
-        <input type="checkbox" checked={ack} onChange={(e) => setAck((e.target as HTMLInputElement).checked)} />
-        <span>I wrote it down. On paper. Like a rad bro.</span>
-      </label>
-      <button class="btn block" disabled={!ack} onClick={() => { void confirmBackup().catch(sayError); }}>
+      {checked ? <p class="grn" role="status">3 words matched. Check the full phrase in Wallets → Backups.</p> : <>
+        <div class="simhead">[ SEED PHRASE INTENSIFIES ]</div>
+        <div class="note center">
+          write these 12 words down on paper. anyone with them IS you.
+        </div>
+        <div class="seedbox">
+          {seed.phrase.split(' ').map((w, i) => (
+            <span key={i}>
+              <b>{i + 1}</b> {w}{' '}
+            </span>
+          ))}
+        </div>
+        <div class="obey" style={{ fontSize: 14 }}>
+          NO SERVER HAS A COPY. THAT IS THE FEATURE.
+        </div>
+        <label class="row">
+          <input type="checkbox" checked={ack} onChange={(e) => setAck((e.target as HTMLInputElement).checked)} />
+          <span>I wrote it down. On paper. Like a rad bro.</span>
+        </label>
+        <button class="btn block" disabled={!ack} onClick={() => setChecking(true)}>CHECK 3 WORDS</button>
+        <p class="note center">Unverified. You can check later in Wallets → Backups.</p>
+      </>}
+      <button class={`btn block${checked ? '' : ' ghost'}`} disabled={!ack} onClick={() => { void confirmBackup().catch(sayError); }}>
         ENTER THE WEBRING
       </button>
       <FooterRing />
@@ -130,7 +155,7 @@ function SeedView({ seed }: { seed: string }) {
 export function Create() {
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
-  const [seed, setSeed] = useState<string | null>(null);
+  const [seed, setSeed] = useState<ShownSeed | null>(null);
   // the twelve words are the wallet. no screenshot, no screen recorder, and no
   // thumbnail of them in the app switcher
   useScreenGuard(seed !== null);
@@ -154,7 +179,7 @@ export function Create() {
       <form class="pwform" onSubmit={async (e) => {
         e.preventDefault();
         if (pw.length < MIN_VAULT_PASSWORD_CHARS || pw !== pw2) return;
-        try { setSeed(await createWallet(pw)); } catch (err) { sayError(err); }
+        try { setSeed(await createWallet(pw)); setPw(''); setPw2(''); } catch (err) { sayError(err); }
       }}>
         <input
           class="field" type="password" name="password" autocomplete="new-password"
@@ -187,7 +212,7 @@ export function Create() {
  */
 export function Backup() {
   const [pw, setPw] = useState('');
-  const [seed, setSeed] = useState<string | null>(null);
+  const [seed, setSeed] = useState<ShownSeed | null>(null);
   useScreenGuard(true);
   const group = groups.value.find((g) => g.kind === 'seed');
   if (seed) return <SeedView seed={seed} />;
@@ -200,8 +225,14 @@ export function Backup() {
       </div>
       <form class="pwform" onSubmit={async (e) => {
         e.preventDefault();
-        if (!group || pw.length === 0) return;
-        try { setSeed(await revealPhrase(group.id, pw)); } catch (err) { sayError(err); }
+        const salt = vaultBlob.value?.salt;
+        const wallet = group?.members[0];
+        if (!group || !wallet || !salt || pw.length === 0) return;
+        try {
+          const phrase = await revealPhrase(group.id, pw);
+          setSeed({ phrase, wallet, salt });
+          setPw('');
+        } catch (err) { sayError(err); }
       }}>
         <input
           class="field" type="password" name="password" autocomplete="current-password"

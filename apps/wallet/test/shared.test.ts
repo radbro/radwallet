@@ -43,15 +43,18 @@ test('two windows on one store: changes cross over, and an edit made during a wr
     set: async (key: string, value: string) => { duringWrite?.(); duringWrite = null; disk.set(key, value); },
   };
   const start = { a: 0, b: 0 };
-  const open = () => {
+  const open = (onAdopt?: (next: typeof start) => void) => {
     const w = { value: start, shared: null as unknown as ReturnType<typeof sharedValue<typeof start>> };
     w.shared = sharedValue('fields-test', storage, {
       base: start, parse: (raw) => (raw ? JSON.parse(raw) : start), mine: () => w.value,
-      merge: mergeFields, adopt: (next) => { w.value = next; },
+      merge: mergeFields, adopt: (next) => { w.value = next; onAdopt?.(next); },
     });
     return w;
   };
-  const [one, two] = [open(), open()];
+  let received!: () => void;
+  const delivered = new Promise<void>(resolve => { received = resolve; });
+  const one = open();
+  const two = open(next => { if (next.b === 5) received(); });
   one.value = { ...one.value, a: 1 };
   duringWrite = () => { one.value = { ...one.value, b: 5 }; };
   await one.shared.save();
@@ -61,6 +64,14 @@ test('two windows on one store: changes cross over, and an edit made during a wr
   assert.deepEqual(two.value, { a: 1, b: 0 });
   await one.shared.save();
   assert.equal(disk.get('fields-test'), '{"a":1,"b":5}');
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Wait for the second window to adopt the change, even on a busy runner.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([delivered, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('second window never received the edit')), 5000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
   assert.deepEqual(two.value, { a: 1, b: 5 }, 'the second window hears about it');
 });

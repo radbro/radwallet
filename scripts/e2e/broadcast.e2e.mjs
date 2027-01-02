@@ -97,6 +97,7 @@ try {
   });
   let online = false;
   let receipt = null;
+  let knownHash = null;
   let finalNonce = '0x5';
   const requests = [];
   await context.route('**/*', async route => {
@@ -116,7 +117,7 @@ try {
     else if (method === 'eth_getBalance') result = '0x1bc16d674ec80000';
     else if (method === 'eth_blockNumber') result = '0x123';
     else if (method === 'eth_getTransactionCount') result = params[1] === 'finalized' ? finalNonce : '0x6';
-    else if (method === 'eth_getTransactionByHash') result = null;
+    else if (method === 'eth_getTransactionByHash') result = knownHash && params[0] === knownHash ? { hash: knownHash } : null;
     else if (method === 'eth_getBlockByNumber') result = { number: '0x123', timestamp: '0x1234567', transactions: [], baseFeePerGas: '0x1' };
     const response = online ? { result } : { error: { code: -32603, message: 'fixture unavailable' } };
     return route.fulfill({ json: { id, jsonrpc: '2.0', ...response } });
@@ -369,6 +370,109 @@ try {
   await lostRow.getByRole('button', { name: /^Recheck status/ }).click();
   await lostRow.getByText('REPLACED').waitFor();
   console.log('PASS Activity settles a transaction whose nonce another one used, and keeps it settled');
+  await lostRow.getByText(/Replacement unknown/).waitFor();
+  const original = txHash('a');
+  const faster = txHash('d');
+  const cancelled = txHash('e');
+  const external = txHash(0);
+  await page.evaluate(async ({ original, faster, cancelled, lost, external, recipient }) => {
+    const { recordTx, observeReplacement, updateStatus } = await import('/src/history.ts');
+    const { rememberSent } = await import('/src/sent.ts');
+    const from = fixture.state.account.value.address;
+    const sent = {
+      chainId: 1, from, nonce: 8, value: '0x6f05b59d3b20000', data: '0x', to: recipient,
+      gas: '0x5208', maxFeePerGas: '0x1', maxPriorityFeePerGas: '0x1',
+    };
+    const block = { blockNumber: 123n, blockHash: '0x' + '7'.repeat(64) };
+    await observeReplacement(1, lost, {
+      replacedTransaction: { hash: lost },
+      transaction: { ...sent, ...block, hash: external, nonce: 5 },
+      transactionReceipt: { ...block, transactionHash: external, status: 'reverted', from },
+    });
+    for (const [hash, replacement] of [[original, undefined], [faster, 'speed-up'], [cancelled, 'cancel']]) {
+      const cancel = replacement === 'cancel';
+      const to = cancel ? from : recipient;
+      await rememberSent({ ...sent, hash, to, value: cancel ? '0x0' : sent.value });
+      await recordTx({ hash, kind: 'send', chainId: 1, to, replacement });
+      if (hash !== faster) await updateStatus(hash, 'replaced');
+    }
+  }, { original, faster, cancelled, lost, external, recipient });
+  const sendsBefore = await page.evaluate(() => fixture.sends.length);
+  await reopen();
+  const group = page.locator('details.tx-attempts');
+  const summary = group.locator(':scope > summary');
+  await summary.getByText('PENDING').waitFor();
+  assert.equal(await group.count(), 1);
+  assert.match(await summary.innerText(), /3 attempts · nonce 8/);
+  await summary.press('Enter');
+  const attempts = group.locator('.tx-attempt');
+  assert.deepEqual(await attempts.locator('.tx-identifier').allTextContents(), [original, faster, cancelled]);
+  await attempts.nth(1).getByText('Speed-up').waitFor();
+  await attempts.last().getByText('Cancellation').waitFor();
+  await attempts.nth(1).getByText('No receipt yet.').waitFor();
+  receipt = '0x1';
+  await attempts.nth(1).getByRole('button', { name: /^Recheck status/ }).click();
+  await summary.getByText('CONFIRMED').waitFor();
+  const details = attempts.nth(1).locator('summary');
+  await details.press('Enter');
+  await attempts.nth(1).getByText(/Receipt seen/).waitFor();
+  await details.press('Enter');
+  assert.match(await summary.innerText(), /0.5 ETH → 0x2222…2222/);
+  assert.equal(await group.getByText('speed up').count(), 0);
+  assert.equal(await attempts.getByRole('button', { name: /^Copy hash/ }).count(), 3);
+  assert.equal(await group.getByText(/Replacement unknown/).count(), 0);
+  const externalRow = page.locator('.tx-attempt').filter({ hasText: lost });
+  await externalRow.getByText(/Node reported a replacement · failed/).waitFor();
+  await externalRow.getByText(external).waitFor();
+  assert.equal(await page.evaluate(() => fixture.sends.length), sendsBefore);
+  for (const width of [320, 372]) {
+    await page.setViewportSize({ width, height: 600 });
+    assert.ok(await group.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'group fits ' + width);
+  }
+  await group.evaluate(el => el.scrollIntoView({ block: 'start' }));
+  await page.mouse.move(1, 1);
+  await shots('replacement-history');
+  await summary.click();
+  await attempts.nth(1).getByText('Speed-up').waitFor({ state: 'hidden' });
+  await reopen();
+  await summary.getByText('CONFIRMED').waitFor();
+  assert.equal(await group.getAttribute('open'), null);
+  console.log('PASS Activity groups a speed-up and a losing cancellation. External replacement stays separate. No second send.');
+  // If a node finds the original, the previous replacement evidence goes
+  // away. A second final nonce decision cannot bring that stale hash back.
+  receipt = null;
+  knownHash = lost;
+  const checkLost = externalRow.getByRole('button', { name: /^Recheck status/ });
+  await checkLost.click();
+  await externalRow.getByText('PENDING').waitFor();
+  knownHash = null;
+  await checkLost.click();
+  await externalRow.getByText(/Replacement unknown/).waitFor();
+  assert.equal(await externalRow.getByText(external).count(), 0);
+  console.log('PASS reopening a nonce discards the stale observed replacement from Activity');
+
+  const prior = '0x' + 'ab'.repeat(32);
+  await page.evaluate(async hash => {
+    const { recordTx } = await import('/src/history.ts');
+    await recordTx({ hash, kind: 'send', chainId: 1, status: 'confirmed' });
+  }, prior);
+  await reopen();
+  const oldRow = page.locator('.tx-attempt').filter({ hasText: prior });
+  const checkOld = oldRow.getByRole('button', { name: /^Recheck status/ });
+  await oldRow.getByText('PRIOR RECORD · CONFIRMED').waitFor();
+  await checkOld.click();
+  await oldRow.getByText(/No matching receipt yet/).waitFor();
+  await oldRow.getByText('PRIOR RECORD · CONFIRMED').waitFor();
+  receipt = '0x0';
+  await checkOld.click();
+  await oldRow.getByText('FAILED').waitFor();
+  await checkOld.waitFor({ state: 'detached' });
+  await reopen();
+  await oldRow.getByText('FAILED').waitFor();
+  assert.equal(await oldRow.getByText(/PRIOR RECORD/).count(), 0);
+  assert.equal(await checkOld.count(), 0);
+  assert.equal(await page.evaluate(() => fixture.sends.length), sendsBefore);
+  console.log('PASS an older standalone record retains its label until its own receipt is verified');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

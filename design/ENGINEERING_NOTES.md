@@ -316,3 +316,22 @@ Use Node 22 with npm 10.9.4 or 11.21.3 for `npm ls --all`. npm 11.10.0
 reports the overridden parser as invalid. When you update the plugin or
 enable prerendering, remove or recheck the override. Run `npm audit` and
 `npm run build` again.
+
+## Transaction attempts and backup checks
+
+A receipt wait can return a replacement transaction. Compare its hash to
+the requested hash before recording success, tracking tokens or advancing
+a batch. Activity groups only local signing records with the same chain,
+sender and nonce. It keeps stealth records separate. A prior status without
+a matching receipt observation needs a recheck.
+
+A three-word match verifies only the sample. Full backup status belongs
+to one vault, account kind and address. Never transfer it on file restore.
+Check both storage locations before restoring a web wallet. Some older
+installations kept the number of derived accounts in localStorage after
+the move to IndexedDB. A clean restore starts locked.
+
+Run the browser checks after building. Use disposable profiles.
+The file fixture runs against the built web app by default. Set
+`VAULT_FILE_EXTENSION=1` to check the Chromium worker. Set
+`RADWALLET_SIGNING_ONLY=1` for the short extension signing checks.

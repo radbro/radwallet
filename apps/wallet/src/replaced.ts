@@ -49,6 +49,7 @@ export async function checkReplaced(
       if (outcome.state === 'open') {
         row.status = 'pending';
         delete row.usedSince;
+        delete row.observedReplacement;
       } else if (row.status === 'pending') {
         if (now - row.ts > MAX_AGE_MS) { result = 'old'; return; }
         // These nodes cannot say what is final. Two looks far enough apart can.

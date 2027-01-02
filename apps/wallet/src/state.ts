@@ -89,12 +89,13 @@ export { assetKey, customCollections, customTokens } from './asset-list.js';
 import { prunePortraits } from './portrait-data.js';
 import { recentMessages, recordEvent, type LogEvent } from './wallet-log-data.js';
 import { savedContacts, loadAddressBook, saveContact, type AddressBookContact } from './addressbook.js';
+import { updateBackupChecks } from './backup-check.js';
 import { loadWalletList, forgetWalletGroupLayout, resetWalletList } from './wallet-list.js';
 import {
   cleanPortfolioSettings, hydratePortfolioSettings, portfolioSettings, selectedPortfolio,
   trackedWallets, removeWallets, type PortfolioWallet,
 } from './portfolio-settings.js';
-import { updateStatus } from './history.js';
+import { observeReplacement, receiptStatus, updateStatus } from './history.js';
 import { readBalanceSnapshot, writeBalanceSnapshot, pruneBalanceSnapshots } from './balancecache.js';
 import { trackTokensForSettledReceipt, type SwapTrackToken } from './swaptrack.js';
 import {
@@ -156,6 +157,7 @@ export const screen = signal<Screen>('loading');
 export const bootFailed = signal<string | null>(null);
 export const vaultBlob = signal<VaultBlob | null>(null);
 export const accounts = signal<WalletAccount[]>([]);
+export const seedLengths = signal<Record<string, number>>({});
 export type AddressBookEntry = AddressBookContact & { owned: boolean };
 /** Vault names stay authoritative; never persist a second copy of owned wallets. */
 export const addressBook = computed(() => {
@@ -687,6 +689,7 @@ function dropToUnlock(why: string): void {
   if (screen.value === 'unlock' || screen.value === 'welcome' || screen.value === 'loading') return;
   clearWalletLog();
   accounts.value = [];
+  seedLengths.value = {};
   forgetHoldings();
   clearPortfolioSnapshot();
   pickerOpen.value = false;
@@ -1045,6 +1048,7 @@ function applyStatus(st: SessionStatus): void {
   const before = accountsFingerprint(accounts.value);
   const open = account.value?.address;
   accounts.value = st.accounts;
+  seedLengths.value = st.seedLengths ?? {};
   stealthMetas.value = st.stealthMetas;
   knownLabels.value = st.labels;
   if (labelFilter.value && !st.labels.includes(labelFilter.value)) labelFilter.value = null;
@@ -1088,7 +1092,10 @@ async function applyWrite(w: SessionWrite): Promise<void> {
   vaultBlob.value = w.vault;
   void requestPersistence();
   applyStatus(w.status);
-  if (forgotten.length) await removeWallets(forgotten.map((a) => a.address)).catch(sayError);
+  if (forgotten.length) {
+    await removeWallets(forgotten.map((a) => a.address)).catch(sayError);
+    await updateBackupChecks(w.vault.salt, forgotten).catch(sayError);
+  }
   // a forgotten wallet leaves no cached rows behind
   void prunePortraits(accounts.value).catch(() => {});
   void pruneBalanceSnapshots(accounts.value.map((a) => a.address)).catch(() => {});
@@ -1100,7 +1107,13 @@ async function applyWrite(w: SessionWrite): Promise<void> {
   clearPortfolioSnapshot();
 }
 
-export async function createWallet(password: string): Promise<string> {
+export interface ShownSeed {
+  phrase: string;
+  salt: string;
+  wallet: WalletAccount;
+}
+
+export async function createWallet(password: string): Promise<ShownSeed> {
   const mnemonic = newMnemonic();
   // The flag goes down BEFORE the vault does, so there is never a moment with a
   // vault on disk and no flag (a window that died between the two writes used
@@ -1111,12 +1124,12 @@ export async function createWallet(password: string): Promise<string> {
   if (firstWallet) await markBackupPending();
   try {
     // stays on the create screen: the seed backup step is not skippable
-    await newVault({ mnemonic }, password, false);
+    const created = await newVault({ mnemonic }, password, false);
+    return { phrase: mnemonic, salt: created.vault.salt, wallet: created.status.accounts[0] };
   } catch (e) {
     if (firstWallet) await clearBackupFlag().catch(() => {});
     throw e;
   }
-  return mnemonic;
 }
 
 export async function importWallet(mnemonic: string, password: string): Promise<void> {
@@ -1134,14 +1147,16 @@ export async function importKeyAsWallet(key: string, password: string): Promise<
   await clearBackupFlag().catch(() => {});
 }
 
-async function newVault(init: VaultInit, password: string, navigate: boolean): Promise<void> {
+async function newVault(init: VaultInit, password: string, navigate: boolean): Promise<SessionWrite> {
   busy.value = 'sealing vault (600k rounds)…';
   try {
-    await applyWrite(await session.create(init, password, prefs.value.autoLockMin));
+    const created = await session.create(init, password, prefs.value.autoLockMin);
+    await applyWrite(created);
     await resetWalletList().catch(sayError);
     selected.value = 0;
     if (navigate) screen.value = approveMode ? 'approve' : 'home';
     if (!approveMode) void refresh();
+    return created;
   } catch (e) {
     // This window was left on the welcome screen while another one made the
     // wallet. Nothing was replaced: show the unlock screen for the real vault.
@@ -1249,6 +1264,7 @@ export function lock(): void {
   void session.lock();
   clearWalletLog();
   accounts.value = [];
+  seedLengths.value = {};
   forgetHoldings();
   clearPortfolioSnapshot();
   pickerOpen.value = false;
@@ -1930,13 +1946,18 @@ export function scheduleBalanceRefresh(
     return;
   }
   const receipt = chainClient(endpointForChain(chainIdIn), chainIdIn)
-    .waitForTransactionReceipt({ hash: txHash, timeout: 120_000, confirmations: 1 })
+    .waitForTransactionReceipt({
+      hash: txHash, timeout: 120_000, confirmations: 1,
+      onReplaced: event => { void observeReplacement(chainIdIn, txHash, event).catch(() => {}); },
+    })
     .then((result): TransactionOutcome => {
+      const status = receiptStatus(txHash, result);
+      if (status === 'unavailable') throw new Error('No matching receipt.');
       if (trackOnSuccess?.length) {
         const tokens = trackTokensForSettledReceipt(result.status, trackOnSuccess, result.logs);
         if (tokens.length) void trackSwapTokens(chainIdIn, tokens).catch(() => []);
       }
-      return result.status === 'success' ? 'confirmed' : 'failed';
+      return status;
     });
   confirmationWaits.set(key, receipt);
   void (async () => {

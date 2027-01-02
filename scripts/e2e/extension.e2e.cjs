@@ -43,55 +43,7 @@ async function stopExtensionWorker(ctx, pg, extId) {
   await cdp.detach().catch(() => {});
 }
 
-(async () => {
-  const server = http.createServer((req, res) => {
-    res.setHeader('content-type', 'text/html');
-    // /plain is the rest of the web: a page that never touches the provider.
-    // The wallet must not offer to connect it to anything.
-    res.end('<h1>fake dapp</h1>');
-  });
-  // a SECOND origin for the rest of the web: a page that never touches the
-  // provider. It has to be its own origin, because an origin you are already
-  // connected to always gets the full bar (that is where disconnect lives).
-  const plainServer = http.createServer((req, res) => {
-    res.setHeader('content-type', 'text/html');
-    res.end('<h1>an ordinary web page</h1>');
-  });
-  await new Promise((r) => plainServer.listen(18929, '127.0.0.1', r));
-  await new Promise((r) => server.listen(18926, '127.0.0.1', r));
-
-  const ext = require('path').resolve(__dirname, '../../apps/extension/dist');
-  // fresh profile per suite: a reused one keeps the previous run's wallet and
-  // selected chain, which breaks "MAKE A NEW WALLET" and the default-chain assert
-  const profile = require('path').join(require('os').tmpdir(), 'radwallet-e2e-ext');
-  require('fs').rmSync(profile, { recursive: true, force: true });
-  const ctx = await chromium.launchPersistentContext(profile, {
-    channel: process.env.E2E_CHANNEL || 'chromium',
-    executablePath: process.env.CHROME_PATH || undefined,
-    headless: true,
-    args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--headless=new'],
-    ignoreHTTPSErrors: true,
-    viewport: { width: 390, height: 740 },
-  });
-  let [sw] = ctx.serviceWorkers();
-  if (!sw) sw = await ctx.waitForEvent('serviceworker', { timeout: 15000 });
-  const extId = new URL(sw.url()).host;
-
-  // 1. create wallet in the popup
-  const popup = await ctx.newPage();
-  await popup.goto(`chrome-extension://${extId}/index.html`);
-  // the risk acknowledgement gates both WELCOME buttons
-  await popup.locator('label.riskack input[type=checkbox]').check();
-  await popup.click('text=MAKE A NEW WALLET');
-  await popup.fill('input[placeholder="password"]', PASSWORD);
-  await popup.fill('input[placeholder="password again"]', PASSWORD);
-  await popup.click('text=GENERATE SEED');
-  await popup.waitForSelector('.seedbox', { timeout: 30000 });
-  await popup.click('label.row input[type=checkbox]');
-  await popup.click('text=ENTER THE WEBRING');
-  await popup.waitForSelector('.balance .big', { timeout: 20000 });
-  console.log('1. WALLET CREATED');
-
+async function checkTorRouting(ctx, sw, extId) {
   // Chrome 148+ defines `browser` as well as `chrome`, so the wallet once took
   // Chrome for Firefox and sent Chrome a Firefox proxy request. Drive the real
   // switch and read the setting back from the browser, not from the checkbox.
@@ -131,9 +83,65 @@ async function stopExtensionWorker(ctx, pg, extId) {
   assert(torCleared.mode !== 'pac_script', `Tor switch did not clear the proxy: ${JSON.stringify(torCleared)}`);
   await torPage.close();
   console.log('1-. TOR SWITCH: sets, survives a reload, clears; browser namespace present:', hasBrowserNamespace);
+}
+
+(async () => {
+  const signingOnly = process.env.RADWALLET_SIGNING_ONLY === '1';
+  const server = http.createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    // /plain is the rest of the web: a page that never touches the provider.
+    // The wallet must not offer to connect it to anything.
+    res.end('<h1>fake dapp</h1>');
+  });
+  // a SECOND origin for the rest of the web: a page that never touches the
+  // provider. It has to be its own origin, because an origin you are already
+  // connected to always gets the full bar (that is where disconnect lives).
+  const plainServer = http.createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end('<h1>an ordinary web page</h1>');
+  });
+  if (!signingOnly) await new Promise((r) => plainServer.listen(18929, '127.0.0.1', r));
+  await new Promise((r) => server.listen(signingOnly ? 0 : 18926, '127.0.0.1', r));
+
+  const ext = require('path').resolve(__dirname, '../../apps/extension/dist');
+  // fresh profile per suite: a reused one keeps the previous run's wallet and
+  // selected chain, which breaks "MAKE A NEW WALLET" and the default-chain assert
+  const profile = signingOnly ? '' : require('path').join(require('os').tmpdir(), 'radwallet-e2e-ext');
+  if (profile) require('fs').rmSync(profile, { recursive: true, force: true });
+  const ctx = await chromium.launchPersistentContext(profile, {
+    channel: process.env.E2E_CHANNEL || 'chromium',
+    executablePath: process.env.CHROME_PATH || undefined,
+    // Keep the signing smoke test on loopback, including service worker RPCs.
+    // An empty profile path gives this run its own temporary Chromium session.
+    proxy: signingOnly ? { server: 'http://127.0.0.1:1', bypass: '127.0.0.1' } : undefined,
+    headless: true,
+    args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--headless=new'],
+    ignoreHTTPSErrors: true,
+    viewport: { width: 390, height: 740 },
+  });
+  let [sw] = ctx.serviceWorkers();
+  if (!sw) sw = await ctx.waitForEvent('serviceworker', { timeout: 15000 });
+  const extId = new URL(sw.url()).host;
+
+  // 1. create wallet in the popup
+  const popup = await ctx.newPage();
+  await popup.goto(`chrome-extension://${extId}/index.html`);
+  // the risk acknowledgement gates both WELCOME buttons
+  await popup.locator('label.riskack input[type=checkbox]').check();
+  await popup.click('text=MAKE A NEW WALLET');
+  await popup.fill('input[placeholder="password"]', PASSWORD);
+  await popup.fill('input[placeholder="password again"]', PASSWORD);
+  await popup.click('text=GENERATE SEED');
+  await popup.waitForSelector('.seedbox', { timeout: 30000 });
+  await popup.click('label.row input[type=checkbox]');
+  await popup.click('text=ENTER THE WEBRING');
+  await popup.waitForSelector('.balance .big', { timeout: 20000 });
+  console.log('1. WALLET CREATED');
+
+  if (!signingOnly) await checkTorRouting(ctx, sw, extId);
 
   const dapp = await ctx.newPage();
-  await dapp.goto('http://127.0.0.1:18926/');
+  await dapp.goto(`http://127.0.0.1:${server.address().port}/`);
 
   // pre-connect, a page gets only provider discovery. Letting every page proxy
   // eth_call/getLogs/etc through the user's RPC leaks and can abuse their node.
@@ -177,10 +185,10 @@ async function stopExtensionWorker(ctx, pg, extId) {
   console.log('   connected:', addr.slice(0, 10) + '…');
   const sessionStore = await sw.evaluate(async () => chrome.storage.session.get(null));
   const sessionJson = JSON.stringify(sessionStore);
-  assert(!sessionJson.includes('mnemonic'), `storage.session contains mnemonic material: ${sessionJson}`);
-  assert(!sessionJson.includes('privateKey'), `storage.session contains private key material: ${sessionJson}`);
-  assert(!sessionJson.includes('"seeds"'), `storage.session contains VaultSecret seeds: ${sessionJson}`);
-  assert(!sessionJson.includes('"imported"'), `storage.session contains VaultSecret imported keys: ${sessionJson}`);
+  assert(!sessionJson.includes('mnemonic'), 'storage.session contains mnemonic material');
+  assert(!sessionJson.includes('privateKey'), 'storage.session contains private key material');
+  assert(!sessionJson.includes('"seeds"'), 'storage.session contains VaultSecret seeds');
+  assert(!sessionJson.includes('"imported"'), 'storage.session contains VaultSecret imported keys');
   console.log('2a. STORAGE.SESSION: opaque envelope only:', JSON.stringify(Object.keys(sessionStore)));
   const legacyStealth = await popup.evaluate(() => new Promise((resolve) => {
     chrome.runtime.sendMessage(
@@ -298,11 +306,17 @@ async function stopExtensionWorker(ctx, pg, extId) {
   const domainShown = await ap.isVisible('text=RadSwapPermit');
   const typedBody = (await ap.textContent('.content')).replace(/\s+/g, ' ');
   assert(typedBody.includes('SIGNING AS') && typedBody.includes(addr.slice(0, 6)), 'typed-data prompt did not show exact signer');
-  await ap.screenshot({ path: require('path').resolve(__dirname, '../../design/app-shots') + '/11-ext-typed-data.png' });
+  if (!signingOnly) await ap.screenshot({ path: require('path').resolve(__dirname, '../../design/app-shots') + '/11-ext-typed-data.png' });
   await ap.click('button:has-text("SIGN IT")');
   const tsig = await tsigP;
   console.log('4. TYPED DATA: domain rendered:', domainShown, '| sig valid-length:', typeof tsig === 'string' && tsig.length === 132);
   assert(domainShown && typeof tsig === 'string' && tsig.length === 132, 'typed data approval failed');
+
+  if (signingOnly) {
+    await ctx.close();
+    server.close();
+    return;
+  }
 
   // 5. unlimited approve -> billboard + rewrite, then REFUSE
   const unlimitedApprove =
